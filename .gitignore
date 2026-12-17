@@ -7,3 +7,6 @@ node_modules
 build
 !build/index.html
 server/server
+
+# Windows download metadata
+*:Zone.Identifier
