@@ -88,9 +88,9 @@ pub fn motion_test() {
   let first = game.init("ABCD2345", None) |> send(snapshot(start))
   let one_move = snapshot(start <> "," <> moved)
   let live = first |> send(game.Square("E3")) |> send(game.Square("D3"))
-  live.motion |> should.equal(game.Still)
+  live.motion |> should.equal(game.Forward("opening"))
   let confirmed = send(live, one_move)
-  confirmed.motion |> should.equal(game.Forward("opening"))
+  confirmed.motion |> should.equal(live.motion)
   let back = send(confirmed, game.Seek(0))
   let assert game.Backward(move) = back.motion
   move.from |> should.equal("E3")
@@ -106,6 +106,58 @@ pub fn motion_test() {
   let reconnect = first |> send(game.Status("offline")) |> send(one_move)
   reconnect.motion |> should.equal(game.Still)
   send(confirmed, game.ToggleSound).sound |> should.equal(!confirmed.sound)
+}
+
+pub fn move_delivery_test() {
+  let first = game.init("ABCD2345", None) |> send(snapshot(start))
+  let sending = first |> send(game.Square("E3")) |> send(game.Square("D3"))
+  sending.delivery |> should.equal(game.Sending(game.Move("E3", "D3")))
+  sending.room |> should.equal(first.room)
+  send(sending, game.Square("E3")) |> should.equal(sending)
+  send(sending, game.Receipt(1, 1)) |> should.equal(sending)
+  send(sending, snapshot(start)) |> should.equal(sending)
+  let one_move = snapshot(start <> "," <> moved)
+  let saved = send(sending, one_move)
+  saved.delivery |> should.equal(game.Saved)
+  saved.pending |> should.be_false
+  send(saved, game.Receipt(2, 1)) |> should.equal(saved)
+  send(saved, game.Receipt(1, 2)) |> should.equal(saved)
+  let delivered = send(saved, game.Receipt(1, 1))
+  delivered.delivery |> should.equal(game.Delivered)
+  send(delivered, one_move) |> should.equal(delivered)
+  send(delivered, snapshot(start <> "," <> moved <> "," <> start)).delivery
+  |> should.equal(game.NoDelivery)
+  send(delivered, round_snapshot(start, 2, 2, "", 0)).delivery
+  |> should.equal(game.NoDelivery)
+  let other_move = string.replace(moved, "D3", "F3")
+  let competing = send(sending, snapshot(start <> "," <> other_move))
+  competing.delivery |> should.equal(game.NoDelivery)
+  let assert Some(room) = competing.room
+  game.frame_at(room, 1).to |> should.equal("F3")
+}
+
+pub fn preview_and_rollback_test() {
+  let cells = "......................D" <> string.repeat(".", 58)
+  let first =
+    game.init("ABCD2345", None)
+    |> send(snapshot(string.replace(start, "opening", cells)))
+  let assert Some(room) = first.room
+  let original = game.frame_at(room, 0)
+  let sending = first |> send(game.Square("E3")) |> send(game.Square("D3"))
+  let preview = board.view(sending, original) |> element.to_string
+  string.contains(preview, "E3 empty") |> should.be_true
+  string.contains(preview, "D3 defender") |> should.be_true
+  string.contains(preview, "hf-slide") |> should.be_true
+  let rejected = send(sending, game.Status("offline"))
+  rejected.delivery |> should.equal(game.NoDelivery)
+  rejected.pending |> should.be_false
+  rejected.room |> should.equal(first.room)
+  let restored = board.view(rejected, original) |> element.to_string
+  string.contains(restored, "E3 defender") |> should.be_true
+  string.contains(restored, "D3 empty") |> should.be_true
+  string.contains(restored, "hf-slide") |> should.be_false
+  game.can_play(rejected, room) |> should.be_false
+  game.can_play(send(rejected, snapshot(start)), room) |> should.be_true
 }
 
 pub fn capture_animation_test() {

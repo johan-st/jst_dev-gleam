@@ -203,7 +203,36 @@ fn cell(
   }
 }
 
-/// Draw either the starting illustration or the selected historical frame.
+// Only lift the moving piece. Captures, escape routes and the outcome wait
+// for the authoritative frame, and the timeline never sees this projection.
+fn project(frame: game.Frame, move: game.Move) -> game.Frame {
+  case coordinates(move.from), coordinates(move.to) {
+    Ok(#(x, y)), Ok(#(u, v)) -> {
+      let code = piece_at(frame.board, move.from)
+      let board =
+        string.to_graphemes(frame.board)
+        |> list.index_map(fn(piece, i) {
+          case i {
+            _ if i == y * 9 + x -> "."
+            _ if i == v * 9 + u -> code
+            _ -> piece
+          }
+        })
+        |> string.concat
+      game.Frame(
+        ..frame,
+        board:,
+        from: move.from,
+        to: move.to,
+        captures: [],
+        targets: [],
+      )
+    }
+    _, _ -> frame
+  }
+}
+
+/// Draw the board with an optional, reversible preview at the live position.
 pub fn view(model: game.Model, frame: game.Frame) -> Element(game.Msg) {
   let legal = case model.room {
     Some(room) ->
@@ -213,10 +242,14 @@ pub fn view(model: game.Model, frame: game.Frame) -> Element(game.Msg) {
       }
     None -> []
   }
+  let #(frame, sending) = case model.cursor, model.delivery {
+    None, game.Sending(move) -> #(project(frame, move), True)
+    _, _ -> #(frame, False)
+  }
   html.div([attr.class("hf-rim")], [
     html.div(
       [
-        attr.class("hf-grid"),
+        attr.classes([#("hf-grid", True), #("hf-sending", sending)]),
         attr.role("group"),
         attr.attribute("aria-label", "Hnefatafl board"),
       ],

@@ -2,6 +2,7 @@
 const preference = "hnefatafl.sound";
 let enabled = true;
 let audio;
+let landing = 0;
 
 export function sound_enabled() {
   try { enabled = localStorage.getItem(preference) !== "off"; } catch {}
@@ -17,6 +18,7 @@ export function set_sound(on) {
     // Cancel even the notes already scheduled for a capture or victory.
     audio.close().catch(() => {});
     audio = undefined;
+    landing = 0;
   }
 }
 
@@ -53,8 +55,14 @@ export function play(cue) {
 
     // Match the landing in hf-slide, with no delay for reduced motion.
     const instant = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    const at = audio.currentTime + (instant ? 0 : 0.19);
-    knock(audio, at, 335, 0.14);
+    const confirmed = cue.startsWith("confirmed-");
+    if (confirmed) cue = cue.slice("confirmed-".length);
+    const at = confirmed ? Math.max(audio.currentTime, landing)
+                         : audio.currentTime + (instant ? 0 : 0.19);
+    if (!confirmed) {
+      landing = at;
+      knock(audio, at, 335, 0.14);
+    }
     if (cue === "capture") {
       knock(audio, at + 0.085, 245, 0.13);
       knock(audio, at + 0.14, 175, 0.075);

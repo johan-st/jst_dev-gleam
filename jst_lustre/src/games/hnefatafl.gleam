@@ -47,6 +47,15 @@ pub type Motion {
   Backward(undone: Frame)
 }
 
+/// Sending is a visual preview only. Saved requires the authoritative frame,
+/// and Delivered also requires a receipt from the other seat's browser.
+pub type Delivery {
+  NoDelivery
+  Sending(Move)
+  Saved
+  Delivered
+}
+
 pub type Model {
   Model(
     id: String,
@@ -56,6 +65,7 @@ pub type Model {
     cursor: Option(Int),
     online: Bool,
     pending: Bool,
+    delivery: Delivery,
     invited: Bool,
     notice: String,
     copied: String,
@@ -70,6 +80,7 @@ pub type Msg {
   Created(String)
   Join
   Snapshot(String)
+  Receipt(round: Int, ply: Int)
   Status(String)
   Square(String)
   Seek(Int)
@@ -102,8 +113,12 @@ fn connect(
   id: String,
   round: Int,
   receive: fn(String) -> Nil,
+  delivered: fn(Int, Int) -> Nil,
   status: fn(String) -> Nil,
 ) -> Nil
+
+@external(javascript, "./hnefatafl.ffi.mjs", "acknowledge")
+fn acknowledge(id: String, round: Int, ply: Int) -> Nil
 
 @external(javascript, "./hnefatafl.ffi.mjs", "leave")
 fn leave() -> Nil
@@ -159,6 +174,7 @@ pub fn init(id: String, fragment: Option(String)) -> Model {
     cursor: None,
     online: False,
     pending: False,
+    delivery: NoDelivery,
     invited:,
     notice: "",
     copied: "",
@@ -178,9 +194,13 @@ fn subscribe(model: Model, round: Int) -> Effect(Msg) {
   case model.id, model.invited {
     "", _ | _, True -> Nil
     _, False ->
-      connect(model.id, round, fn(raw) { dispatch(Snapshot(raw)) }, fn(text) {
-        dispatch(Status(text))
-      })
+      connect(
+        model.id,
+        round,
+        fn(raw) { dispatch(Snapshot(raw)) },
+        fn(round, ply) { dispatch(Receipt(round, ply)) },
+        fn(text) { dispatch(Status(text)) },
+      )
   }
 }
 
@@ -264,6 +284,7 @@ fn choose_round(model: Model, room: Room, round: Int) -> #(Model, Effect(Msg)) {
       motion: Still,
       online: False,
       pending: False,
+      delivery: NoDelivery,
     )
   #(next, subscribe(next, subscription))
 }
@@ -303,8 +324,18 @@ fn seek(model: Model, room: Room, index: Int) -> #(Model, Effect(Msg)) {
   #(Model(..model, cursor:, selected: "", motion:), effect.none())
 }
 
-// Only a single new, live move gets a landing sound. Do not replay old
-// events on opening a room, reconnecting, or receiving a duplicate.
+fn confirms(model: Model, room: Room) -> Bool {
+  case model.room, model.delivery {
+    Some(old), Sending(move) if old.round == room.round -> {
+      let frame = frame_at(room, latest(room))
+      latest(room) == latest(old) + 1 && move == Move(frame.from, frame.to)
+    }
+    _, _ -> False
+  }
+}
+
+// Keep the same slide on confirmation. The local landing already played,
+// but capture, warning and end cues require the server's decision.
 fn feedback(model: Model, room: Room) -> #(Motion, Effect(Msg)) {
   case model.room, model.cursor, model.online {
     Some(old), _, _ if old.round != room.round -> #(Still, effect.none())
@@ -319,7 +350,12 @@ fn feedback(model: Model, room: Room) -> #(Motion, Effect(Msg)) {
             _, _, [_, ..] -> "capture"
             _, _, _ -> "move"
           }
-          #(Forward(frame_at(old, latest(old)).board), sound(model, cue))
+          let audio = case confirms(model, room), cue {
+            True, "move" -> effect.none()
+            True, _ -> sound(model, "confirmed-" <> cue)
+            False, _ -> sound(model, cue)
+          }
+          #(Forward(frame_at(old, latest(old)).board), audio)
         }
         0 -> #(model.motion, effect.none())
         _ -> #(Still, effect.none())
@@ -345,17 +381,27 @@ fn square(model: Model, room: Room, name: String) -> #(Model, Effect(Msg)) {
   {
     False, _ -> #(model, effect.none())
     True, True -> #(
-      Model(..model, selected: "", pending: True, notice: ""),
-      effect.from(fn(dispatch) {
-        move(
-          model.id,
-          room.round,
-          model.selected,
-          name,
-          latest(room),
-          fn(reason) { dispatch(Status(reason)) },
-        )
-      }),
+      Model(
+        ..model,
+        selected: "",
+        pending: True,
+        delivery: Sending(Move(model.selected, name)),
+        motion: Forward(frame_at(room, latest(room)).board),
+        notice: "",
+      ),
+      effect.batch([
+        sound(model, "move"),
+        effect.from(fn(dispatch) {
+          move(
+            model.id,
+            room.round,
+            model.selected,
+            name,
+            latest(room),
+            fn(reason) { dispatch(Status(reason)) },
+          )
+        }),
+      ]),
     )
     True, False -> {
       let selected = case
@@ -427,6 +473,11 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         ..model,
         online: False,
         pending: False,
+        delivery: case model.delivery {
+          Sending(_) -> NoDelivery
+          other -> other
+        },
+        motion: Still,
         selected: "",
         notice: reason,
       ),
@@ -435,11 +486,19 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     Snapshot(raw) ->
       case json.parse(raw, room_decoder()) {
         Ok(Room(history: [_, ..], ..) as room) -> received(model, room)
-        _ -> #(
-          Model(..model, notice: "Could not read the game.", online: False),
-          effect.none(),
-        )
+        _ -> update(model, Status("Could not read the game."))
       }
+    Receipt(round, ply) -> {
+      let delivery = case model.room, model.delivery {
+        Some(room), Saved if room.round == round ->
+          case ply == latest(room) {
+            True -> Delivered
+            False -> Saved
+          }
+        _, state -> state
+      }
+      #(Model(..model, delivery:), effect.none())
+    }
     Square(name) ->
       case model.room {
         Some(room) -> square(model, room, name)
@@ -463,6 +522,20 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
   }
 }
 
+// A receipt means the opponent's browser decoded this live position. It
+// makes no claim that the person is looking at it or has left the timeline.
+fn receipt(id: String, room: Room) -> Effect(Msg) {
+  let ply = latest(room)
+  case archived(room) || room.role == "spectator" || ply < 1 {
+    True -> effect.none()
+    False ->
+      case frame_at(room, ply - 1).turn == room.role {
+        True -> effect.none()
+        False -> effect.from(fn(_) { acknowledge(id, room.round, ply) })
+      }
+  }
+}
+
 fn received(model: Model, room: Room) -> #(Model, Effect(Msg)) {
   // A rematch must not pull a reviewer away from a position. Pin that socket
   // to the completed round until the viewer explicitly returns to live play.
@@ -472,7 +545,13 @@ fn received(model: Model, room: Room) -> #(Model, Effect(Msg)) {
     -> {
       let pinned = Room(..old, current_round: room.current_round, legal: [])
       let next =
-        Model(..model, room: Some(pinned), online: False, pending: False)
+        Model(
+          ..model,
+          room: Some(pinned),
+          online: False,
+          pending: False,
+          delivery: NoDelivery,
+        )
       #(next, subscribe(next, old.round))
     }
     _, _ -> {
@@ -492,6 +571,15 @@ fn received(model: Model, room: Room) -> #(Model, Effect(Msg)) {
         True -> ""
         False -> model.selected
       }
+      let delivery = case model.room {
+        Some(old) if room.round == old.round ->
+          case latest(room) == latest(old), confirms(model, room) {
+            True, _ -> model.delivery
+            False, True -> Saved
+            False, False -> NoDelivery
+          }
+        _ -> NoDelivery
+      }
       #(
         Model(
           ..model,
@@ -499,11 +587,12 @@ fn received(model: Model, room: Room) -> #(Model, Effect(Msg)) {
           online: True,
           notice: "",
           pending: model.pending && !changed,
+          delivery:,
           selected:,
           cursor:,
           motion:,
         ),
-        cue,
+        effect.batch([cue, receipt(model.id, room)]),
       )
     }
   }

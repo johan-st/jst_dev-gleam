@@ -185,7 +185,8 @@ fn setup(model: game.Model) -> Element(game.Msg) {
 fn notice(model: game.Model) -> Element(msg) {
   case model.notice {
     "" -> element.none()
-    "offline" -> ui.loading("Reconnecting… Your game is saved.", ui.ColorOrange)
+    "offline" ->
+      ui.loading("Reconnecting… Checking the latest board.", ui.ColorOrange)
     reason -> ui.notice(reason, ui.ColorRed, False, None)
   }
 }
@@ -246,6 +247,10 @@ fn status(
   room: game.Room,
   frame: game.Frame,
 ) -> Element(game.Msg) {
+  let delivery = case model.cursor, game.archived(room) {
+    None, False -> model.delivery
+    _, _ -> game.NoDelivery
+  }
   let title = case
     room.ready,
     model.cursor,
@@ -286,13 +291,31 @@ fn status(
         ui.status_badge(subtitle, color),
         sound_button(model.sound),
       ),
-      heading(title),
+      case delivery {
+        game.Sending(move) -> heading(move.from <> " → " <> move.to)
+        _ -> heading(title)
+      },
+      case delivery {
+        game.NoDelivery -> element.none()
+        game.Sending(_) ->
+          h.p([a.class("text-sm text-orange-300")], [text("Sending move…")])
+        game.Saved -> note("✓ Saved · Waiting for delivery")
+        game.Delivered ->
+          h.p(
+            [
+              a.class("text-sm text-teal-300"),
+              a.title("Your opponent’s browser received the move."),
+            ],
+            [text("✓✓ Delivered to opponent")],
+          )
+      },
       case game.can_rematch(model, room) {
         True -> rematch(model, room)
         False -> element.none()
       },
-      case frame.targets, frame.end {
-        [_, ..], "" ->
+      case frame.targets, frame.end, delivery {
+        _, _, game.Sending(_) -> element.none()
+        [_, ..], "", _ ->
           h.p([a.class("text-sm text-orange-300")], [
             text(
               case frame.targets {
@@ -303,19 +326,25 @@ fn status(
               <> string.join(frame.targets, ", "),
             ),
           ])
-        _, _ -> element.none()
+        _, _, _ -> element.none()
       },
-      case room.ready, model.cursor, frame.end, frame.turn == room.role {
-        True, None, "", True ->
-          note(case model.pending, model.selected {
-            True, _ -> "Confirming move…"
-            False, "" -> "Select a piece to see its legal moves."
-            _, square -> "Choose a destination for " <> square <> "."
+      case
+        room.ready,
+        model.cursor,
+        frame.end,
+        frame.turn == room.role,
+        delivery
+      {
+        True, None, "", True, game.NoDelivery ->
+          note(case model.selected {
+            "" -> "Select a piece to see its legal moves."
+            square -> "Choose a destination for " <> square <> "."
           })
-        False, _, _, _ if room.role == "spectator" ->
+        False, _, _, _, _ if room.role == "spectator" ->
           note("Play begins when the second player joins.")
-        False, _, _, _ -> note("Send the one-use invitation to your opponent.")
-        _, _, _, _ -> element.none()
+        False, _, _, _, _ ->
+          note("Send the one-use invitation to your opponent.")
+        _, _, _, _, _ -> element.none()
       },
       notice(model),
       case room.invite {

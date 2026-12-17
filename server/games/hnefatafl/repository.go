@@ -148,11 +148,14 @@ func (s *Service) load(ctx context.Context, id string) (room, error) {
 	return r, nil
 }
 
-func (s *Service) append(ctx context.Context, id string, e event) error {
+func (s *Service) append(ctx context.Context, id string, e event) (uint64, error) {
 	data, err := json.Marshal(e)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	_, err = s.js.Publish(ctx, subject+id, data, jetstream.WithExpectLastSequencePerSubject(e.Previous))
-	return err
+	ack, err := s.js.Publish(ctx, subject+id, data, jetstream.WithExpectLastSequencePerSubject(e.Previous))
+	if err != nil {
+		return 0, err
+	}
+	return ack.Sequence, nil
 }

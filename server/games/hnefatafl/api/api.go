@@ -25,8 +25,19 @@ var roomPattern = regexp.MustCompile("^[A-Z2-7]{8}$")
 // ValidID accepts exactly one base32 subject token.
 func ValidID(id string) bool { return roomPattern.MatchString(id) }
 
-// Updates is a wake-up signal only. Never broadcast session data or tentative moves.
+// Updates carries committed positions, browser receipts and empty refresh signals.
 func Updates(id string) string { return "sync.game.hnefatafl." + id }
+
+// Update is shared by the room's gateways. Never include a seat, command ID,
+// invitation or session. A receipt refers to a move within one specific round.
+type Update struct {
+	Round     int          `json:"round"`
+	Ply       int          `json:"ply"`
+	Previous  uint64       `json:"previous,omitempty"`
+	Sequence  uint64       `json:"sequence,omitempty"`
+	Frame     *rules.Frame `json:"frame,omitempty"`
+	Delivered bool         `json:"delivered,omitempty"`
+}
 
 // Request contains only server-derived credential hashes. The HTTP client never
 // chooses Principal. ExpectedMove is required for move requests, including zero.

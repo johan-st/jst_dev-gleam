@@ -69,6 +69,7 @@
 .hf-throne.hf-empty::before { @apply border-orange-300/60; }
 .hf-escape::before { @apply border-orange-300 bg-orange-400/20; }
 .hf-last { @apply bg-teal-950 ring-inset ring-1 ring-teal-600; }
+.hf-sending .hf-last { @apply bg-orange-950/60 ring-orange-400; }
 .hf-taken { @apply bg-red-950 ring-inset ring-1 ring-red-400; }
 .hf-axis {
   @apply absolute font-mono text-zinc-400 leading-none;

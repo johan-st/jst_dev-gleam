@@ -22,6 +22,7 @@ export function leave() {
   previous?.socket?.close();
   clearTimeout(previous?.timer);
   clearTimeout(previous?.watchdog);
+  clearTimeout(previous?.confirmation);
   clearTimeout(previous?.copyTimer);
 }
 
@@ -35,9 +36,9 @@ export function create(side, created, failed) {
   });
 }
 
-export function connect(id, round, receive, status) {
+export function connect(id, round, receive, delivered, status) {
   leave();
-  const room = { delay: 500 };
+  const room = { id, delay: 500 };
   current = room;
   if (!/^[A-Z2-7]{8}$/.test(id)) return status("Invalid room code.");
   const retry = () => {
@@ -79,11 +80,18 @@ export function connect(id, round, receive, status) {
     socket.onmessage = ({ data }) => {
       if (current !== room) return;
       monitor();
-      const { unchanged, error } = JSON.parse(data);
+      const state = JSON.parse(data);
+      const { unchanged, error } = state;
+      if (state.delivered) return delivered(state.round, state.ply);
       if (unchanged) return;
       if (error) {
         leave();
         return status("This game is private. Open your invitation or return in the browser you used to play.");
+      }
+      if (room.move && (room.move.round !== state.round ||
+          state.history.length - 1 > room.move.expected_move)) {
+        clearTimeout(room.confirmation);
+        room.move = undefined;
       }
       room.delay = 500;
       try { localStorage.setItem("hnefatafl.last", id); } catch {}
@@ -91,10 +99,19 @@ export function connect(id, round, receive, status) {
     };
     socket.onclose = () => {
       clearTimeout(room.watchdog);
+      clearTimeout(room.confirmation);
+      room.move = undefined;
       retry();
     };
   };
   open();
+}
+
+export function acknowledge(id, round, ply) {
+  const socket = current?.socket;
+  if (current?.id === id && socket?.readyState === WebSocket.OPEN) {
+    socket.send(JSON.stringify({ round, ply }));
+  }
 }
 
 export function last_room() {
@@ -115,8 +132,21 @@ function command(path, body, failed, message) {
 }
 
 export function move(id, round, from, to, expected_move, failed) {
-  command(id + "/move", { round, from, to, expected_move, command_id: crypto.randomUUID() },
-    failed, "Move not confirmed. Checking the latest board…");
+  const room = current;
+  if (room?.id !== id) return;
+  const move = room.move = { round, from, to, expected_move, command_id: crypto.randomUUID() };
+  // The socket may win the race with HTTP. A late timeout must never roll
+  // back a confirmed position or disconnect a later turn.
+  const resync = () => {
+    if (room !== current || room.move !== move) return;
+    failed("Move not confirmed. Checking the latest board…");
+    room.socket.close();
+  };
+  post(id + "/move", move).then(() => {
+    if (room === current && room.move === move) {
+      room.confirmation = setTimeout(resync, 2500);
+    }
+  }).catch(resync);
 }
 
 export function rematch(id, round, rematch_version, action, failed) {

@@ -285,7 +285,7 @@ func (s *Service) execute(ctx context.Context, op string, req api.Request) (api.
 		if e.Kind == "" {
 			return api.Response{Error: reason}, nil
 		}
-		err := s.append(ctx, req.ID, e)
+		sequence, err := s.append(ctx, req.ID, e)
 		var apiErr *jetstream.APIError
 		if errors.As(err, &apiErr) && apiErr.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence {
 			if op == api.Create {
@@ -296,7 +296,19 @@ func (s *Service) execute(ctx context.Context, op string, req api.Request) (api.
 		if err != nil {
 			return api.Response{}, err
 		}
-		if err := s.nc.Publish(api.Updates(req.ID), nil); err != nil {
+		// Only JetStream-acknowledged moves can advance a live projection.
+		// Joins and rematches still require fresh per-seat authorization.
+		var update []byte
+		if e.Kind == moved {
+			update, err = json.Marshal(api.Update{
+				Round: r.round(), Ply: len(r.history), Frame: e.Frame,
+				Previous: e.Previous, Sequence: sequence,
+			})
+			if err != nil {
+				log.Printf("hnefatafl update encoding: %v", err)
+			}
+		}
+		if err := s.nc.Publish(api.Updates(req.ID), update); err != nil {
 			log.Printf("hnefatafl update: %v", err)
 		}
 		return api.Response{}, nil

@@ -24,10 +24,11 @@ import (
 
 func testGameServer(t *testing.T, dir string) *httptest.Server {
 	t.Helper()
-	return gameServerWithLimit(t, dir, 0)
+	srv, _ := gameServerWithLimit(t, dir, 0)
+	return srv
 }
 
-func gameServerWithLimit(t *testing.T, dir string, maxSubs int) *httptest.Server {
+func gameServerWithLimit(t *testing.T, dir string, maxSubs int) (*httptest.Server, *nats.Conn) {
 	t.Helper()
 	t.Setenv("FLY_REGION", "local")
 	ns, err := nserver.NewServer(&nserver.Options{DontListen: true, JetStream: true, StoreDir: dir, NoSigs: true, MaxSubs: maxSubs})
@@ -76,6 +77,11 @@ func gameServerWithLimit(t *testing.T, dir string, maxSubs int) *httptest.Server
 		}
 		time.Sleep(time.Millisecond * 5)
 	}
+	return testGameGateway(t, nc), nc
+}
+
+func testGameGateway(t *testing.T, nc *nats.Conn) *httptest.Server {
+	t.Helper()
 	mux := http.NewServeMux()
 	if err := gameRoutes(mux, nc); err != nil {
 		t.Fatal(err)
@@ -89,7 +95,7 @@ func gameServerWithLimit(t *testing.T, dir string, maxSubs int) *httptest.Server
 // subscription slots must still leave capacity for JetStream to read real events.
 func TestGameSocketSubscriptionLimit(t *testing.T) {
 	const limit = 40
-	srv := gameServerWithLimit(t, t.TempDir(), limit)
+	srv, _ := gameServerWithLimit(t, t.TempDir(), limit)
 	host, other := guest(t, srv), guest(t, srv)
 	var room struct{ ID string }
 	if err := json.Unmarshal([]byte(host.post(t, "create", `{"side":"defenders"}`, 200)), &room); err != nil {
@@ -117,6 +123,83 @@ func TestGameSocketSubscriptionLimit(t *testing.T) {
 		if v := readGame(t, tab); len(v.History) != 2 || v.History[1].To != "D3" {
 			t.Fatal("missing confirmed move")
 		}
+	}
+}
+
+func TestGameMoveDeliveryAcrossGateways(t *testing.T) {
+	first, nc := gameServerWithLimit(t, t.TempDir(), 0)
+	second := testGameGateway(t, nc)
+	host, other := guest(t, first), guest(t, second)
+	var room struct{ ID string }
+	if err := json.Unmarshal([]byte(host.post(t, "create", `{"side":"defenders"}`, 200)), &room); err != nil {
+		t.Fatal(err)
+	}
+	h := host.connect(t, room.ID)
+	start := readGame(t, h)
+	other.post(t, room.ID+"/join", `{"token":"`+start.Invite+`"}`, 200)
+	if !readGame(t, h).Ready {
+		t.Fatal("join not received")
+	}
+	o := other.connect(t, room.ID)
+	readGame(t, o)
+	// Observe the request subject without joining the service's queue group.
+	reads, err := nc.SubscribeSync(api.Group + "." + api.Get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reads.Unsubscribe()
+	host.post(t, room.ID+"/move", `{"round":1,"from":"E3","to":"D3","command_id":"first","expected_move":0}`, 200)
+	ours, theirs := readGame(t, h), readGame(t, o)
+	if len(ours.History) != 2 || len(theirs.History) != 2 || ours.History[1].Board != theirs.History[1].Board ||
+		len(ours.Legal) != 0 || len(theirs.Legal) == 0 || ours.Watch != start.Watch || theirs.Watch != "" {
+		t.Fatal("move did not preserve the two authorized projections")
+	}
+	if err := o.WriteJSON(gameReceipt{Round: 1, Ply: 1}); err != nil {
+		t.Fatal(err)
+	}
+	var notification api.Update
+	if err := h.ReadJSON(&notification); err != nil || !notification.Delivered || notification.Ply != 1 || notification.Round != 1 {
+		t.Fatalf("missing delivery receipt: %+v, %v", notification, err)
+	}
+	if count, _, err := reads.Pending(); err != nil || count != 0 {
+		t.Fatalf("move and receipt should not replay history: %d reads, %v", count, err)
+	}
+}
+
+func TestGameMoveSequenceAndReceipts(t *testing.T) {
+	g := rules.New()
+	next, err := g.Apply(rules.Move{From: "E3", To: "D3"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := gameSnapshot{View: &api.View{
+		Ready: true, Round: 2, CurrentRound: 2, Role: "attackers", History: []rules.Frame{g.Frame},
+	}}
+	update := api.Update{Round: 2, Ply: 1, Frame: &next.Frame, Previous: 10, Sequence: 14}
+	if snapshot.advance(update, 9) || snapshot.advance(api.Update{}, 10) {
+		t.Fatal("a gap or empty signal must reload the stream")
+	}
+	snapshot.CurrentRound++
+	if snapshot.advance(update, 10) {
+		t.Fatal("an archived board cannot advance")
+	}
+	snapshot.CurrentRound--
+	if !snapshot.advance(update, 10) || snapshot.advance(update, 14) || len(snapshot.History) != 2 {
+		t.Fatal("a committed frame must be appended exactly once")
+	}
+	receipt := gameReceipt{Round: 2, Ply: 1}
+	if !snapshot.matchesReceipt(receipt, false) || snapshot.matchesReceipt(receipt, true) ||
+		snapshot.matchesReceipt(gameReceipt{Round: 1, Ply: 1}, false) ||
+		snapshot.matchesReceipt(gameReceipt{Round: 2, Ply: 2}, false) {
+		t.Fatal("only the current opponent can acknowledge this position")
+	}
+	snapshot.Role = "defenders"
+	if snapshot.matchesReceipt(receipt, false) || !snapshot.matchesReceipt(receipt, true) {
+		t.Fatal("the mover cannot confirm their own delivery")
+	}
+	snapshot.Role = "spectator"
+	if snapshot.matchesReceipt(receipt, false) || snapshot.matchesReceipt(receipt, true) {
+		t.Fatal("spectators cannot confirm or receive receipts")
 	}
 }
 

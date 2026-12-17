@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/nats-io/nats.go"
 
 	"jst_dev/server/games/hnefatafl/api"
@@ -63,37 +64,52 @@ type gameCommand struct {
 	rules.Move
 }
 
-// One NATS subscription per gateway. Only a wake-up signal is shared locally.
-// Each browser still gets a separately authorized projection from the service.
+// One NATS subscription per gateway. A delivery receipt must never displace
+// a queued position, even on a slow browser connection.
 type gameUpdates struct {
 	mu        sync.Mutex
-	listeners map[string]map[chan struct{}]struct{}
+	listeners map[string]map[*gameListener]struct{}
+}
+
+type gameListener struct {
+	positions chan api.Update
+	receipts  chan api.Update
 }
 
 func (u *gameUpdates) notify(msg *nats.Msg) {
+	var update api.Update
+	if len(msg.Data) > 0 && json.Unmarshal(msg.Data, &update) != nil {
+		update = api.Update{} // Recover from the stream on an unknown format.
+	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	for wake := range u.listeners[msg.Subject] {
+	for listener := range u.listeners[msg.Subject] {
+		queue := listener.positions
+		if update.Delivered {
+			queue = listener.receipts
+		}
+		// Keep the newest notification. Any gap forces an authorized refresh.
 		select {
-		case wake <- struct{}{}:
+		case <-queue:
 		default:
 		}
+		queue <- update
 	}
 }
 
-func (u *gameUpdates) listen(id string) (<-chan struct{}, func()) {
+func (u *gameUpdates) listen(id string) (*gameListener, func()) {
 	subject := api.Updates(id)
-	wake := make(chan struct{}, 1)
+	listener := &gameListener{positions: make(chan api.Update, 1), receipts: make(chan api.Update, 1)}
 	u.mu.Lock()
 	if u.listeners[subject] == nil {
-		u.listeners[subject] = make(map[chan struct{}]struct{})
+		u.listeners[subject] = make(map[*gameListener]struct{})
 	}
-	u.listeners[subject][wake] = struct{}{}
+	u.listeners[subject][listener] = struct{}{}
 	u.mu.Unlock()
-	return wake, func() {
+	return listener, func() {
 		u.mu.Lock()
 		defer u.mu.Unlock()
-		delete(u.listeners[subject], wake)
+		delete(u.listeners[subject], listener)
 		if len(u.listeners[subject]) == 0 {
 			delete(u.listeners, subject)
 		}
@@ -101,7 +117,7 @@ func (u *gameUpdates) listen(id string) (<-chan struct{}, func()) {
 }
 
 func gameRoutes(mux *http.ServeMux, nc *nats.Conn) error {
-	updates := &gameUpdates{listeners: make(map[string]map[chan struct{}]struct{})}
+	updates := &gameUpdates{listeners: make(map[string]map[*gameListener]struct{})}
 	if _, err := nc.Subscribe(api.Updates("*"), updates.notify); err != nil {
 		return err
 	}
@@ -220,6 +236,74 @@ type gameSnapshot struct {
 	Watch  string `json:"watch"`
 }
 
+// Only extend a previously authorized view by its exact successor. The stream
+// sequence is global, so moves in other rooms may fall between these events.
+func (s gameSnapshot) advance(update api.Update, known uint64) bool {
+	if s.View == nil || !s.Ready || s.Round != s.CurrentRound || update.Round != s.Round ||
+		update.Frame == nil || update.Ply != len(s.History) || update.Previous != known || update.Sequence <= known {
+		return false
+	}
+	s.History = append(s.History, *update.Frame)
+	s.Legal = []rules.Move{}
+	if s.Role == string(update.Frame.Turn) {
+		s.Legal = update.Frame.LegalMoves()
+	}
+	return true
+}
+
+type gameReceipt struct {
+	Round int `json:"round"`
+	Ply   int `json:"ply"`
+}
+
+// Use the previous position's turn, including for game-ending moves where
+// the turn may not change. Never trust a browser to identify its own seat.
+func (s gameSnapshot) matchesReceipt(receipt gameReceipt, mover bool) bool {
+	return s.View != nil && s.Round == s.CurrentRound && s.Round == receipt.Round &&
+		receipt.Ply > 0 && receipt.Ply == len(s.History)-1 &&
+		(s.Role == string(rules.Attackers) || s.Role == string(rules.Defenders)) &&
+		(s.Role == string(s.History[receipt.Ply-1].Turn)) == mover
+}
+
+// A feed owns one socket's authorized view. All writes run on the same goroutine.
+type gameFeed struct {
+	conn     *websocket.Conn
+	nc       *nats.Conn
+	req      api.Request
+	session  string
+	snapshot gameSnapshot
+}
+
+func (f *gameFeed) write(data any) error {
+	_ = f.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	return f.conn.WriteJSON(data)
+}
+
+func (f *gameFeed) refresh(ctx context.Context) bool {
+	timeout, stop := context.WithTimeout(ctx, 5*time.Second)
+	defer stop()
+	result, err := api.Call(timeout, f.nc, api.Get, f.req)
+	if err != nil || result.Error == "service unavailable" {
+		return false
+	}
+	if f.req.KnownSequence != 0 && result.Sequence == f.req.KnownSequence {
+		return f.write(map[string]bool{"unchanged": true}) == nil
+	}
+	if result.View == nil {
+		_ = f.write(map[string]string{"error": result.Error})
+		return false
+	}
+	f.req.KnownSequence = result.Sequence
+	f.snapshot = gameSnapshot{View: result.View}
+	if f.snapshot.Host {
+		if !f.snapshot.Ready {
+			f.snapshot.Invite = linkToken(f.session, f.req.ID, "join")
+		}
+		f.snapshot.Watch = linkToken(f.session, f.req.ID, "watch")
+	}
+	return f.write(f.snapshot) == nil
+}
+
 // Subscribe before reading the initial snapshot so a concurrent commit is
 // either included or queued. Reconcile periodically after missed NATS signals.
 func gameSocket(w http.ResponseWriter, r *http.Request, nc *nats.Conn, updates *gameUpdates) {
@@ -246,52 +330,76 @@ func gameSocket(w http.ResponseWriter, r *http.Request, nc *nats.Conn, updates *
 	conn.SetReadLimit(512)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+	received := make(chan gameReceipt)
 	go func() {
 		defer cancel()
 		for {
-			if _, _, err := conn.ReadMessage(); err != nil {
+			var receipt gameReceipt
+			if err := conn.ReadJSON(&receipt); err != nil {
+				return
+			}
+			select {
+			case received <- receipt:
+			case <-ctx.Done():
 				return
 			}
 		}
 	}()
-	req := api.Request{ID: id, Round: round, Principal: digest(session), WatchHash: digest(sessionValue(r, "jst_watch"))}
-	wake, unlisten := updates.listen(id)
+	feed := gameFeed{
+		conn: conn, nc: nc, session: session,
+		req: api.Request{ID: id, Round: round, Principal: digest(session), WatchHash: digest(sessionValue(r, "jst_watch"))},
+	}
+	listener, unlisten := updates.listen(id)
 	defer unlisten()
+	feed.run(ctx, listener, received)
+}
+
+func (f *gameFeed) run(ctx context.Context, listener *gameListener, received <-chan gameReceipt) {
+	if !f.refresh(ctx) {
+		return
+	}
 	tick := time.NewTicker(20 * time.Second)
 	defer tick.Stop()
+	var acknowledged, delivered, pending gameReceipt
 	for {
-		timeout, stop := context.WithTimeout(ctx, 5*time.Second)
-		result, err := api.Call(timeout, nc, api.Get, req)
-		stop()
-		if err != nil || result.Error == "service unavailable" {
-			return
-		}
-		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		if req.KnownSequence != 0 && result.Sequence == req.KnownSequence {
-			if err := conn.WriteJSON(map[string]bool{"unchanged": true}); err != nil {
-				return
-			}
-		} else if result.View == nil {
-			_ = conn.WriteJSON(map[string]string{"error": result.Error})
-			return
-		} else {
-			req.KnownSequence = result.Sequence
-			snapshot := gameSnapshot{View: result.View}
-			if snapshot.Host {
-				if !snapshot.Ready {
-					snapshot.Invite = linkToken(session, id, "join")
-				}
-				snapshot.Watch = linkToken(session, id, "watch")
-			}
-			if err := conn.WriteJSON(snapshot); err != nil {
-				return
-			}
-		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-wake:
+		case receipt := <-received:
+			if receipt == acknowledged || !f.snapshot.matchesReceipt(receipt, false) {
+				continue
+			}
+			update := api.Update{Round: receipt.Round, Ply: receipt.Ply, Delivered: true}
+			data, err := json.Marshal(update)
+			if err != nil || f.nc.Publish(api.Updates(f.req.ID), data) != nil {
+				return
+			}
+			acknowledged = receipt
+		case update := <-listener.receipts:
+			// A receipt from a different gateway can beat the position here.
+			pending = gameReceipt{Round: update.Round, Ply: update.Ply}
+		case update := <-listener.positions:
+			if f.snapshot.advance(update, f.req.KnownSequence) {
+				f.req.KnownSequence = update.Sequence
+				if err := f.write(f.snapshot); err != nil {
+					return
+				}
+			} else if !f.refresh(ctx) {
+				return
+			}
 		case <-tick.C:
+			if !f.refresh(ctx) {
+				return
+			}
+		}
+		if pending != delivered && f.snapshot.matchesReceipt(pending, true) {
+			// Older clients treat this as a heartbeat.
+			if err := f.write(map[string]any{
+				"unchanged": true, "delivered": true, "round": pending.Round, "ply": pending.Ply,
+			}); err != nil {
+				return
+			}
+			delivered = pending
 		}
 	}
 }
