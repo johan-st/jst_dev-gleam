@@ -12,7 +12,7 @@ type GlobalConfig struct {
 	NatsJWT      string
 	NatsNKEY     string
 	WebJwtSecret string
-	WebHashSalt  string
+	Pepper       string
 	WebPort      string
 	NtfyToken    string
 
@@ -63,9 +63,9 @@ func loadConf(getenv func(string) string) (*GlobalConfig, error) {
 		log.Fatalf("missing env-var: JWT_SECRET")
 	}
 
-	envHashSalt := getenv("WEB_HASH_SALT")
-	if envHashSalt == "" {
-		log.Fatalf("missing env-var: WEB_HASH_SALT")
+	envPepper := getenv("PASSWORD_PEPPER_V1")
+	if envPepper == "" {
+		log.Fatalf("missing env-var: PASSWORD_PEPPER_V1")
 	}
 
 	envPort := getenv("PORT")
@@ -95,7 +95,7 @@ func loadConf(getenv func(string) string) (*GlobalConfig, error) {
 		NatsJWT:      envNatsJwt,
 		NatsNKEY:     envNatsNkey,
 		WebJwtSecret: envJwtSecret,
-		WebHashSalt:  envHashSalt,
+		Pepper:       envPepper,
 		WebPort:      envPort,
 		NtfyToken:    getenv("NTFY_TOKEN"),
 

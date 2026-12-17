@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 
@@ -50,7 +51,7 @@ func New(ctx context.Context, nc, gameNC *nats.Conn, jwtSecret string, l *jst_lo
 
 	// Set up routes on the mux
 	host := ""
-	if dev {
+	if dev || os.Getenv("FLY_REGION") == "local" {
 		host = "127.0.0.1"
 	}
 	s.listenAddr = net.JoinHostPort(host, port)
@@ -156,15 +157,25 @@ func (s *httpServer) RunWithWaitGroup(cleanShutdown *sync.WaitGroup, port string
 	cleanShutdown.Done()
 }
 
+// AllowedOrigins permits loopback origins only in local development.
 func AllowedOrigins() []string {
-	return []string{
+	origins := []string{
 		"https://jst.dev",
 		"https://jst-dev.fly.dev",
 		"https://jst-dev-preview.fly.dev",
 		"https://server-small-dream-1266.fly.dev",
+	}
+	if os.Getenv("FLY_REGION") != "local" {
+		return origins
+	}
+	origins = append(origins,
 		"http://localhost:8080",
 		"http://127.0.0.1:8080",
 		"http://localhost:1234",
 		"http://127.0.0.1:1234",
+	)
+	if port := os.Getenv("PORT"); port != "" && port != "8080" && port != "1234" {
+		origins = append(origins, "http://localhost:"+port, "http://127.0.0.1:"+port)
 	}
+	return origins
 }

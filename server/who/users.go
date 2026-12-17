@@ -20,6 +20,7 @@ type UserRepoValue struct {
 	api.User
 	PasswordHash string `json:"passwordHash"`
 	Revision     uint64 `json:"revision"`
+	kvRevision   uint64
 }
 
 func (u UserRepoValue) Bytes() []byte {
@@ -41,13 +42,11 @@ func (u UserRepoValue) FromBytes(value []byte) (UserRepoValue, error) {
 // --- REPO ---
 type userRepo struct {
 	core.Repo[UserRepoValue]
+	ctx           context.Context
+	kv            jetstream.KeyValue
 	emailToKey    map[string]string
 	usernameToKey map[string]string
 	mu            sync.RWMutex
-	done          chan struct{}
-	wg            sync.WaitGroup
-	closeOnce     sync.Once
-	logger        *jst_log.Logger
 }
 
 // NewUserRepo initializes and returns a UserRepo backed by a JetStream key-value store.
@@ -59,23 +58,15 @@ func NewUserRepo(ctx context.Context, nc *nats.Conn, l *jst_log.Logger) (*userRe
 	if err != nil {
 		return nil, fmt.Errorf("repo setup: %w", err)
 	}
-	l.Debug("creating repo")
-	repo, err := core.NewRepoKv[UserRepoValue](ctx, l, kv)
-	if err != nil {
-		return nil, fmt.Errorf("create repo: %w", err)
-	}
-	l.Debug("creating user repo")
 	ur := &userRepo{
-		Repo:          repo,
+		ctx:           ctx,
+		kv:            kv,
 		emailToKey:    make(map[string]string),
 		usernameToKey: make(map[string]string),
-		done:          make(chan struct{}),
-		logger:        l,
 	}
-	l.Debug("running watcher")
-	err = ur.runWatcher()
+	ur.Repo, err = core.NewRepoKv(ctx, l, kv, ur.indexChange)
 	if err != nil {
-		return nil, fmt.Errorf("run watcher: %w", err)
+		return nil, fmt.Errorf("create repo: %w", err)
 	}
 	l.Debug("user repo created")
 	return ur, nil
@@ -86,15 +77,32 @@ func (ur *userRepo) Keys() (<-chan string, error) {
 }
 
 func (ur *userRepo) Get(key string) (UserRepoValue, error) {
-	return ur.Repo.Get(key)
+	entry, err := ur.kv.Get(ur.ctx, key)
+	if err != nil {
+		return UserRepoValue{}, fmt.Errorf("get user: %w", err)
+	}
+	user, err := (UserRepoValue{}).FromBytes(entry.Value())
+	if err != nil {
+		return UserRepoValue{}, err
+	}
+	user.kvRevision = entry.Revision()
+	return user, nil
 }
 
 func (ur *userRepo) History(key string) ([]UserRepoValue, error) {
 	return ur.Repo.History(key)
 }
 func (ur *userRepo) Put(key string, value UserRepoValue) error {
-	if err := ur.Repo.Put(key, value); err != nil {
-		return err
+	// A stale login, profile edit or permission update must never undo a
+	// password change made by another worker on the shared NATS account.
+	var err error
+	if value.kvRevision == 0 {
+		_, err = ur.kv.Create(ur.ctx, key, value.Bytes())
+	} else {
+		_, err = ur.kv.Update(ur.ctx, key, value.Bytes(), value.kvRevision)
+	}
+	if err != nil {
+		return fmt.Errorf("save user: %w", err)
 	}
 	ur.mu.Lock()
 	ur.emailToKey[value.Email] = key
@@ -123,12 +131,28 @@ func (ur *userRepo) Watch() (<-chan core.RepoUpdate[UserRepoValue], error) {
 	return ur.Repo.Watch()
 }
 
-func (ur *userRepo) Close() error {
-	ur.closeOnce.Do(func() {
-		close(ur.done)
-	})
-	ur.wg.Wait()
-	return ur.Repo.Close()
+func (ur *userRepo) indexChange(key string, previous, current UserRepoValue) {
+	ur.mu.Lock()
+	defer ur.mu.Unlock()
+	if ur.emailToKey[previous.Email] == key {
+		delete(ur.emailToKey, previous.Email)
+	}
+	if ur.usernameToKey[previous.Username] == key {
+		delete(ur.usernameToKey, previous.Username)
+	}
+	if current.ID != "" {
+		ur.emailToKey[current.Email] = key
+		ur.usernameToKey[current.Username] = key
+	}
+}
+
+func (ur *userRepo) lookupID(email, username string) string {
+	ur.mu.RLock()
+	defer ur.mu.RUnlock()
+	if id := ur.emailToKey[email]; email != "" && id != "" {
+		return id
+	}
+	return ur.usernameToKey[username]
 }
 
 func (ur *userRepo) GetByEmail(email string) (UserRepoValue, error) {
@@ -174,59 +198,4 @@ func setupUserKV(ctx context.Context, nc *nats.Conn) (jetstream.KeyValue, error)
 		return nil, fmt.Errorf("kv create: %w", err)
 	}
 	return kv, nil
-}
-
-// --- WATCHER ---
-func (ur *userRepo) runWatcher() error {
-	ur.logger.Debug("running watcher")
-	updates, err := ur.Repo.Watch()
-	if err != nil {
-		return fmt.Errorf("failed to watch: %w", err)
-	}
-	ur.logger.Debug("watcher created")
-
-	ur.wg.Add(1)
-	go func(ur *userRepo) {
-		defer ur.wg.Done()
-		ur.logger.Debug("watcher started")
-		for {
-			select {
-			case update, ok := <-updates:
-				if !ok {
-					ur.logger.Debug("watcher channel closed")
-					return
-				}
-				ur.logger.Debug("received update", "update", update)
-
-				ur.mu.Lock()
-				if update.IsPut() {
-					ur.emailToKey[update.Value().Email] = update.Key()
-					ur.usernameToKey[update.Value().Username] = update.Key()
-				} else if update.IsDelete() {
-					delete(ur.emailToKey, update.Value().Email)
-					delete(ur.usernameToKey, update.Value().Username)
-				} else if update.IsUpdate() {
-					// For updates, we need to remove old mappings first
-					// Get the old value from the repo to find the old email/username
-					oldValue, err := ur.Repo.Get(update.Key())
-					if err == nil {
-						// Remove old mappings
-						delete(ur.emailToKey, oldValue.Email)
-						delete(ur.usernameToKey, oldValue.Username)
-					}
-					// Add new mappings
-					ur.emailToKey[update.Value().Email] = update.Key()
-					ur.usernameToKey[update.Value().Username] = update.Key()
-				}
-				ur.mu.Unlock()
-			case <-ur.done:
-				ur.logger.Debug("watcher cancelled")
-				return
-			}
-		}
-	}(ur)
-	ur.logger.Debug("watcher started")
-	ur.logger.Debug("emailToKey initialized", "count", len(ur.emailToKey))
-	ur.logger.Debug("usernameToKey initialized", "count", len(ur.usernameToKey))
-	return nil
 }

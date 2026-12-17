@@ -39,6 +39,7 @@ func EmbeddedServer(
 	// Server
 	serverOpts = &server.Options{
 		ServerName: conf.ServerName,
+		Host:       "127.0.0.1",
 		// Debugging
 		NoLog:      !conf.EnableLogging,
 		DontListen: !conf.ListenOnLocalhost,

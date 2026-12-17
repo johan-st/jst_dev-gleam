@@ -9,6 +9,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/joho/godotenv"
+	"github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
+
 	"jst_dev/server/articles"
 	"jst_dev/server/convo"
 	convoApi "jst_dev/server/convo/api"
@@ -20,10 +24,6 @@ import (
 	"jst_dev/server/urlShort"
 	web "jst_dev/server/web"
 	"jst_dev/server/who"
-
-	"github.com/joho/godotenv"
-	"github.com/nats-io/nats-server/v2/server"
-	"github.com/nats-io/nats.go"
 )
 
 // main is the entry point of the server application, initializing the context and running the server.
@@ -182,7 +182,7 @@ func run(
 		Logger:    lRoot.WithBreadcrumb("who"),
 		NatsConn:  nc,
 		JwtSecret: []byte(conf.WebJwtSecret),
-		HashSalt:  "jst_dev_salt",
+		Pepper:    conf.Pepper,
 	}
 	whoSvc, err := who.New(ctx, whoConf)
 	if err != nil {
@@ -259,8 +259,8 @@ func run(
 		}()
 	}
 
-	// if conf.Flags.DebugMode &&
-	if conf.Region == "local" {
+	// Synthetic chat messages must never reach the shared cloud account.
+	if conf.Region == "local" && conf.Flags.NatsEmbedded {
 		go func() {
 			ticker := time.NewTicker(5 * time.Second)
 			defer ticker.Stop()

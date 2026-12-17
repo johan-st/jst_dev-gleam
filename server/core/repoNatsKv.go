@@ -3,10 +3,11 @@ package core
 import (
 	"context"
 	"fmt"
-	"jst_dev/server/jst_log"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"jst_dev/server/jst_log"
 
 	"github.com/nats-io/nats.go/jetstream"
 )
@@ -57,6 +58,7 @@ type repoKv[V RepoValue[V]] struct {
 	l            *jst_log.Logger
 	kv           jetstream.KeyValue
 	ctx          context.Context
+	indexes      []func(key string, previous, current V)
 	cache        map[string]V
 	cacheMu      sync.RWMutex
 	kvWatcher    jetstream.KeyWatcher
@@ -69,15 +71,18 @@ type repoKv[V RepoValue[V]] struct {
 }
 
 // NewRepoKv creates a new RepoKv instance with the provided context and key-value store.
-// The repo is cleaned up when the context is cancelled.
+// Optional index functions receive the initial snapshot before return and then each live change.
+// They run under the cache lock and must not call back into the repository.
 func NewRepoKv[V RepoValue[V]](
 	ctx context.Context,
 	l *jst_log.Logger,
 	kv jetstream.KeyValue,
+	indexes ...func(key string, previous, current V),
 ) (Repo[V], error) {
 	r := &repoKv[V]{
 		l:            l,
 		kv:           kv,
+		indexes:      indexes,
 		ctx:          ctx,
 		cache:        make(map[string]V),
 		cacheMu:      sync.RWMutex{},
@@ -98,14 +103,18 @@ func NewRepoKv[V RepoValue[V]](
 	r.kvWatcher = watcher
 	r.inSyncWg.Add(1)
 	go func(r *repoKv[V]) {
+		defer r.inSyncWg.Done()
 		for {
 			select {
 			case <-r.ctx.Done():
 				r.Close()
 				return
-			case entry := <-watcher.Updates():
+			case entry, ok := <-watcher.Updates():
+				if !ok {
+					r.Close()
+					return
+				}
 				if entry == nil {
-					r.inSyncWg.Done()
 					return
 				}
 				r.cacheMu.Lock()
@@ -115,12 +124,15 @@ func NewRepoKv[V RepoValue[V]](
 			}
 		}
 	}(r)
-	go func(r *repoKv[V]) {
-		l.Debug("waiting for in sync")
+	if len(indexes) != 0 {
+		// Callers can query their own indexes immediately, before any repo method
+		// waits for sync. For example, login looks up a user ID by email or username.
 		r.inSyncWg.Wait()
-		r.l.Debug("repo in sync, starting broadcast loop")
-		r.broadcastLoop()
-	}(r)
+		if r.closed.Load() {
+			return nil, fmt.Errorf("KV watcher closed before initial snapshot")
+		}
+	}
+	go r.broadcastLoop()
 	return r, nil
 }
 
@@ -195,6 +207,10 @@ func (r *repoKv[V]) Watch() (<-chan RepoUpdate[V], error) {
 
 	// Register the watcher
 	r.watchersMu.Lock()
+	if r.closed.Load() {
+		r.watchersMu.Unlock()
+		return nil, fmt.Errorf("repo closed")
+	}
 	r.watchers = append(r.watchers, watcherChan)
 	r.watchersMu.Unlock()
 
@@ -276,10 +292,9 @@ func (r *repoKv[V]) entryToUpdate(entry jetstream.KeyValueEntry) RepoUpdate[V] {
 // broadcastUpdate sends an update to all registered watchers
 func (r *repoKv[V]) broadcastUpdate(update RepoUpdate[V]) {
 	r.watchersMu.RLock()
-	watchers := r.watchers[:]
-	r.watchersMu.RUnlock()
+	defer r.watchersMu.RUnlock()
 
-	for _, watcherChan := range watchers {
+	for _, watcherChan := range r.watchers {
 		select {
 		case watcherChan <- update:
 		case <-r.ctx.Done():
@@ -291,17 +306,17 @@ func (r *repoKv[V]) broadcastUpdate(update RepoUpdate[V]) {
 }
 
 func (r *repoKv[V]) broadcastLoop() {
-	watcher, err := r.kv.WatchAll(r.ctx)
-	if err != nil {
-		r.l.Error("failed to create watcher: " + err.Error())
-		return
-	}
-	r.kvWatcher = watcher
+	r.inSyncWg.Wait()
+	watcher := r.kvWatcher
 	for {
 		select {
 		case <-r.ctx.Done():
+			r.Close()
 			return
-		case entry := <-watcher.Updates():
+		case entry, ok := <-watcher.Updates():
+			if !ok {
+				return
+			}
 			if entry == nil {
 				r.l.Debug("broadcastLoop received nil entry, continuing")
 				continue
@@ -320,6 +335,9 @@ func (r *repoKv[V]) handleUpdate(entry jetstream.KeyValueEntry) {
 
 func (r *repoKv[V]) handleUpdateNoLock(entry jetstream.KeyValueEntry) {
 	update := r.entryToUpdate(entry)
+	for _, index := range r.indexes {
+		index(update.Key(), r.cache[update.Key()], update.Value())
+	}
 	switch {
 	case update.IsPut():
 		r.cache[update.Key()] = update.Value()

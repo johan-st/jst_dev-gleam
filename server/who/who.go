@@ -2,11 +2,8 @@ package who
 
 import (
 	"context"
-	"crypto/sha512"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"hash"
 	"slices"
 	"time"
 
@@ -33,27 +30,27 @@ type Who struct {
 	l        *jst_log.Logger
 	nc       *nats.Conn
 	ctx      context.Context
-	hash     hash.Hash
+	hasher   *passwordHasher
 	secret   []byte
 	userRepo *userRepo
 }
 
 type Conf struct {
-	HashSalt  string
+	Pepper    string
 	JwtSecret []byte
 	NatsConn  *nats.Conn
 	Logger    *jst_log.Logger
 }
 
 // New creates a new Who service instance with the provided configuration.
-// It validates the JWT secret length, initializes the password hash with a fixed salt, and sets up the service fields.
+// It validates the JWT secret and shared password pepper before opening the user repository.
 // Returns the initialized Who instance or an error if configuration is invalid.
 func New(ctx context.Context, c *Conf) (*Who, error) {
 	var (
-		err  error
-		hash hash.Hash
-		who  *Who
-		l    = c.Logger.WithBreadcrumb("new")
+		err    error
+		hasher *passwordHasher
+		who    *Who
+		l      = c.Logger.WithBreadcrumb("new")
 	)
 	l.Debug("New Who service instance with the provided configuration.")
 
@@ -62,11 +59,9 @@ func New(ctx context.Context, c *Conf) (*Who, error) {
 		return nil, fmt.Errorf("jwt secret must be at least 12 characters")
 	}
 
-	hash = sha512.New()
-	_, err = hash.Write([]byte(c.HashSalt))
+	hasher, err = newPasswordHasher(c.Pepper)
 	if err != nil {
-		l.Error("failed to write hash salt: %v", err)
-		return nil, fmt.Errorf("failed to write hash salt: %w", err)
+		return nil, err
 	}
 
 	l.Debug("creating user repo from who")
@@ -83,7 +78,7 @@ func New(ctx context.Context, c *Conf) (*Who, error) {
 		l:        c.Logger,
 		nc:       c.NatsConn,
 		ctx:      ctx,
-		hash:     hash,
+		hasher:   hasher,
 		secret:   c.JwtSecret,
 	}
 
@@ -209,16 +204,14 @@ func (w *Who) handleUserCreate() micro.HandlerFunc {
 			}
 			return
 		}
-		_, ok := w.userRepo.emailToKey[reqData.Email]
-		if ok {
+		if w.userRepo.lookupID(reqData.Email, "") != "" {
 			l.Warn("user already exists")
 			if err := req.Error("EMAIL_TAKEN", "a user with this email already exists", []byte(reqData.Email)); err != nil {
 				l.Error("failed to respond to user create request: %v", err)
 			}
 			return
 		}
-		_, ok = w.userRepo.usernameToKey[reqData.Username]
-		if ok {
+		if w.userRepo.lookupID("", reqData.Username) != "" {
 			l.Warn("user already exists")
 			if err := req.Error("USERNAME_TAKEN", "a user with this username already exists", []byte(reqData.Username)); err != nil {
 				l.Error("failed to respond to user create request: %v", err)
@@ -330,8 +323,7 @@ func (w *Who) handleUserUpdate() micro.HandlerFunc {
 			user            UserRepoValue
 			reqData         api.UserUpdateRequest
 			respData        api.UserUpdateResponse
-			passwordChanged bool = false
-			passwordHash    []byte
+			passwordChanged bool
 			rev             uint64
 		)
 
@@ -390,17 +382,21 @@ func (w *Who) handleUserUpdate() micro.HandlerFunc {
 		}
 
 		if reqData.Password != "" && reqData.OldPassword != "" {
-			oldHash := w.hash.Sum([]byte(reqData.OldPassword))
-			if user.PasswordHash != hex.EncodeToString(oldHash) {
+			if !w.hasher.verify(reqData.OldPassword, user.PasswordHash) {
 				l.Warn("password update denied: old password mismatch")
 				if err := req.Error("FORBIDDEN", "old password incorrect", nil); err != nil {
 					l.Error("failed to respond to user update request: %v", err)
 				}
 				return
 			}
+			user.PasswordHash, err = w.hasher.hash(reqData.Password)
+			if err != nil {
+				if err := req.Error("SERVER_ERROR", "password update failed", nil); err != nil {
+					l.Error("failed to respond to password update: %v", err)
+				}
+				return
+			}
 			passwordChanged = true
-			passwordHash = w.hash.Sum([]byte(reqData.Password))
-			user.PasswordHash = hex.EncodeToString(passwordHash)
 		}
 
 		err = w.userUpdate(user)
@@ -715,7 +711,6 @@ func (w *Who) handleAuth() micro.HandlerFunc {
 			respData api.AuthResponse
 		)
 		l.Debug("got request")
-		l.Debug("===req: %+v", string(req.Data()))
 		err = json.Unmarshal(req.Data(), &reqData)
 		if err != nil {
 			l.Warn(fmt.Sprintf("failed to unmarshal auth request: %s", err.Error()))
@@ -724,7 +719,6 @@ func (w *Who) handleAuth() micro.HandlerFunc {
 			}
 			return
 		}
-		l.Debug("===reqData: %+v", reqData)
 		if reqData.Username == "" && reqData.Email == "" {
 			l.Warn("username and email are empty")
 			if err := req.Error("INVALID_REQUEST", "username and email are empty", []byte("username and email are empty")); err != nil {
@@ -740,61 +734,25 @@ func (w *Who) handleAuth() micro.HandlerFunc {
 			}
 			return
 		}
-		l.Debug("password not empty")
-		if reqData.Email != "" {
-			id, ok := w.userRepo.emailToKey[reqData.Email]
-			if ok {
-				l.Debug("user found by email: %s", id)
-				user, err = w.userRepo.Get(id)
-				if err != nil {
-					l.Warn(fmt.Sprintf("error getting user with id: %s", id))
-					if err := req.Error("SERVER_ERROR", "server error while getting user", []byte("error getting user with id: "+id)); err != nil {
-						l.Error("failed to respond to auth request: %v", err)
-					}
-					return
+		id := w.userRepo.lookupID(reqData.Email, reqData.Username)
+		if id != "" {
+			user, err = w.userRepo.Get(id)
+			if err != nil {
+				if err := req.Error("SERVER_ERROR", "error getting user", nil); err != nil {
+					l.Error("failed to respond to auth request: %v", err)
 				}
+				return
 			}
 		}
-		if user.ID == "" && reqData.Username != "" {
-			l.Debug("no user by email")
-			id, ok := w.userRepo.usernameToKey[reqData.Username]
-			if ok {
-				l.Debug("user found by username: %s", id)
-				user, err = w.userRepo.Get(id)
-				if err != nil {
-					l.Warn(fmt.Sprintf("error getting user with id: %s", id))
-					if err := req.Error("SERVER_ERROR", "server error while getting user", []byte("error getting user with id: "+id)); err != nil {
-						l.Error("failed to respond to auth request: %v", err)
-					}
-					return
-				}
-			}
-		}
-		if user.ID == "" {
-			// Debug: print all emailToKey mappings
-			w.userRepo.mu.RLock()
-			l.Debug("emailToKey mappings:")
-			for email, key := range w.userRepo.emailToKey {
-				l.Debug("  %s -> %s", email, key)
-			}
-			// Debug: print all usernameToKey mappings
-			l.Debug("usernameToKey mappings:")
-			for username, key := range w.userRepo.usernameToKey {
-				l.Debug("  %s -> %s", username, key)
-			}
-			w.userRepo.mu.RUnlock()
 
-			l.Debug("no user by username")
-			l.Warn(fmt.Sprintf("user not found: %s", reqData.Username))
-			if err := req.Error("NOT_FOUND", "user not found", []byte(reqData.Username)); err != nil {
-				l.Error("failed to respond to auth request: %v", err)
-			}
-			return
+		matches := id != "" && user.ID == id &&
+			((reqData.Username != "" && user.Username == reqData.Username) ||
+				(reqData.Email != "" && user.Email == reqData.Email))
+		if !matches {
+			// Keep unknown users on the same expensive path as a V1 password mismatch.
+			w.hasher.derive(reqData.Password, make([]byte, 16))
 		}
-		l.Debug("user found: %+v", user)
-		providedHash := w.hash.Sum([]byte(reqData.Password))
-		if user.PasswordHash != hex.EncodeToString(providedHash) {
-			l.Warn("invalid credentials for user %s", user.Email)
+		if !matches || !w.hasher.verify(reqData.Password, user.PasswordHash) {
 			if err := req.Error("UNAUTHORIZED", "invalid credentials", nil); err != nil {
 				l.Error("failed to respond to auth request: %v", err)
 			}
@@ -809,7 +767,6 @@ func (w *Who) handleAuth() micro.HandlerFunc {
 			}
 			return
 		}
-		l.Debug("got token %s", token)
 		respData = api.AuthResponse{
 			Subject:     user.ID,
 			Token:       token,
@@ -889,18 +846,15 @@ func (w *Who) handleAuthRefresh() micro.HandlerFunc {
 // ----------- Helper Functions -----------
 
 func (w *Who) userCreate(username, email, password string) (UserRepoValue, error) {
-	var (
-		err           error
-		passwordHash  []byte
-		userRepoValue UserRepoValue
-	)
-
 	if username == "" || email == "" || password == "" {
 		return UserRepoValue{}, fmt.Errorf("username, email and password are required")
 	}
 
-	passwordHash = w.hash.Sum([]byte(password))
-	userRepoValue = UserRepoValue{
+	passwordHash, err := w.hasher.hash(password)
+	if err != nil {
+		return UserRepoValue{}, err
+	}
+	userRepoValue := UserRepoValue{
 		User: api.User{
 			Version:     1,
 			ID:          uuid.New().String(),
@@ -908,7 +862,7 @@ func (w *Who) userCreate(username, email, password string) (UserRepoValue, error
 			Email:       email,
 			Permissions: []api.Permission{},
 		},
-		PasswordHash: hex.EncodeToString(passwordHash),
+		PasswordHash: passwordHash,
 		Revision:     0,
 	}
 
@@ -939,7 +893,6 @@ func (w *Who) userUpdate(user UserRepoValue) error {
 		return fmt.Errorf("failed to put user in repo: %w", err)
 	}
 	w.l.Debug("user updated %s", user.Email)
-	w.l.Debug("hash %s", user.PasswordHash)
 	return nil
 }
 

@@ -29,6 +29,7 @@ func testGameServer(t *testing.T, dir string) *httptest.Server {
 
 func gameServerWithLimit(t *testing.T, dir string, maxSubs int) *httptest.Server {
 	t.Helper()
+	t.Setenv("FLY_REGION", "local")
 	ns, err := nserver.NewServer(&nserver.Options{DontListen: true, JetStream: true, StoreDir: dir, NoSigs: true, MaxSubs: maxSubs})
 	if err != nil {
 		t.Fatal(err)

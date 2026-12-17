@@ -9,10 +9,10 @@ import (
 	"net/http"
 	"time"
 
-	"jst_dev/server/jst_log"
-
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/micro"
+
+	"jst_dev/server/jst_log"
 )
 
 type Ntfy struct {
@@ -70,7 +70,7 @@ func NewWithConfig(ctx context.Context, nc *nats.Conn, l *jst_log.Logger, ntfySe
 	}
 
 	l.Debug("ntfy server: %s", ntfyServer)
-	l.Debug("ntfy token: %s", ntfyToken)
+	l.Debug("ntfy token configured: %t", ntfyToken != "")
 	l.Debug("http client timeout: %s", httpClient.Timeout)
 	return Ntfy{
 		nc:         nc,

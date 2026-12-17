@@ -8,12 +8,12 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
-	"time"
-
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/micro"
 
 	"jst_dev/server/articles"
 	convoApi "jst_dev/server/convo/api"
@@ -207,7 +207,6 @@ func handleAuth(l *jst_log.Logger, nc *nats.Conn, jwtSecret string) http.Handler
 		Email    string `json:"email,omitempty"`
 		Username string `json:"username,omitempty"`
 		Password string `json:"password,omitempty"`
-		Token    string `json:"token,omitempty"`
 	}
 	type Resp struct {
 		Subject     string              `json:"subject"`
@@ -232,20 +231,12 @@ func handleAuth(l *jst_log.Logger, nc *nats.Conn, jwtSecret string) http.Handler
 			http.Error(w, "Invalid request body", http.StatusBadRequest)
 			return
 		}
-		if req.Token != "" {
-			l.Debug("token: %s\n", req.Token)
-		} else if req.Email != "" {
-			l.Debug("email: %s\n", req.Email)
-		} else if req.Username != "" {
-			l.Debug("username: %s\n", req.Username)
-		}
 
 		whoReq = whoApi.AuthRequest{
 			Username: req.Username,
 			Email:    req.Email,
 			Password: req.Password,
 		}
-		l.Debug("!------------------whoReq: %+v", whoReq)
 		whoBytes, err = json.Marshal(whoReq)
 		if err != nil {
 			l.Debug("error marshalling request: %s\n", err)
@@ -253,11 +244,7 @@ func handleAuth(l *jst_log.Logger, nc *nats.Conn, jwtSecret string) http.Handler
 			return
 		}
 		subject := whoApi.Subj.AuthGroup + "." + whoApi.Subj.AuthLogin
-		l.Debug("request: %s\n", string(whoBytes))
-		l.Debug("subject: %s\n", subject)
-
-		l.Debug("!------------------whoBytes: %s", string(whoBytes))
-		whoMsg, err = nc.Request(fmt.Sprintf("%s.%s", whoApi.Subj.AuthGroup, whoApi.Subj.AuthLogin), whoBytes, 4*time.Second)
+		whoMsg, err = nc.Request(subject, whoBytes, 4*time.Second)
 		if err != nil {
 			if err == nats.ErrTimeout {
 				l.Error("error requesting auth (subject: %s): timeout\n", subject)
@@ -268,16 +255,24 @@ func handleAuth(l *jst_log.Logger, nc *nats.Conn, jwtSecret string) http.Handler
 			http.Error(w, "error requesting auth", http.StatusInternalServerError)
 			return
 		}
-		l.Debug("!------------------msg.Data: %s\n", string(whoMsg.Data))
+		if whoMsg.Header.Get(micro.ErrorHeader) != "" {
+			switch whoMsg.Header.Get(micro.ErrorCodeHeader) {
+			case "INVALID_REQUEST":
+				http.Error(w, "username or email and password required", http.StatusBadRequest)
+			case "NOT_FOUND", "UNAUTHORIZED":
+				http.Error(w, "invalid credentials", http.StatusUnauthorized)
+			default:
+				http.Error(w, "authentication failed", http.StatusBadGateway)
+			}
+			return
+		}
 		err = json.Unmarshal(whoMsg.Data, &whoResp)
 		if err != nil {
 			l.Error("error unmarshalling auth response (subject: %s): %s\n", subject, err)
-			l.Error("!------------------whoResp: %+v\n", whoResp)
 			http.Error(w, "error unmarshalling auth response", http.StatusInternalServerError)
 			return
 		}
 
-		l.Debug("token: %s\n", whoResp.Token)
 		subject, permissions, err := whoApi.JwtVerify(jwtSecret, audience, whoResp.Token)
 		if err != nil {
 			l.Error("error verifying jwt (subject: %s): %s\n", subject, err)
@@ -286,7 +281,6 @@ func handleAuth(l *jst_log.Logger, nc *nats.Conn, jwtSecret string) http.Handler
 		}
 		l.Debug("subject: %s\n", subject)
 		l.Debug("permissions: %v\n", permissions)
-		l.Debug("token: %s\n", whoResp.Token)
 
 		cookie = &http.Cookie{
 			Name:     cookieAuth,
@@ -304,7 +298,6 @@ func handleAuth(l *jst_log.Logger, nc *nats.Conn, jwtSecret string) http.Handler
 			return
 		}
 		http.SetCookie(w, cookie)
-		l.Debug("setting cookie %s with value length %d\n", cookie.Name, len(cookie.Value))
 
 		resp.Subject = subject
 		resp.Permissions = permissions
