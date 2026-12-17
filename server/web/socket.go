@@ -9,13 +9,10 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/nats-io/nats.go"
 
-	"jst_dev/server/jst_log"
 	"jst_dev/server/who"
 	whoApi "jst_dev/server/who/api"
 )
@@ -25,6 +22,7 @@ import (
 type clientMsg struct {
 	Op     string          `json:"op"`
 	Target string          `json:"target"`
+	Filter string          `json:"filter,omitempty"`
 	Inbox  string          `json:"inbox,omitempty"`
 	Data   json.RawMessage `json:"data,omitempty"`
 }
@@ -51,12 +49,6 @@ type capabilities struct {
 	Streams  map[string][]string `json:"streams"` // stream pattern -> allowed filter subject patterns
 }
 
-// Server
-type server struct {
-	nc *nats.Conn
-	js nats.JetStreamContext
-}
-
 var upgrader = websocket.Upgrader{
 	ReadBufferSize:  1024,
 	WriteBufferSize: 1024,
@@ -77,40 +69,26 @@ var upgrader = websocket.Upgrader{
 	},
 }
 
-// HandleRealtimeWebSocket upgrades the connection and serves the realtime bridge
-func HandleRealtimeWebSocket(l *jst_log.Logger, nc *nats.Conn, slow time.Duration, w http.ResponseWriter, r *http.Request) {
+func (b *realtime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
-		l.Error("ws upgrade: %v", err)
+		b.log.Error("ws upgrade: %v", err)
 		return
 	}
-
-	js, err := nc.JetStream()
-	if err != nil {
-		_ = conn.WriteJSON(serverMsg{Op: "error", Data: json.RawMessage(`{"reason": "jetstream unavailable"}`)})
-		_ = conn.Close()
-		return
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	s := &server{nc: nc, js: js}
-
-	userID := userIDFromRequest(r)
+	ctx, cancel := context.WithCancel(b.ctx)
+	defer cancel()
+	context.AfterFunc(ctx, func() { _ = conn.Close() })
 	c := &rtClient{
-		id:         userID,
-		caps:       authorizeInitial(l, s, userID),
-		conn:       conn,
-		srv:        s,
-		subs:       make(map[string]*nats.Subscription),
-		kvWatchers: make(map[string]nats.KeyWatcher),
-		sendCh:     make(chan serverMsg, 256),
-		ctx:        ctx,
-		cancel:     cancel,
-		log:        l,
-		slow:       slow,
+		id:        userIDFromRequest(r),
+		conn:      conn,
+		srv:       b,
+		listeners: make(map[clientKey]*listener),
+		sendCh:    make(chan []serverMsg, 256),
+		ctx:       ctx,
+		cancel:    cancel,
 	}
-
-	go c.watchAuthKV()
+	defer c.unsubscribeAll()
+	c.authorizeInitial()
 	go c.writeLoop()
 	c.readLoop()
 }
@@ -125,8 +103,8 @@ func userIDFromRequest(r *http.Request) string {
 }
 
 // Authorization bootstrap TODO: implement proper
-func authorizeInitial(l *jst_log.Logger, s *server, userID string) capabilities {
-	caps := capabilities{
+func (c *rtClient) authorizeInitial() {
+	c.caps = capabilities{
 		Subjects: []string{
 			"time.seconds",
 			"convo_message.*",
@@ -139,126 +117,105 @@ func authorizeInitial(l *jst_log.Logger, s *server, userID string) capabilities 
 		Commands: []string{},
 		Streams:  map[string][]string{},
 	}
-	if userID == "" {
-		return caps
+	if c.id == "" {
+		return
 	}
-	kv, err := s.js.KeyValue("auth.users")
+	kv, err := c.srv.js.KeyValue("auth.users")
 	if err != nil {
-		return caps
+		return
 	}
-	entry, err := kv.Get(userID)
-	if err != nil || entry == nil {
-		return caps
+	if entry, err := kv.Get(c.id); err == nil {
+		_ = json.Unmarshal(entry.Value(), &c.caps)
 	}
-	_ = json.Unmarshal(entry.Value(), &caps)
-	return caps
+	c.listen(feedKey{kind: "auth", name: kv.Bucket()}, c.id, 0, 0)
 }
 
-// websocket
 type rtClient struct {
-	id         string
-	caps       capabilities
-	conn       *websocket.Conn
-	srv        *server
-	subs       map[string]*nats.Subscription
-	kvWatchers map[string]nats.KeyWatcher
-	sendCh     chan serverMsg
-	mu         sync.Mutex
-	ctx        context.Context
-	cancel     context.CancelFunc
-	log        *jst_log.Logger
-	slow       time.Duration
+	id   string
+	caps capabilities
+	conn *websocket.Conn
+	srv  *realtime
+	// Only the socket reader changes this client's subscriptions.
+	listeners map[clientKey]*listener
+	sendCh    chan []serverMsg
+	ctx       context.Context
+	cancel    context.CancelFunc
 }
 
 func (c *rtClient) writeLoop() {
+	defer c.cancel()
 	for {
 		select {
 		case <-c.ctx.Done():
 			return
-		case msg := <-c.sendCh:
-			if c.slow > 0 {
-				time.Sleep(c.slow)
-			}
-			if err := c.conn.WriteJSON(msg); err != nil {
-				c.log.Error("ws write: %v", err)
-				continue
+		case batch := <-c.sendCh:
+			for _, msg := range batch {
+				if c.srv.slow > 0 {
+					select {
+					case <-c.ctx.Done():
+						return
+					case <-time.After(c.srv.slow):
+					}
+				}
+				_ = c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+				if err := c.conn.WriteJSON(msg); err != nil {
+					return
+				}
 			}
 		}
 	}
 }
 
-func (c *rtClient) send(msg serverMsg) {
+// A full queue disconnects only this socket. A reconnect gets a fresh snapshot.
+func (c *rtClient) send(batch ...serverMsg) bool {
+	if c.ctx.Err() != nil {
+		return false
+	}
 	select {
-	case c.sendCh <- msg:
-		return
-	case <-time.After(250 * time.Millisecond):
-		c.log.Warn("send backpressure; closing client=%s", c.id)
-		c.closeWithError("backpressure timeout")
+	case c.sendCh <- batch:
+		return true
+	default:
+		c.cancel()
+		return false
 	}
 }
 
-func (c *rtClient) closeWithError(reason string) {
-	_ = c.conn.WriteJSON(serverMsg{Op: "error", Data: json.RawMessage(`{"reason": "` + reason + `"}`)})
-	c.cancel()
-	_ = c.conn.Close()
-	c.unsubscribeAll()
-}
-
 func (c *rtClient) readLoop() {
-	defer func() {
-		c.cancel()
-		_ = c.conn.Close()
-		c.unsubscribeAll()
-	}()
-
 	for {
+		var m clientMsg
 		_, data, err := c.conn.ReadMessage()
 		if err != nil {
 			return
 		}
-		var m clientMsg
 		if err := json.Unmarshal(data, &m); err != nil {
 			c.send(serverMsg{Op: "error", Data: json.RawMessage(`{"reason": "bad json"}`)})
 			continue
 		}
 		switch m.Op {
 		case "sub":
-			c.log.Debug("Received sub message for target=%s", m.Target)
 			c.handleSub(m.Target)
-		case "unsub":
-			c.log.Debug("Received unsub message for target=%s", m.Target)
+		case "unsub", "kv_unsub", "js_unsub":
 			c.handleUnsub(m.Target)
 		case "kv_sub":
-			c.log.Debug("Received kv_sub message for target=%s", m.Target)
-			var opts struct {
+			opts := struct {
 				Pattern string `json:"pattern"`
+			}{Pattern: m.Filter}
+			if len(m.Data) > 0 && json.Unmarshal(m.Data, &opts) != nil {
+				continue
 			}
-			_ = json.Unmarshal(m.Data, &opts)
 			c.handleKVSub(m.Target, opts.Pattern)
-		// case "kv_unsub:"
 		case "js_sub":
 			var opts struct {
 				StartSeq uint64 `json:"start_seq"`
 				Batch    int    `json:"batch"`
 				Filter   string `json:"filter"`
 			}
-			_ = json.Unmarshal(m.Data, &opts)
-			c.handleJSSub(m.Target, opts.StartSeq, opts.Batch, opts.Filter)
-		// case "js_unsub":
+			if json.Unmarshal(m.Data, &opts) == nil {
+				c.handleJSSub(m.Target, opts.StartSeq, opts.Batch, opts.Filter)
+			}
 		default:
-			c.log.Warn("Unknown operation: %s", m.Op)
+			c.srv.log.Warn("Unknown operation: %s", m.Op)
 		}
-	}
-}
-
-func (c *rtClient) unsubscribeAll() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, s := range c.subs {
-		_ = s.Unsubscribe()
-	}
-	for _, w := range c.kvWatchers {
-		_ = w.Stop()
 	}
 }
 
@@ -266,24 +223,27 @@ func (c *rtClient) unsubscribeAll() {
 
 // subjectMatch implements NATS-like matching with '*' (single token) and '>' (tail)
 func subjectMatch(pattern, subject string) bool {
+	if pattern == ">" || pattern == subject {
+		return true
+	}
 	pp := strings.Split(pattern, ".")
 	su := strings.Split(subject, ".")
 	for i, pi := range pp {
 		if pi == ">" {
-			return true
+			return i == len(pp)-1 && i < len(su)
 		}
 		if i >= len(su) {
 			return false
 		}
 		si := su[i]
-		if pi == "*" {
+		if pi == "*" && si != ">" {
 			continue
 		}
 		if pi != si {
 			return false
 		}
 	}
-	return len(su) == len(pp) || (len(pp) > 0 && pp[len(pp)-1] == ">")
+	return len(su) == len(pp)
 }
 
 func containsPattern(patterns []string, subject string) bool {
@@ -293,10 +253,6 @@ func containsPattern(patterns []string, subject string) bool {
 		}
 	}
 	return false
-}
-
-func (c *rtClient) isAllowedSubject(subject string) bool {
-	return containsPattern(c.caps.Subjects, subject)
 }
 
 func (c *rtClient) isAllowedKV(bucket, keyPattern string) bool {
@@ -325,191 +281,34 @@ func (c *rtClient) isAllowedStream(stream, filter string) bool {
 
 // ---- Handlers
 func (c *rtClient) handleSub(subject string) {
-	if !c.isAllowedSubject(subject) {
-		c.log.Warn("requesting subject not allowed: %s", subject)
-		return
-	}
-	c.log.Debug("subscribing to subject: %s", subject)
-	sub, err := c.srv.nc.Subscribe(subject, func(m *nats.Msg) {
-		c.send(serverMsg{Op: "sub_msg", Target: subject, Data: m.Data})
-	})
-	if err != nil {
-		c.log.Error("failed to subscribe to subject: %s", subject)
-		return
-	}
-	c.mu.Lock()
-	c.subs[subject] = sub
-	c.mu.Unlock()
-}
-
-func (c *rtClient) handleUnsub(subject string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if s, ok := c.subs[subject]; ok {
-		c.log.Debug("unsubscribing from subject: %s", subject)
-		_ = s.Unsubscribe()
-		delete(c.subs, subject)
-	}
-	if w, ok := c.kvWatchers[subject]; ok {
-		c.log.Debug("stopping kv watcher for subject: %s", subject)
-		_ = w.Stop()
-		delete(c.kvWatchers, subject)
+	// Subscribe once to the authorized pattern and route narrower requests locally.
+	for _, allowed := range c.caps.Subjects {
+		if subjectMatch(allowed, subject) {
+			c.listen(feedKey{kind: "sub", name: allowed}, subject, 0, 0)
+			return
+		}
 	}
 }
 
 func (c *rtClient) handleKVSub(bucket, pattern string) {
-	c.log.Debug("handleKVSub called with bucket=%s, pattern=%s", bucket, pattern)
-	if !c.isAllowedKV(bucket, pattern) {
-		c.log.Debug("KV subscription not allowed for bucket=%s, pattern=%s", bucket, pattern)
-		return
+	if pattern == "" {
+		pattern = ">"
 	}
-	// Retry opening the KV bucket to handle transient JetStream states (e.g., leader election)
-	var (
-		kv  nats.KeyValue
-		err error
-	)
-	for attempt := 1; attempt <= 5; attempt++ {
-		kv, err = c.srv.js.KeyValue(bucket)
-		if err == nil {
-			break
-		}
-		// Backoff between attempts
-		c.log.Warn("Retry %d to get KV bucket %s after error: %v", attempt, bucket, err)
-		time.Sleep(time.Duration(attempt*100) * time.Millisecond)
+	if c.isAllowedKV(bucket, pattern) {
+		c.listen(feedKey{kind: "kv", name: bucket}, pattern, 0, 0)
 	}
-	if err != nil {
-		c.log.Error("Failed to get KV bucket %s after retries: %v", bucket, err)
-		return
-	}
-	c.log.Debug("Successfully got KV bucket %s", bucket)
-	var watcher nats.KeyWatcher
-	if pattern != "" {
-		// try pattern-specific watch if supported; otherwise fallback to WatchAll and filter client-side
-		w, werr := kv.Watch(pattern)
-		if werr == nil {
-			watcher = w
-		} else {
-			watcher, _ = kv.WatchAll()
-		}
-	} else {
-		watcher, _ = kv.WatchAll()
-	}
-	if watcher == nil {
-		c.log.Error("Failed to create watcher for bucket %s", bucket)
-		return
-	}
-	c.log.Debug("Successfully created watcher for bucket %s", bucket)
-	c.kvWatchers[bucket] = watcher
-	go func() {
-		for {
-			select {
-			case <-c.ctx.Done():
-				_ = watcher.Stop()
-				return
-			case entry := <-watcher.Updates():
-				if entry == nil {
-					c.send(serverMsg{Op: "kv_msg", Target: bucket, Data: json.RawMessage(`{"op": "in_sync", "rev": 0}`)})
-					continue
-				}
-
-				var opStr string
-				switch entry.Operation() {
-				case nats.KeyValueDelete:
-					opStr = "delete"
-				case nats.KeyValuePurge:
-					opStr = "purge"
-				case nats.KeyValuePut:
-					opStr = "put"
-				default:
-					opStr = "unknown"
-				}
-				jsonData, err := json.Marshal(serverKvMsg{
-					Op:    opStr,
-					Rev:   entry.Revision(),
-					Key:   entry.Key(),
-					Value: string(entry.Value()),
-				})
-				if err != nil {
-					c.log.Error("Failed to marshal KV message: %v", err)
-					continue
-				}
-				c.send(serverMsg{
-					Op:     "kv_msg",
-					Target: bucket,
-					Data:   jsonData,
-				})
-			}
-		}
-	}()
 }
 
 func (c *rtClient) handleJSSub(stream string, startSeq uint64, batch int, filter string) {
-	if !c.isAllowedStream(stream, filter) {
+	if filter == "" || !c.isAllowedStream(stream, filter) {
 		return
 	}
-	// Require a filter subject for JS subscribe to ensure a concrete subject
-	if filter == "" {
-		return
-	}
-
 	if batch <= 0 {
 		batch = 50
 	}
-
-	// Create durable name per connection/user and filter
-	durable := durableName(c.id, stream, filter)
-
-	// Create a pull consumer bound to stream with optional start sequence
-	opts := []nats.SubOpt{nats.BindStream(stream)}
-	if startSeq > 0 {
-		opts = append(opts, nats.StartSequence(startSeq))
-	}
-
-	sub, err := c.srv.js.PullSubscribe(filter, durable, opts...)
-	if err != nil {
-		return
-	}
-
-	c.mu.Lock()
-	c.subs[stream] = sub
-	c.mu.Unlock()
-
-	go func() {
-		defer func() {
-			_ = sub.Drain()
-		}()
-		for {
-			select {
-			case <-c.ctx.Done():
-				return
-			default:
-				msgs, err := sub.Fetch(batch, nats.MaxWait(200*time.Millisecond))
-				if err != nil {
-					// Timeout is expected when idle; other errors exit
-					if err == nats.ErrTimeout {
-						continue
-					}
-					return
-				}
-				for _, msg := range msgs {
-					jsonData, err := json.Marshal(serverMsg{Op: "js_msg", Target: stream, Data: json.RawMessage(msg.Data)})
-					if err != nil {
-						c.log.Error("Failed to marshal JS message: %v", err)
-						continue
-					}
-					// Forward to client; on backpressure, send() will close the connection
-					c.send(serverMsg{Op: "js_msg", Target: stream, Data: jsonData})
-					if c.ctx.Err() != nil {
-						// Connection closed; messages will be redelivered to next consumer with same durable name
-						// TODO: Consider implementing a resume mechanism with sequence tracking
-						c.log.Warn("Connection closed with %d unacked messages for stream=%s", len(msgs)-1, stream)
-						return
-					}
-					_ = msg.Ack()
-				}
-			}
-		}
-	}()
+	// A durable cursor belongs to a single user, stream and filter across tabs.
+	key := feedKey{kind: "js", name: stream, user: c.id, filter: filter}
+	c.listen(key, filter, startSeq, batch)
 }
 
 // func (c *rtClient) handleCommand(target string, data json.RawMessage, inbox string) {
@@ -531,32 +330,6 @@ func (c *rtClient) handleJSSub(stream string, startSeq uint64, batch int, filter
 // 		c.send(serverMsg{Op: "reply", Target: target, Inbox: inbox, Data: payload})
 // 	}()
 // }
-
-// Capability updates via Auth KV
-func (c *rtClient) watchAuthKV() {
-	kv, err := c.srv.js.KeyValue("auth.users")
-	if err != nil {
-		return
-	}
-	watcher, err := kv.Watch(c.id)
-	if err != nil {
-		return
-	}
-	go func() {
-		for {
-			select {
-			case <-c.ctx.Done():
-				_ = watcher.Stop()
-				return
-			case entry := <-watcher.Updates():
-				if entry == nil {
-					continue
-				}
-				c.send(serverMsg{Op: "cap_update", Data: entry.Value()})
-			}
-		}
-	}()
-}
 
 // ---- Article Handlers ----
 

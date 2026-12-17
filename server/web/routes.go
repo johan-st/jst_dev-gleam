@@ -38,7 +38,7 @@ func routes(
 	embeddedFS fs.FS,
 	jwtSecret string,
 	dev bool,
-	slow time.Duration,
+	bridge http.Handler,
 ) {
 	// Add routes with their respective handlers
 	mux.Handle("GET /api/article", handleArticleList(l, repo))
@@ -76,9 +76,7 @@ func routes(
 	mux.Handle("POST /api/chat/request", handleChatRequest(l, nc))
 
 	// realtime websocket bridge
-	mux.Handle("GET /ws", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		HandleRealtimeWebSocket(l.WithBreadcrumb("ws"), nc, slow, w, r)
-	}))
+	mux.Handle("GET /ws", bridge)
 
 	// web
 	if dev {

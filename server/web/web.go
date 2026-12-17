@@ -25,7 +25,6 @@ type httpServer struct {
 	mux         *http.ServeMux // For defining routes
 	handler     http.Handler   // Final wrapped handler for serving requests
 	embedFs     fs.FS
-	slow        time.Duration
 	listenAddr  string
 }
 
@@ -33,7 +32,7 @@ type httpServer struct {
 var embedded embed.FS
 
 // New initializes and returns a new httpServer instance with embedded static files and an article repository.
-func New(ctx context.Context, nc, gameNC *nats.Conn, jwtSecret string, l *jst_log.Logger, articleRepo core.Repo[articles.Article], dev bool, slow time.Duration, port string) (*httpServer, error) {
+func New(ctx context.Context, nc *nats.Conn, jwtSecret string, l *jst_log.Logger, articleRepo core.Repo[articles.Article], dev bool, slow time.Duration, port string) (*httpServer, error) {
 	fs, err := fs.Sub(embedded, "static")
 	if err != nil {
 		return nil, err
@@ -46,7 +45,6 @@ func New(ctx context.Context, nc, gameNC *nats.Conn, jwtSecret string, l *jst_lo
 		embedFs:     fs,
 		articleRepo: articleRepo,
 		mux:         http.NewServeMux(),
-		slow:        slow,
 	}
 
 	// Set up routes on the mux
@@ -55,10 +53,14 @@ func New(ctx context.Context, nc, gameNC *nats.Conn, jwtSecret string, l *jst_lo
 		host = "127.0.0.1"
 	}
 	s.listenAddr = net.JoinHostPort(host, port)
-	if err := gameRoutes(s.mux, gameNC); err != nil {
+	bridge, err := newRealtime(ctx, nc, l.WithBreadcrumb("ws"), slow)
+	if err != nil {
 		return nil, err
 	}
-	routes(s.mux, l.WithBreadcrumb("route"), s.articleRepo, nc, s.embedFs, jwtSecret, dev, s.slow)
+	if err := gameRoutes(s.mux, nc); err != nil {
+		return nil, err
+	}
+	routes(s.mux, l.WithBreadcrumb("route"), s.articleRepo, nc, s.embedFs, jwtSecret, dev, bridge)
 
 	// Apply global middleware to create the final handler
 	// note: last added is first called
