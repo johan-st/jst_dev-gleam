@@ -80,6 +80,7 @@ type Model {
     login_username: String,
     login_password: String,
     login_loading: Bool,
+    login_failed: Bool,
     // Notification form fields
     notification_form_message: String,
     notification_sending: Bool,
@@ -153,7 +154,6 @@ pub type Msg {
   ArticleDeleteResponse(id: String, result: Result(String, HttpError))
   ArticlePublishClicked(article: Article)
   ArticleUnpublishClicked(article: Article)
-  AuthLoginClicked(username: String, password: String)
   AuthLoginResponse(result: Result(session.Session, HttpError))
   AuthLogoutClicked
   AuthLogoutResponse(result: Result(String, HttpError))
@@ -315,6 +315,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         Model(
           ..model,
           login_form_open: new_login_form_open,
+          login_failed: False,
           login_username: "",
           login_password: "",
         ),
@@ -322,19 +323,28 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       )
     }
     LoginUsernameUpdated(username) -> {
-      #(Model(..model, login_username: username), effect.none())
+      #(Model(..model, login_username: username, login_failed: False), effect.none())
     }
     LoginPasswordUpdated(password) -> {
-      #(Model(..model, login_password: password), effect.none())
+      #(Model(..model, login_password: password, login_failed: False), effect.none())
     }
     LoginFormSubmitted -> {
-      case model.login_username, model.login_password {
-        "", _ | _, "" -> #(model, effect.none())
-        // Don't submit with empty fields
-        username, password -> {
+      case login_button_state(model) {
+        ui.ButtonStateDisabled | ui.ButtonStatePending -> #(model, effect.none())
+        ui.ButtonStateNormal -> {
           #(
-            Model(..model, login_loading: True, session: session.Pending),
-            session.login(AuthLoginResponse, username, password, model.base_uri),
+            Model(
+              ..model,
+              login_loading: True,
+              login_failed: False,
+              session: session.Pending,
+            ),
+            session.login(
+              AuthLoginResponse,
+              model.login_username,
+              model.login_password,
+              model.base_uri,
+            ),
           )
         }
       }
@@ -614,12 +624,6 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       }
     }
     // AUTH
-    AuthLoginClicked(username, password) -> {
-      #(
-        Model(..model, notice: "login, CLICK", session: session.Pending),
-        session.login(AuthLoginResponse, username, password, model.base_uri),
-      )
-    }
     AuthLoginResponse(session_result) -> {
       case session_result {
         Ok(sess) -> {
@@ -639,18 +643,18 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               notice: "Successfully logged in",
               login_form_open: False,
               login_loading: False,
+              login_failed: False,
               login_username: "",
               login_password: "",
             )
           #(model, schedule_effect)
         }
-        Error(err) -> {
-          echo err
+        Error(_) -> {
           let model =
             Model(
               ..model,
               session: session.Unauthenticated,
-              notice: "Login failed. Please check your credentials.",
+              login_failed: True,
               login_loading: False,
             )
           #(model, effect.none())
@@ -1880,6 +1884,14 @@ fn view_modals(model: Model) -> Element(Msg) {
   }
 }
 
+fn login_button_state(model: Model) -> ui.ButtonState {
+  ui.login_button_state(
+    model.login_username,
+    model.login_password,
+    model.login_loading,
+  )
+}
+
 fn view_login_modal(model: Model) -> Element(Msg) {
   html.div([], [
     ui.modal_backdrop(LoginFormToggled),
@@ -1905,25 +1917,11 @@ fn view_login_modal(model: Model) -> Element(Msg) {
           None,
           LoginPasswordUpdated,
         ),
+        ui.login_failure_notice(model.login_failed),
       ],
       [
         ui.button("Cancel", ui.ColorRed, ui.ButtonStateNormal, LoginFormToggled),
-        ui.button(
-          case model.login_loading {
-            True -> "Sign In..."
-            False -> "Sign In"
-          },
-          ui.ColorTeal,
-          case
-            model.login_loading,
-            model.login_username == "" || model.login_password == ""
-          {
-            True, _ -> ui.ButtonStatePending
-            False, True -> ui.ButtonStateDisabled
-            _, _ -> ui.ButtonStateNormal
-          },
-          LoginFormSubmitted,
-        ),
+        ui.login_button(login_button_state(model), LoginFormSubmitted),
       ],
       LoginFormToggled,
     ),
@@ -4078,6 +4076,7 @@ fn init(_) -> #(Model, Effect(Msg)) {
       login_username: "",
       login_password: "",
       login_loading: False,
+      login_failed: False,
       // Notification form fields
       notification_form_message: "",
       notification_sending: False,

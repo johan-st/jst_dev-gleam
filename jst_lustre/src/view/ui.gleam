@@ -1,5 +1,6 @@
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/string
 import lustre/attribute as attr
 import lustre/element.{type Element, none as element_none}
 import lustre/element/html
@@ -308,6 +309,76 @@ pub fn button(
   state: ButtonState,
   onmousedown: msg,
 ) -> Element(msg) {
+  render_button(
+    html.text(text),
+    variant,
+    state,
+    mouse.on_mouse_down_no_right(onmousedown),
+  )
+}
+
+/// Keep the submit guard and the sign-in button in sync.
+pub fn login_button_state(
+  username: String,
+  password: String,
+  loading: Bool,
+) -> ButtonState {
+  case loading, string.trim(username), password {
+    True, _, _ -> ButtonStatePending
+    False, "", _ | False, _, "" -> ButtonStateDisabled
+    False, _, _ -> ButtonStateNormal
+  }
+}
+
+/// Reserve the full wrapped message height even before a sign-in fails.
+pub fn login_failure_notice(failed: Bool) -> Element(msg) {
+  let attributes = case failed {
+    False -> [attr.class("invisible")]
+    True -> [attr.attribute("role", "alert")]
+  }
+  html.div(attributes, [
+    notice(
+      "Sign-in failed. Check your username and password and try again.",
+      ColorRed,
+      False,
+      None,
+    ),
+  ])
+}
+
+/// Use native click activation for both pointer and keyboard sign-in.
+pub fn login_button(state: ButtonState, submit: msg) -> Element(msg) {
+  let activate = case state {
+    ButtonStatePending -> attr.attribute("aria-busy", "true")
+    ButtonStateDisabled -> attr.none()
+    ButtonStateNormal -> event.on_click(submit)
+  }
+  // Both labels size the same grid cell so Cancel stays put during submission.
+  let pending = state == ButtonStatePending
+  let label =
+    html.span([attr.class("grid")], [
+      login_label("Sign In", !pending),
+      login_label("Signing in…", pending),
+    ])
+  render_button(label, ColorTeal, state, activate)
+}
+
+fn login_label(text: String, visible: Bool) -> Element(msg) {
+  let visibility = case visible {
+    True -> attr.none()
+    False -> attr.class("invisible")
+  }
+  html.span([attr.class("col-start-1 row-start-1"), visibility], [
+    html.text(text),
+  ])
+}
+
+fn render_button(
+  label: Element(msg),
+  variant: Color,
+  state: ButtonState,
+  activate: attr.Attribute(msg),
+) -> Element(msg) {
   let tailwind_classes = case variant, state {
     ColorNeutral, ButtonStateNormal ->
       "text-zinc-400 border-zinc-600 bg-zinc-500/10 hover:bg-zinc-950/50 hover:text-zinc-300 hover:border-zinc-400 cursor-pointer"
@@ -362,9 +433,9 @@ pub fn button(
         ButtonStateNormal -> False
         _ -> True
       }),
-      mouse.on_mouse_down_no_right(onmousedown),
+      activate,
     ],
-    [html.text(text)],
+    [label],
   )
 }
 
