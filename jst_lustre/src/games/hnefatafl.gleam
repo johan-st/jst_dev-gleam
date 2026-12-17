@@ -1,0 +1,510 @@
+//// Hnefatafl room model. Only server snapshots advance the game.
+
+import gleam/dynamic/decode
+import gleam/int
+import gleam/json
+import gleam/list
+import gleam/option.{type Option, None, Some}
+import lustre/effect.{type Effect}
+
+pub type Move {
+  Move(from: String, to: String)
+}
+
+pub type Frame {
+  Frame(
+    board: String,
+    turn: String,
+    from: String,
+    to: String,
+    captures: List(String),
+    targets: List(String),
+    warning: String,
+    winner: String,
+    end: String,
+  )
+}
+
+pub type Room {
+  Room(
+    role: String,
+    ready: Bool,
+    history: List(Frame),
+    legal: List(Move),
+    invite: String,
+    watch: String,
+    round: Int,
+    current_round: Int,
+    rematch: String,
+    rematch_version: Int,
+  )
+}
+
+/// A single step between displayed positions. Jumps have no invented path.
+pub type Motion {
+  Still
+  Forward(previous_board: String)
+  Backward(undone: Frame)
+}
+
+pub type Model {
+  Model(
+    id: String,
+    side: String,
+    room: Option(Room),
+    selected: String,
+    cursor: Option(Int),
+    online: Bool,
+    pending: Bool,
+    invited: Bool,
+    notice: String,
+    copied: String,
+    motion: Motion,
+    sound: Bool,
+  )
+}
+
+pub type Msg {
+  PickSide(String)
+  Create
+  Created(String)
+  Join
+  Snapshot(String)
+  Status(String)
+  Square(String)
+  Seek(Int)
+  Live
+  Copy(String, String)
+  Copied(String)
+  ToggleSound
+  Rematch(String)
+  ChooseRound(Int)
+}
+
+@external(javascript, "./sound.ffi.mjs", "sound_enabled")
+fn sound_enabled() -> Bool
+
+@external(javascript, "./sound.ffi.mjs", "set_sound")
+fn set_sound(enabled: Bool) -> Nil
+
+@external(javascript, "./sound.ffi.mjs", "play")
+fn play(cue: String) -> Nil
+
+fn sound(model: Model, cue: String) -> Effect(Msg) {
+  case model.sound {
+    True -> effect.from(fn(_) { play(cue) })
+    False -> effect.none()
+  }
+}
+
+@external(javascript, "./hnefatafl.ffi.mjs", "connect")
+fn connect(
+  id: String,
+  round: Int,
+  receive: fn(String) -> Nil,
+  status: fn(String) -> Nil,
+) -> Nil
+
+@external(javascript, "./hnefatafl.ffi.mjs", "leave")
+fn leave() -> Nil
+
+@external(javascript, "./hnefatafl.ffi.mjs", "create")
+fn create(
+  side: String,
+  created: fn(String) -> Nil,
+  failed: fn(String) -> Nil,
+) -> Nil
+
+@external(javascript, "./hnefatafl.ffi.mjs", "move")
+fn move(
+  id: String,
+  round: Int,
+  from: String,
+  to: String,
+  ply: Int,
+  failed: fn(String) -> Nil,
+) -> Nil
+
+@external(javascript, "./hnefatafl.ffi.mjs", "rematch")
+fn rematch(
+  id: String,
+  round: Int,
+  version: Int,
+  action: String,
+  failed: fn(String) -> Nil,
+) -> Nil
+
+@external(javascript, "./hnefatafl.ffi.mjs", "copy_link")
+fn copy_link(kind: String, token: String, copied: fn(String) -> Nil) -> Nil
+
+/// Private URL shown only when the host expands the sharing controls.
+@external(javascript, "./hnefatafl.ffi.mjs", "link")
+pub fn link(kind: String, token: String) -> String
+
+/// The last room code is a navigation shortcut only.
+@external(javascript, "./hnefatafl.ffi.mjs", "last_room")
+pub fn last_room() -> String
+
+/// Build the page model. Joining a seat requires a deliberate click.
+pub fn init(id: String, fragment: Option(String)) -> Model {
+  let invited = case fragment {
+    Some("join=" <> _) -> True
+    _ -> False
+  }
+  Model(
+    id:,
+    side: "defenders",
+    room: None,
+    selected: "",
+    cursor: None,
+    online: False,
+    pending: False,
+    invited:,
+    notice: "",
+    copied: "",
+    motion: Still,
+    sound: sound_enabled(),
+  )
+}
+
+/// Close the previous room and subscribe only while its page is active.
+pub fn start(model: Model) -> Effect(Msg) {
+  subscribe(model, 0)
+}
+
+fn subscribe(model: Model, round: Int) -> Effect(Msg) {
+  use dispatch <- effect.from
+  leave()
+  case model.id, model.invited {
+    "", _ | _, True -> Nil
+    _, False ->
+      connect(model.id, round, fn(raw) { dispatch(Snapshot(raw)) }, fn(text) {
+        dispatch(Status(text))
+      })
+  }
+}
+
+fn frame_decoder() -> decode.Decoder(Frame) {
+  use board <- decode.field("board", decode.string)
+  use turn <- decode.field("turn", decode.string)
+  use from <- decode.field("from", decode.string)
+  use to <- decode.field("to", decode.string)
+  use captures <- decode.field("captures", decode.list(decode.string))
+  use targets <- decode.field("targets", decode.list(decode.string))
+  use warning <- decode.field("warning", decode.string)
+  use winner <- decode.field("winner", decode.string)
+  use end <- decode.field("end", decode.string)
+  decode.success(Frame(
+    board,
+    turn,
+    from,
+    to,
+    captures,
+    targets,
+    warning,
+    winner,
+    end,
+  ))
+}
+
+fn room_decoder() -> decode.Decoder(Room) {
+  let move_decoder = {
+    use from <- decode.field("from", decode.string)
+    use to <- decode.field("to", decode.string)
+    decode.success(Move(from, to))
+  }
+  use role <- decode.field("role", decode.string)
+  use ready <- decode.field("ready", decode.bool)
+  use history <- decode.field("history", decode.list(frame_decoder()))
+  use legal <- decode.field("legal", decode.list(move_decoder))
+  use invite <- decode.field("invite", decode.string)
+  use watch <- decode.field("watch", decode.string)
+  use round <- decode.field("round", decode.int)
+  use current_round <- decode.field("current_round", decode.int)
+  use rematch <- decode.field("rematch", decode.string)
+  use version <- decode.field("rematch_version", decode.int)
+  decode.success(Room(
+    role,
+    ready,
+    history,
+    legal,
+    invite,
+    watch,
+    round,
+    current_round,
+    rematch,
+    version,
+  ))
+}
+
+/// Prior rounds are permanently read-only, even at their last position.
+pub fn archived(room: Room) -> Bool {
+  room.round != room.current_round
+}
+
+/// Only seated players at the final position of the current game may vote.
+pub fn can_rematch(model: Model, room: Room) -> Bool {
+  room.ready
+  && room.role != "spectator"
+  && !archived(room)
+  && model.cursor == None
+  && frame_at(room, latest(room)).end != ""
+}
+
+fn choose_round(model: Model, room: Room, round: Int) -> #(Model, Effect(Msg)) {
+  let subscription = case round >= room.current_round {
+    True -> 0
+    False -> round
+  }
+  let next =
+    Model(
+      ..model,
+      cursor: None,
+      selected: "",
+      motion: Still,
+      online: False,
+      pending: False,
+    )
+  #(next, subscribe(next, subscription))
+}
+
+/// Keep move numbers independent of stream sequence and seat events.
+pub fn latest(room: Room) -> Int {
+  list.length(room.history) - 1
+}
+
+/// Return the position under the local history cursor.
+pub fn position(model: Model, room: Room) -> Int {
+  case model.cursor {
+    None -> latest(room)
+    Some(index) -> index
+  }
+}
+
+/// The room decoder requires a starting position and seeks are clamped.
+pub fn frame_at(room: Room, index: Int) -> Frame {
+  let assert Ok(frame) = room.history |> list.drop(index) |> list.first
+  frame
+}
+
+fn seek(model: Model, room: Room, index: Int) -> #(Model, Effect(Msg)) {
+  let before = position(model, room)
+  let after = int.clamp(index, 0, latest(room))
+  let cursor = case after == latest(room) {
+    True -> None
+    False -> Some(after)
+  }
+  let motion = case after - before {
+    1 -> Forward(frame_at(room, before).board)
+    -1 -> Backward(frame_at(room, before))
+    0 -> model.motion
+    _ -> Still
+  }
+  #(Model(..model, cursor:, selected: "", motion:), effect.none())
+}
+
+// Only a single new, live move gets a landing sound. Do not replay old
+// events on opening a room, reconnecting, or receiving a duplicate.
+fn feedback(model: Model, room: Room) -> #(Motion, Effect(Msg)) {
+  case model.room, model.cursor, model.online {
+    Some(old), _, _ if old.round != room.round -> #(Still, effect.none())
+    Some(old), None, True ->
+      case latest(room) - latest(old) {
+        1 -> {
+          let frame = frame_at(room, latest(room))
+          let cue = case frame.end, frame.warning, frame.captures {
+            "repetition", _, _ -> "draw"
+            end, _, _ if end != "" -> "finish"
+            _, warning, _ if warning != "" -> "warning"
+            _, _, [_, ..] -> "capture"
+            _, _, _ -> "move"
+          }
+          #(Forward(frame_at(old, latest(old)).board), sound(model, cue))
+        }
+        0 -> #(model.motion, effect.none())
+        _ -> #(Still, effect.none())
+      }
+    _, Some(_), _ -> #(model.motion, effect.none())
+    _, _, _ -> #(Still, effect.none())
+  }
+}
+
+/// No local rule simulation. Highlights and input both use the same server list.
+pub fn can_play(model: Model, room: Room) -> Bool {
+  model.online
+  && !model.pending
+  && !archived(room)
+  && model.cursor == None
+  && room.legal != []
+}
+
+fn square(model: Model, room: Room, name: String) -> #(Model, Effect(Msg)) {
+  case
+    can_play(model, room),
+    list.contains(room.legal, Move(model.selected, name))
+  {
+    False, _ -> #(model, effect.none())
+    True, True -> #(
+      Model(..model, selected: "", pending: True, notice: ""),
+      effect.from(fn(dispatch) {
+        move(
+          model.id,
+          room.round,
+          model.selected,
+          name,
+          latest(room),
+          fn(reason) { dispatch(Status(reason)) },
+        )
+      }),
+    )
+    True, False -> {
+      let selected = case
+        model.selected != name && list.any(room.legal, fn(m) { m.from == name })
+      {
+        True -> name
+        False -> ""
+      }
+      let cue = case selected {
+        "" -> effect.none()
+        _ -> sound(model, "select")
+      }
+      #(Model(..model, selected:), cue)
+    }
+  }
+}
+
+/// Apply user actions and authenticated snapshots without changing past frames.
+pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
+  case msg {
+    ChooseRound(number) ->
+      case model.room {
+        Some(room) -> choose_round(model, room, number)
+        None -> #(model, effect.none())
+      }
+    Rematch(action) ->
+      case model.room, model.online, model.pending {
+        Some(room), True, False ->
+          case can_rematch(model, room) {
+            True -> #(
+              Model(..model, pending: True, notice: ""),
+              effect.from(fn(dispatch) {
+                rematch(
+                  model.id,
+                  room.round,
+                  room.rematch_version,
+                  action,
+                  fn(reason) { dispatch(Status(reason)) },
+                )
+              }),
+            )
+            False -> #(model, effect.none())
+          }
+        _, _, _ -> #(model, effect.none())
+      }
+    ToggleSound -> #(
+      Model(..model, sound: !model.sound),
+      effect.from(fn(_) { set_sound(!model.sound) }),
+    )
+    PickSide(side) -> #(Model(..model, side:), sound(model, "select"))
+    Create -> #(
+      Model(..model, pending: True, notice: ""),
+      effect.batch([
+        sound(model, "select"),
+        effect.from(fn(dispatch) {
+          create(model.side, fn(id) { dispatch(Created(id)) }, fn(reason) {
+            dispatch(Status(reason))
+          })
+        }),
+      ]),
+    )
+    Created(_) -> #(model, effect.none())
+    Join -> {
+      let next = Model(..model, invited: False, notice: "")
+      #(next, effect.batch([sound(model, "select"), start(next)]))
+    }
+    Status(reason) -> #(
+      Model(
+        ..model,
+        online: False,
+        pending: False,
+        selected: "",
+        notice: reason,
+      ),
+      effect.none(),
+    )
+    Snapshot(raw) ->
+      case json.parse(raw, room_decoder()) {
+        Ok(Room(history: [_, ..], ..) as room) -> received(model, room)
+        _ -> #(
+          Model(..model, notice: "Could not read the game.", online: False),
+          effect.none(),
+        )
+      }
+    Square(name) ->
+      case model.room {
+        Some(room) -> square(model, room, name)
+        None -> #(model, effect.none())
+      }
+    Seek(_) | Live ->
+      case model.room, msg {
+        Some(room), Live if room.round != room.current_round ->
+          choose_round(model, room, room.current_round)
+        Some(room), Live -> seek(model, room, latest(room))
+        Some(room), Seek(index) -> seek(model, room, index)
+        _, _ -> #(model, effect.none())
+      }
+    Copy(kind, token) -> #(
+      model,
+      effect.from(fn(dispatch) {
+        copy_link(kind, token, fn(value) { dispatch(Copied(value)) })
+      }),
+    )
+    Copied(kind) -> #(Model(..model, copied: kind), effect.none())
+  }
+}
+
+fn received(model: Model, room: Room) -> #(Model, Effect(Msg)) {
+  // A rematch must not pull a reviewer away from a position. Pin that socket
+  // to the completed round until the viewer explicitly returns to live play.
+  case model.room, model.cursor {
+    Some(old), Some(_)
+      if old.round == old.current_round && old.round < room.round
+    -> {
+      let pinned = Room(..old, current_round: room.current_round, legal: [])
+      let next =
+        Model(..model, room: Some(pinned), online: False, pending: False)
+      #(next, subscribe(next, old.round))
+    }
+    _, _ -> {
+      let #(motion, cue) = feedback(model, room)
+      let changed = case model.room {
+        Some(old) ->
+          old.round != room.round
+          || latest(room) != latest(old)
+          || old.rematch_version != room.rematch_version
+        None -> True
+      }
+      let cursor = case model.room {
+        Some(old) if old.round != room.round -> None
+        _ -> model.cursor
+      }
+      let selected = case changed {
+        True -> ""
+        False -> model.selected
+      }
+      #(
+        Model(
+          ..model,
+          room: Some(room),
+          online: True,
+          notice: "",
+          pending: model.pending && !changed,
+          selected:,
+          cursor:,
+          motion:,
+        ),
+        cue,
+      )
+    }
+  }
+}

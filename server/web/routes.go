@@ -216,7 +216,6 @@ func handleAuth(l *jst_log.Logger, nc *nats.Conn, jwtSecret string) http.Handler
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		l.Debug("cookies=%v\n", r.Cookies())
 		var (
 			err      error
 			req      Req

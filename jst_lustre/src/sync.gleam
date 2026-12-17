@@ -151,9 +151,9 @@ pub fn sub_ws_binary_message(
 
 pub fn sub_ws_close(
   sub: Subscription(value),
-  reason: ws.WebSocketCloseReason,
+  _reason: ws.WebSocketCloseReason,
 ) -> #(Subscription(value), Effect(msg)) {
-  todo as "handle sub_ws_close"
+  #(Subscription(..sub, state: KVError("Socket closed")), effect.none())
 }
 
 pub fn sub_ws_open(
@@ -246,31 +246,16 @@ pub fn kv_ws_binary_message(
 
 pub fn kv_ws_close(
   kv: KV(key, value),
-  reason: ws.WebSocketCloseReason,
+  _reason: ws.WebSocketCloseReason,
 ) -> #(KV(key, value), Effect(msg)) {
-  case reason {
-    ws.Normal -> #(
-      KV(
-        ..kv,
-        state: KVError("Socket closed"),
-        message_count: kv.message_count + 1,
-      ),
-      effect.none(),
-    )
-    ws.GoingAway -> #(
-      KV(
-        ..kv,
-        state: KVError("Socket closed"),
-        message_count: kv.message_count + 1,
-      ),
-      effect.none(),
-    )
-    _ -> {
-      echo "ws_close reason"
-      echo reason
-      todo as "handle ws_close reason"
-    }
-  }
+  #(
+    KV(
+      ..kv,
+      state: KVError("Socket closed"),
+      message_count: kv.message_count + 1,
+    ),
+    effect.none(),
+  )
 }
 
 pub fn kv_ws_open(

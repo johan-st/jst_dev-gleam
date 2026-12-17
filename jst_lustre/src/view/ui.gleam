@@ -317,6 +317,16 @@ pub fn button(
   )
 }
 
+/// A standard action activated by a click, including keyboard activation.
+pub fn button_on_click(
+  text: String,
+  variant: Color,
+  state: ButtonState,
+  onclick: msg,
+) -> Element(msg) {
+  render_button(html.text(text), variant, state, event.on_click(onclick))
+}
+
 /// Keep the submit guard and the sign-in button in sync.
 pub fn login_button_state(
   username: String,

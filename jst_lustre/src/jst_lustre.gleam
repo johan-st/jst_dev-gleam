@@ -2,6 +2,7 @@
 
 import article.{type Article, ArticleV1}
 import birl
+import games/hnefatafl as game
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode.{type Decoder}
 import gleam/int
@@ -53,6 +54,7 @@ import view/page/article_list
 import view/page/chat_index
 import view/page/chat_room
 import view/page/debug as page_debug
+import view/page/hnefatafl
 import view/page/index
 import view/page/url_index
 import view/page/url_list
@@ -67,6 +69,7 @@ type Model {
   Model(
     base_uri: Uri,
     route: Route,
+    game: game.Model,
     session: Session,
     djot_demo_content: String,
     edit_view_mode: EditViewMode,
@@ -103,7 +106,7 @@ type Model {
     debug_ws_status: String,
     debug_ws_msg_count: Int,
     // Sync
-    ws: Option(ws.WebSocket),
+    site_ws_started: Bool,
     article_kv: sync.KV(String, article.Article),
     short_url_kv: sync.KV(String, short_url.ShortUrl),
     chat_room_kv: sync.KV(String, chat.ChatRoom),
@@ -130,6 +133,7 @@ pub type EditViewMode {
 // UPDATE ----------------------------------------------------------------------
 
 pub type Msg {
+  GameMsg(game.Msg)
   UserNavigatedTo(uri: Uri)
   UserMouseDownNavigation(uri: Uri)
   ProfileMenuToggled
@@ -273,6 +277,14 @@ fn update_with_localstorage(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
 
 fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
   case msg {
+    GameMsg(game.Created(id)) -> #(
+      model,
+      modem.push(routes.to_string(routes.Hnefatafl(id)), None, None),
+    )
+    GameMsg(action) -> {
+      let #(next, effects) = game.update(model.game, action)
+      #(Model(..model, game: next), effect.map(effects, GameMsg))
+    }
     // LOCAL MODEL
     GotLocalModelResult(res) -> {
       let uri = routes.to_uri(model.route)
@@ -352,7 +364,13 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
 
     // NAVIGATION
     UserNavigatedTo(uri) -> {
-      update_navigation(model, uri)
+      let #(next, effects) = update_navigation(model, uri)
+      let #(next, site_socket) = ensure_site_socket(next)
+      let room = game_page(uri)
+      #(
+        Model(..next, game: room),
+        effect.batch([effects, site_socket, effect.map(game.start(room), GameMsg)]),
+      )
     }
     UserMouseDownNavigation(uri) -> {
       #(model, modem.push(uri.to_string(uri), None, None))
@@ -1540,6 +1558,26 @@ fn fetch_articles_model(model_effect_touple) -> #(Model, Effect(Msg)) {
   #(model, effect)
 }
 
+// Direct game links use their own socket. Defer the site's article, URL,
+// clock, and chat subscriptions until the first non-game page.
+fn ensure_site_socket(model: Model) -> #(Model, Effect(Msg)) {
+  case model.site_ws_started, model.route {
+    True, _ | _, routes.Games | _, routes.Hnefatafl(_) ->
+      #(model, effect.none())
+    False, _ -> #(
+      Model(..model, site_ws_started: True),
+      ws.init("/ws", WebSocketMsg),
+    )
+  }
+}
+
+fn game_page(uri: Uri) -> game.Model {
+  case routes.from_uri(uri) {
+    routes.Hnefatafl(id) -> game.init(id, uri.fragment)
+    _ -> game.init("", None)
+  }
+}
+
 fn update_navigation(model: Model, uri: Uri) -> #(Model, Effect(Msg)) {
   let route = routes.from_uri(uri)
   let model = Model(..model, profile_menu_open: False)
@@ -1602,6 +1640,8 @@ fn view(model: Model) -> Element(Msg) {
   let content: List(Element(Msg)) = case page {
     page.Loading(_) -> view_loading()
     page.PageIndex -> index.view(UserMouseDownNavigation)
+    page.PageGames -> [element.map(hnefatafl.games(), GameMsg)]
+    page.PageHnefatafl(_) -> [element.map(hnefatafl.view(model.game), GameMsg)]
     page.PageArticleList(_, _, session) ->
       article_list.view(model.article_kv, session, ArticleCreateClicked)
     page.PageArticle(article, session) ->
@@ -1674,62 +1714,26 @@ fn view(model: Model) -> Element(Msg) {
       )
     page.PageNotFound(uri) -> view_not_found(uri)
   }
-  let nav_hints_overlay = element.none()
+  // The board and its controls need a second column on larger screens.
   let layout = case page {
-    page.PageDjotDemo(_, _) | page.PageArticleEdit(_, _) -> {
-      fn(content) {
-        html.div(
-          [
-            attr.class(
-              "min-h-screen bg-zinc-900 text-zinc-100 selection:bg-pink-700 selection:text-zinc-100 ",
-            ),
-          ],
-          [
-            // view_notice(model.notice),
-            view_header(model),
-            html.main(
-              [
-                attr.class(
-                  "max-w-screen-md mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8 md:py-10",
-                ),
-              ],
-              content,
-            ),
-            view_modals(model),
-          ],
-        )
-      }
-    }
-    _ -> {
-      fn(content) {
-        html.div(
-          [
-            attr.class(
-              "min-h-screen bg-zinc-900 text-zinc-100 selection:bg-pink-700 selection:text-zinc-100 ",
-            ),
-          ],
-          [
-            // view_notice(model.notice),
-            view_header(model),
-            html.main(
-              [
-                attr.class(
-                  "max-w-screen-md mx-auto px-4 sm:px-6 md:px-10 py-6 sm:py-8 md:py-10",
-                ),
-              ],
-              content,
-            ),
-            view_modals(model),
-          ],
-        )
-      }
-    }
+    page.PageHnefatafl(_) -> "hf-game py-4"
+    _ -> "max-w-screen-md py-6 sm:py-8 md:py-10"
   }
-  html.div([], [
-    nav_hints_overlay,
-    layout(content),
-    // view_status_bar_with_cmds(model),
-  ])
+  html.div(
+    [
+      attr.class(
+        "min-h-screen bg-zinc-900 text-zinc-100 selection:bg-pink-700 selection:text-zinc-100",
+      ),
+    ],
+    [
+      view_header(model),
+      html.main(
+        [attr.class("mx-auto px-4 sm:px-6 md:px-10 " <> layout)],
+        content,
+      ),
+      view_modals(model),
+    ],
+  )
 }
 
 // PROFILE VIEW -----------------------------------------------------------------
@@ -1966,6 +1970,12 @@ fn view_header(model: Model) -> Element(Msg) {
                     attributes: [],
                   ),
                   view_header_link(
+                    target: routes.Games,
+                    current: model.route,
+                    label: "Games",
+                    attributes: [],
+                  ),
+                  view_header_link(
                     target: routes.About,
                     current: model.route,
                     label: "About",
@@ -2029,6 +2039,12 @@ fn view_header(model: Model) -> Element(Msg) {
                               target: routes.Articles,
                               current: model.route,
                               label: "Articles",
+                              attributes: top_nav_attributes_small,
+                            ),
+                            view_header_link(
+                              target: routes.Games,
+                              current: model.route,
+                              label: "Games",
                               attributes: top_nav_attributes_small,
                             ),
                             view_header_link(
@@ -4060,6 +4076,7 @@ fn init(_) -> #(Model, Effect(Msg)) {
   let base_model =
     Model(
       route: routes.from_uri(uri),
+      game: game_page(uri),
       session: session.Unauthenticated,
       short_url_form_short_code: "",
       short_url_form_target_url: "",
@@ -4104,7 +4121,7 @@ fn init(_) -> #(Model, Effect(Msg)) {
       // Article cache from WebSocket KV stream
       // article_cache: dict.new(),
       // Sync
-      ws: None,
+      site_ws_started: False,
       article_kv: sync.kv_new(
         id: "article_kv",
         bucket: "article",
@@ -4151,7 +4168,7 @@ fn init(_) -> #(Model, Effect(Msg)) {
         start_revision: 0,
       ),
     )
-  let model = base_model
+  let #(model, site_socket) = ensure_site_socket(base_model)
   // let model = recompute_bindings_for_current_page(base_model)
   // Connect debug websocket
   let effect_modem =
@@ -4181,7 +4198,8 @@ fn init(_) -> #(Model, Effect(Msg)) {
     model,
     effect.batch([
       effect_modem,
-      ws.init("/ws", WebSocketMsg),
+      effect.map(game.start(model.game), GameMsg),
+      site_socket,
       // local_storage_effect,
       // effect_nav,
       session.auth_check(AuthCheckResponse, model.base_uri),

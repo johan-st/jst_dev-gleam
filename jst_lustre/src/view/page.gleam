@@ -20,6 +20,8 @@ pub type Page {
 
   // Home/Index page
   PageIndex
+  PageGames
+  PageHnefatafl(room: String)
 
   // Article-related page
   PageArticle(article: Article, session: Session)
@@ -157,6 +159,8 @@ pub fn to_uri(page: Page) -> Uri {
       let assert Ok(uri) = uri.parse("/about")
       uri
     }
+    PageGames -> routes.to_uri(routes.Games)
+    PageHnefatafl(room) -> routes.to_uri(routes.Hnefatafl(room))
     PageNotFound(requested_uri) -> requested_uri
     PageDjotDemo(_, _) -> {
       let assert Ok(uri) = uri.parse("/djot-demo")
@@ -176,6 +180,8 @@ pub fn from_route(
 ) -> Page {
   case route {
     routes.Index -> PageIndex
+    routes.Games -> PageGames
+    routes.Hnefatafl(room) -> PageHnefatafl(room)
     routes.Articles -> {
       case articles.state {
         sync.NotInitialized -> PageError(Other("articles not initialized"))

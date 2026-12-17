@@ -105,7 +105,7 @@ func loadConf(getenv func(string) string) (*GlobalConfig, error) {
 		Talk: talk.Conf{
 			ServerName:        "jst",
 			EnableLogging:     false,
-			ListenOnLocalhost: true,
+			ListenOnLocalhost: false,
 		},
 		Flags: Flags{
 			NatsEmbedded:  natsEmbedded,

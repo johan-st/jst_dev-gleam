@@ -13,6 +13,7 @@ import (
 	"jst_dev/server/convo"
 	convoApi "jst_dev/server/convo/api"
 	"jst_dev/server/core"
+	"jst_dev/server/games/hnefatafl"
 	"jst_dev/server/jst_log"
 	"jst_dev/server/ntfy"
 	"jst_dev/server/talk"
@@ -112,7 +113,7 @@ func run(
 				l.Error("NATS connection closed")
 			}),
 			nats.ErrorHandler(func(nc *nats.Conn, sub *nats.Subscription, err error) {
-				l.Error("NATS error: %v", err)
+				l.Error("NATS error on %s (%d subscriptions): %v", nc.Opts.Name, nc.NumSubscriptions(), err)
 			}),
 			nats.MaxReconnects(60),
 			nats.ReconnectWait(1*time.Second),
@@ -137,6 +138,16 @@ func run(
 	}
 
 	l.Info("Successfully connected to NATS cluster")
+
+	// Game commands and JetStream reads need subscription capacity even when
+	// the site's per-browser KV watchers fill the main connection.
+	gameOpts := nc.Opts
+	gameOpts.Name += "-hnefatafl"
+	gameNC, err := gameOpts.Connect()
+	if err != nil {
+		return fmt.Errorf("connect game service to NATS: %w", err)
+	}
+	defer gameNC.Close()
 
 	// - logger (connect)
 	lRoot.Connect(nc)
@@ -209,9 +220,18 @@ func run(
 	}
 	core.Run(ctx, cleanShutdown, convoSvc)
 
+	games, err := hnefatafl.New(ctx, gameNC)
+	if err != nil {
+		return fmt.Errorf("start hnefatafl: %w", err)
+	}
+	core.Run(ctx, cleanShutdown, games)
+
 	// - web
 	l.Debug("http server, start")
-	httpServer := web.New(ctx, nc, conf.WebJwtSecret, lRoot.WithBreadcrumb("http"), articleRepo, conf.Flags.ProxyFrontend, conf.Flags.SlowSocket)
+	httpServer, err := web.New(ctx, nc, gameNC, conf.WebJwtSecret, lRoot.WithBreadcrumb("http"), articleRepo, conf.Flags.ProxyFrontend, conf.Flags.SlowSocket, conf.WebPort)
+	if err != nil {
+		return fmt.Errorf("start web: %w", err)
+	}
 	core.Run(ctx, cleanShutdown, httpServer)
 
 	// - time ticker publisher (NATS core)

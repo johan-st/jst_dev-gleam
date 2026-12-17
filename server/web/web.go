@@ -25,18 +25,17 @@ type httpServer struct {
 	handler     http.Handler   // Final wrapped handler for serving requests
 	embedFs     fs.FS
 	slow        time.Duration
+	listenAddr  string
 }
 
 //go:embed static
 var embedded embed.FS
 
 // New initializes and returns a new httpServer instance with embedded static files and an article repository.
-// Returns nil if the static files or article repository cannot be initialized.
-func New(ctx context.Context, nc *nats.Conn, jwtSecret string, l *jst_log.Logger, articleRepo core.Repo[articles.Article], dev bool, slow time.Duration) *httpServer {
+func New(ctx context.Context, nc, gameNC *nats.Conn, jwtSecret string, l *jst_log.Logger, articleRepo core.Repo[articles.Article], dev bool, slow time.Duration, port string) (*httpServer, error) {
 	fs, err := fs.Sub(embedded, "static")
 	if err != nil {
-		l.Error("Failed to load static folder")
-		return nil
+		return nil, err
 	}
 
 	s := &httpServer{
@@ -50,6 +49,14 @@ func New(ctx context.Context, nc *nats.Conn, jwtSecret string, l *jst_log.Logger
 	}
 
 	// Set up routes on the mux
+	host := ""
+	if dev {
+		host = "127.0.0.1"
+	}
+	s.listenAddr = net.JoinHostPort(host, port)
+	if err := gameRoutes(s.mux, gameNC); err != nil {
+		return nil, err
+	}
 	routes(s.mux, l.WithBreadcrumb("route"), s.articleRepo, nc, s.embedFs, jwtSecret, dev, s.slow)
 
 	// Apply global middleware to create the final handler
@@ -61,7 +68,7 @@ func New(ctx context.Context, nc *nats.Conn, jwtSecret string, l *jst_log.Logger
 	handler = cors(l.WithBreadcrumb("cors"), handler)
 	s.handler = handler // Store the wrapped handler
 
-	return s
+	return s, nil
 }
 
 // GetMux returns the underlying mux for adding additional routes
@@ -76,7 +83,7 @@ func (s *httpServer) Run(ctx context.Context) error {
 	var (
 		fatalChan  = make(chan error)
 		httpServer = &http.Server{
-			Addr:              net.JoinHostPort("0.0.0.0", "8080"),
+			Addr:              s.listenAddr,
 			Handler:           s.handler,
 			ReadHeaderTimeout: 20 * time.Second,
 		}

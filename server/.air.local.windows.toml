@@ -1,0 +1,15 @@
+# Isolated Windows development. Run from server with the Lustre dev server on 1234.
+root = "."
+tmp_dir = "tmp"
+
+[build]
+# PowerShell resolves the installed compiler ahead of the repository's go.exe.
+cmd = "powershell.exe -NoProfile -Command go build -o ./tmp/local.exe ."
+bin = "./tmp/local.exe"
+args_bin = ["-proxy", "-local"]
+include_ext = ["go", "html", "env"]
+exclude_dir = ["tmp", "data", "vendor", "testdata", "ntfy/ntfy_test"]
+exclude_regex = ["_test.go"]
+delay = 1000
+send_interrupt = false
+stop_on_error = false

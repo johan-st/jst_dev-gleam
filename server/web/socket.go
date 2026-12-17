@@ -63,6 +63,9 @@ var upgrader = websocket.Upgrader{
 		// Configure allowed origins based on environment
 		allowedOrigins := AllowedOrigins()
 		origin := r.Header.Get("Origin")
+		if (strings.HasPrefix(r.Host, "127.0.0.1:") || strings.HasPrefix(r.Host, "localhost:")) && origin == "http://"+r.Host {
+			return true
+		}
 		for _, allowed := range allowedOrigins {
 			if origin == allowed {
 				return true

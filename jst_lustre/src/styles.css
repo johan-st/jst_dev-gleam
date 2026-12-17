@@ -2,6 +2,181 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Hnefatafl */
+.hf-link {
+  @apply text-pink-500 hover:text-pink-400 underline decoration-pink-500/30 hover:decoration-pink-400 underline-offset-2 transition-colors duration-200;
+}
+.hf-feature {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 34%;
+  align-items: center;
+  gap: 2rem;
+}
+.hf-game { max-width: 1032px; }
+.hf-play {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 336px;
+  align-items: start;
+  gap: 2rem;
+}
+.hf-play aside > .card:first-child { margin-top: 0; }
+.hf-rules summary, .hf-links summary { @apply cursor-pointer hover:text-pink-400 transition-colors; }
+.hf-rules summary { @apply text-zinc-300 text-base; }
+.hf-links label { @apply grid gap-1 mt-2; }
+.hf-links input { @apply min-w-0 w-full border-l-4 border-zinc-600 bg-zinc-800 text-zinc-200 p-2 focus:border-teal-500; }
+
+.hf-side {
+  @apply flex items-center gap-3 p-3 border-l-4 border-zinc-600 bg-zinc-500/10 text-left transition-colors;
+}
+.hf-side .hf-piece { width: 1.75rem; flex-shrink: 0; }
+.hf-side:hover { @apply bg-zinc-700/40 border-zinc-400; }
+.hf-side[aria-pressed=true]::after { content: "✓"; margin-left: auto; }
+.hf-defenders[aria-pressed=true] { @apply text-teal-300 border-teal-500 bg-teal-500/10; }
+.hf-attackers[aria-pressed=true] { @apply text-pink-400 border-pink-500 bg-pink-500/10; }
+
+/* The catalog thumbnail and the interactive board share the same grid. */
+.hf-rim {
+  container-type: inline-size;
+  padding: 5%;
+  user-select: none;
+  @apply bg-zinc-950/40 border border-zinc-700;
+}
+.hf-grid {
+  display: grid;
+  grid-template-columns: repeat(9, minmax(0, 1fr));
+  grid-template-rows: repeat(9, minmax(0, 1fr));
+  aspect-ratio: 1;
+  gap: 1px;
+  @apply bg-zinc-700 border border-zinc-700;
+}
+.hf-mini .hf-rim { padding: 0; border: 0; }
+.hf-mini .hf-axis { display: none; }
+.hf-cell {
+  @apply relative grid place-items-center bg-zinc-800 cursor-default;
+  touch-action: manipulation;
+}
+.hf-dark { @apply bg-zinc-900; }
+.hf-camp { @apply bg-pink-950/70; }
+.hf-throne { @apply bg-orange-950/70; }
+.hf-camp.hf-empty::before, .hf-throne.hf-empty::before, .hf-escape::before {
+  content: "";
+  position: absolute;
+  width: 42%;
+  aspect-ratio: 1;
+  transform: rotate(45deg);
+  @apply border border-pink-400/50;
+}
+.hf-throne.hf-empty::before { @apply border-orange-300/60; }
+.hf-escape::before { @apply border-orange-300 bg-orange-400/20; }
+.hf-last { @apply bg-teal-950 ring-inset ring-1 ring-teal-600; }
+.hf-taken { @apply bg-red-950 ring-inset ring-1 ring-red-400; }
+.hf-axis {
+  @apply absolute font-mono text-zinc-400 leading-none;
+  font-size: max(10px, 2.6cqw);
+}
+.hf-top { bottom: 114%; }
+.hf-left { right: 118%; }
+.hf-piece { position: relative; width: 66%; aspect-ratio: 1; }
+.hf-cell:enabled { cursor: pointer; }
+.hf-cell:enabled:hover, .hf-cell:focus-visible {
+  outline: max(2px, .55cqw) solid theme(colors.teal.300);
+  outline-offset: min(-2px, -.55cqw);
+}
+.hf-selected { @apply bg-teal-900 ring-inset ring-2 ring-teal-300; }
+.hf-possible::after {
+  content: "";
+  width: 28%;
+  aspect-ratio: 1;
+  @apply absolute bg-teal-300 rounded-full;
+}
+.hf-possible:hover { @apply bg-teal-950; }
+
+.hf-sound {
+  @apply inline-flex items-center gap-1.5 whitespace-nowrap text-sm text-zinc-400 hover:text-zinc-200 py-2 -my-2 transition-colors;
+}
+.hf-sound[aria-pressed=true] svg { @apply text-teal-300; }
+.hf-slide, .hf-capture, .hf-restore {
+  @apply absolute inset-0 grid place-items-center pointer-events-none;
+}
+.hf-capture { opacity: 0; }
+.hf-finish { @apply ring-inset ring-2 ring-orange-300; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .hf-cell .hf-piece, .hf-side .hf-piece {
+    transition: scale 130ms ease-out, filter 130ms ease-out;
+  }
+  .hf-side[aria-pressed=true] .hf-piece, .hf-cell:enabled:hover .hf-piece { scale: 1.08; }
+  .hf-cell.hf-selected .hf-piece { scale: 1.17; filter: drop-shadow(0 2px 6px currentColor); }
+  .hf-possible::after { animation: hf-pop 160ms ease-out; }
+  .hf-slide { animation: hf-slide 250ms both; }
+  .hf-capture { animation: hf-capture 170ms ease-in 190ms both; }
+  .hf-restore { animation: hf-pop 190ms ease-out; }
+  .hf-finish .hf-piece { animation: hf-crown 700ms ease-out 240ms; }
+  div.hf-cell .hf-piece { animation: hf-pop 260ms ease-out backwards; }
+  div.hf-camp .hf-piece { animation-delay: 110ms; }
+  div.hf-throne .hf-piece { animation-delay: 190ms; }
+}
+@keyframes hf-pop {
+  from { opacity: 0; transform: scale(.5); }
+  72% { transform: scale(1.09); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes hf-slide {
+  from {
+    /* Each step includes the one-pixel track between cells. */
+    transform: translate(calc((100% + 1px) * var(--hf-dx)), calc((100% + 1px) * var(--hf-dy))) scale(1.12);
+    z-index: 2;
+    animation-timing-function: cubic-bezier(.28, .04, .25, 1);
+  }
+  76% { transform: translate(0, 0) scale(.93); z-index: 2; }
+  to { transform: none; z-index: auto; }
+}
+@keyframes hf-capture {
+  from { opacity: 1; transform: scale(1); }
+  35% { opacity: 1; transform: scale(1.12); filter: brightness(1.6); }
+  to { opacity: 0; transform: scale(.3); }
+}
+@keyframes hf-crown {
+  45% { transform: scale(1.25); filter: drop-shadow(0 0 6px currentColor); }
+}
+
+.hf-steps { @apply grid grid-cols-4 gap-2; }
+.hf-steps button {
+  @apply grid place-items-center py-2 text-zinc-300 bg-zinc-500/10 border-l-4 border-zinc-600 transition-colors disabled:opacity-40 disabled:cursor-not-allowed;
+}
+.hf-steps button:enabled:hover { @apply text-teal-300 bg-teal-500/10 border-teal-500; }
+.hf-steps svg { width: 1.25rem; }
+.hf-log {
+  @apply max-h-40 overflow-y-auto text-sm;
+  scrollbar-color: theme(colors.zinc.600) transparent;
+}
+.hf-log button {
+  @apply grid items-center w-full text-left p-2 border-l-4 border-transparent hover:bg-zinc-800;
+  grid-template-columns: 2em 1fr auto;
+}
+.hf-log button[aria-current=step] { @apply text-teal-300 border-teal-500 bg-teal-500/10; }
+.hf-log button > span:first-child { @apply text-zinc-400; }
+.hf-notation { @apply flex gap-2 items-center font-mono; }
+.hf-log .hf-piece { width: 1rem; }
+
+@media (min-width: 821px) and (max-height: 860px) {
+  /* Include room for the header, title, padding, and controls beside the board. */
+  .hf-game { max-width: clamp(850px, calc(100vh + 248px), 1032px); }
+  .hf-log { max-height: 7rem; }
+  .hf-play aside > .card { padding-block: 1rem; }
+}
+@media (max-width: 820px) {
+  .hf-game { max-width: 600px; }
+  .hf-play { grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
+  .hf-rim { padding: 5.7%; }
+  .hf-left { right: 122%; }
+  .hf-play aside > .card { padding-block: 1rem; }
+}
+@media (max-width: 540px) {
+  .hf-feature { grid-template-columns: 1fr; gap: 1.5rem; }
+  .hf-mini { width: min(100%, 224px); margin-inline: auto; }
+}
+
 @layer base {
   html {
     font-size: 1rem;

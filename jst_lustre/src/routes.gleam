@@ -8,6 +8,8 @@ pub type Route {
   ArticleEdit(id: String)
   About
   DjotDemo
+  Games
+  Hnefatafl(room: String)
 
   // CHAT
   Chat
@@ -56,6 +58,9 @@ pub fn from_uri(uri: Uri) -> Route {
     ["article", id, "edit"] -> ArticleEdit(id)
     ["about"] -> About
     ["djot-demo"] -> DjotDemo
+    ["games"] -> Games
+    ["games", "hnefatafl"] -> Hnefatafl("")
+    ["games", "hnefatafl", room] -> Hnefatafl(room)
     ["chat"] -> Chat
     ["chat", room_id] -> ChatRoom(room_id)
     ["url"] -> UrlShortIndex
@@ -76,6 +81,9 @@ pub fn to_string(route: Route) -> String {
     Article(slug) -> "/article/" <> slug
     ArticleEdit(id) -> "/article/" <> id <> "/edit"
     DjotDemo -> "/djot-demo"
+    Games -> "/games"
+    Hnefatafl("") -> "/games/hnefatafl"
+    Hnefatafl(room) -> "/games/hnefatafl/" <> room
     Chat -> "/chat"
     ChatRoom(room_id) -> "/chat/" <> room_id
     UrlShortIndex -> "/url"
@@ -102,8 +110,7 @@ pub fn is_sub(route route: Route, maybe_sub sub: Route) -> Bool {
 
 fn do_is_sub(main, sub) {
   case main, sub {
-    [], [] -> True
-    [], _ -> False
+    [], _ -> True
     _, [] -> False
     [a, ..aa], [b, ..bb] -> {
       case a == b {
