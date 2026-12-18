@@ -98,7 +98,7 @@ func HandleRealtimeWebSocket(l *jst_log.Logger, nc *nats.Conn, slow time.Duratio
 	userID := userIDFromRequest(r)
 	c := &rtClient{
 		id:         userID,
-		caps:       authorizeInitial(l, s, userID),
+		caps:       publicFeeds(),
 		conn:       conn,
 		srv:        s,
 		subs:       make(map[string]*nats.Subscription),
@@ -110,7 +110,6 @@ func HandleRealtimeWebSocket(l *jst_log.Logger, nc *nats.Conn, slow time.Duratio
 		slow:       slow,
 	}
 
-	go c.watchAuthKV()
 	go c.writeLoop()
 	c.readLoop()
 }
@@ -124,9 +123,10 @@ func userIDFromRequest(r *http.Request) string {
 	return ""
 }
 
-// Authorization bootstrap TODO: implement proper
-func authorizeInitial(l *jst_log.Logger, s *server, userID string) capabilities {
-	caps := capabilities{
+// Only public feeds travel over the generic WebSocket bridge. Never subscribe
+// clients to the identity or Scion buckets, even for an administrator.
+func publicFeeds() capabilities {
+	return capabilities{
 		Subjects: []string{
 			"time.seconds",
 			"convo_message.*",
@@ -139,19 +139,6 @@ func authorizeInitial(l *jst_log.Logger, s *server, userID string) capabilities 
 		Commands: []string{},
 		Streams:  map[string][]string{},
 	}
-	if userID == "" {
-		return caps
-	}
-	kv, err := s.js.KeyValue("auth.users")
-	if err != nil {
-		return caps
-	}
-	entry, err := kv.Get(userID)
-	if err != nil || entry == nil {
-		return caps
-	}
-	_ = json.Unmarshal(entry.Value(), &caps)
-	return caps
 }
 
 // websocket
@@ -531,32 +518,6 @@ func (c *rtClient) handleJSSub(stream string, startSeq uint64, batch int, filter
 // 		c.send(serverMsg{Op: "reply", Target: target, Inbox: inbox, Data: payload})
 // 	}()
 // }
-
-// Capability updates via Auth KV
-func (c *rtClient) watchAuthKV() {
-	kv, err := c.srv.js.KeyValue("auth.users")
-	if err != nil {
-		return
-	}
-	watcher, err := kv.Watch(c.id)
-	if err != nil {
-		return
-	}
-	go func() {
-		for {
-			select {
-			case <-c.ctx.Done():
-				_ = watcher.Stop()
-				return
-			case entry := <-watcher.Updates():
-				if entry == nil {
-					continue
-				}
-				c.send(serverMsg{Op: "cap_update", Data: entry.Value()})
-			}
-		}
-	}()
-}
 
 // ---- Article Handlers ----
 

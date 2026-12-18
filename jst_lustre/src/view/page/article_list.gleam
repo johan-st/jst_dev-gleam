@@ -62,8 +62,8 @@ pub fn view(
             sync.KVError(_) -> ui.status_badge("Error", ui.ColorRed)
           },
           // Action (if permitted)
-          case sess {
-            session.Authenticated(_) ->
+          case session.permission_any(sess, ["articles.create"]) {
+            True ->
               ui.button(
                 "Create Article",
                 ui.ColorPink,

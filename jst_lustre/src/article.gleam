@@ -107,19 +107,19 @@ pub fn can_view(article: Article, session: Session) -> Bool {
   }
 }
 
-pub fn can_edit(_article: Article, session: Session) -> Bool {
-  session
-  |> session.permission_any(["post_edit_any"])
+pub fn can_edit(article: Article, session: Session) -> Bool {
+  session.permission_any(session, ["articles.edit"])
+  && { published_at(article) == None || can_publish(article, session) }
 }
 
 pub fn can_delete(_article: Article, session: Session) -> Bool {
   session
-  |> session.permission_any(["post_edit_any"])
+  |> session.permission_any(["articles.delete"])
 }
 
 pub fn can_publish(_article: Article, session: Session) -> Bool {
   session
-  |> session.permission_any(["post_edit_any"])
+  |> session.permission_any(["articles.publish"])
 }
 
 pub fn with_draft(article: Article) -> #(Article, Draft) {

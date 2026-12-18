@@ -13,7 +13,9 @@ import (
 	"github.com/joho/godotenv"
 	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
+	"jst_dev/server/access"
 	"jst_dev/server/articles"
 	"jst_dev/server/convo"
 	convoApi "jst_dev/server/convo/api"
@@ -246,9 +248,30 @@ func run(
 	}
 	core.Run(ctx, cleanShutdown, games)
 
+	// Open a previously provisioned authority. Never bootstrap from a login.
+	management := web.Management{Users: whoSvc}
+	if encoded := os.Getenv("SCION_KEY"); encoded != "" {
+		key, err := access.Key(encoded)
+		if err != nil {
+			return fmt.Errorf("SCION_KEY: %w", err)
+		}
+		js, err := jetstream.New(nc)
+		if err != nil {
+			return err
+		}
+		management.Grants, err = access.Open(ctx, js, key)
+		if err != nil {
+			return fmt.Errorf("open Scion: %w", err)
+		}
+	} else if os.Getenv("FLY_APP_NAME") != "" && os.Getenv("FLY_REGION") != "local" {
+		return fmt.Errorf("SCION_KEY required on Fly")
+	} else {
+		l.Warn("SCION_KEY unset, privileged routes disabled")
+	}
+
 	// - web
 	l.Debug("http server, start")
-	httpServer, err := web.New(ctx, nc, gameNC, conf.WebJwtSecret, lRoot.WithBreadcrumb("http"), articleRepo, conf.Flags.ProxyFrontend, conf.Flags.SlowSocket, conf.WebPort, dashboard)
+	httpServer, err := web.New(ctx, nc, gameNC, conf.WebJwtSecret, lRoot.WithBreadcrumb("http"), articleRepo, conf.Flags.ProxyFrontend, conf.Flags.SlowSocket, conf.WebPort, dashboard, management)
 	if err != nil {
 		return fmt.Errorf("start web: %w", err)
 	}

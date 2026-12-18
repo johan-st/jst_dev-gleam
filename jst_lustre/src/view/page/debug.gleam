@@ -19,16 +19,16 @@ import view/ui
 
 /// Allow the full trace waterfall to fit without widening the diagnostics.
 pub fn layout(auth: Session) -> String {
-  case auth {
-    session.Authenticated(_) -> "max-w-[1800px] py-6"
+  case session.permission_any(auth, ["phos.view"]) {
+    True -> "max-w-[1800px] py-6"
     _ -> "max-w-screen-md py-6 sm:py-8 md:py-10"
   }
 }
 
 /// Remove the frame itself on logout so the live connection closes.
 pub fn phos_panel(auth: Session) -> List(Element(msg)) {
-  case auth {
-    session.Authenticated(_) -> [
+  case session.permission_any(auth, ["phos.view"]) {
+    True -> [
       html.section([attr.id("phos-dashboard"), attr.class("my-6")], [
         html.div([attr.class("mb-3 flex items-center justify-between gap-3")], [
           html.h2([attr.class("text-lg font-semibold")], [
@@ -60,7 +60,7 @@ pub fn phos_panel(auth: Session) -> List(Element(msg)) {
         ]),
       ]),
     ]
-    session.Pending | session.Unauthenticated -> []
+    False -> []
   }
 }
 

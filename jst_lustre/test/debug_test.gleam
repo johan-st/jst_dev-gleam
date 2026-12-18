@@ -5,7 +5,7 @@ import lustre/element
 import session
 import view/page/debug
 
-pub fn phos_needs_a_confirmed_session_test() {
+pub fn phos_needs_an_active_permission_test() {
   debug.phos_panel(session.Pending) |> should.equal([])
   debug.phos_panel(session.Unauthenticated) |> should.equal([])
   let assert Ok(auth) =
@@ -13,8 +13,14 @@ pub fn phos_needs_a_confirmed_session_test() {
       "{\"subject\":\"viewer\",\"expiresAt\":1900000000,\"permissions\":[]}",
       session.session_decoder(),
     )
+  debug.phos_panel(auth) |> should.equal([])
+  let assert Ok(viewer) =
+    json.parse(
+      "{\"subject\":\"viewer\",\"expiresAt\":1900000000,\"permissions\":[\"phos.view\"]}",
+      session.session_decoder(),
+    )
   let html =
-    debug.phos_panel(auth)
+    debug.phos_panel(viewer)
     |> element.fragment
     |> element.to_string
   string.contains(html, "<iframe") |> should.be_true

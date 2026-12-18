@@ -1,0 +1,255 @@
+package access
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	ns "github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"jst_dev/server/access/api"
+)
+
+func fixture(t *testing.T) (*Store, jetstream.JetStream, string) {
+	t.Helper()
+	n, err := ns.NewServer(&ns.Options{JetStream: true, StoreDir: t.TempDir(), DontListen: true, NoSigs: true, NoLog: true})
+	check(t, err)
+	go n.Start()
+	t.Cleanup(func() { n.Shutdown(); n.WaitForShutdown() })
+	if !n.ReadyForConnections(5 * time.Second) {
+		t.Fatal("broker not ready")
+	}
+	nc, err := nats.Connect(nats.DefaultURL, nats.InProcessServer(n))
+	check(t, err)
+	t.Cleanup(nc.Close)
+	js, err := jetstream.New(nc)
+	check(t, err)
+	var key, seed [32]byte
+	rand.Read(key[:])
+	rand.Read(seed[:])
+	id := uuid.NewString()
+	check(t, Bootstrap(t.Context(), js, key, seed, id))
+	s, err := Open(t.Context(), js, key)
+	check(t, err)
+	return s, js, id
+}
+
+func check(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBootstrap(t *testing.T) {
+	s, js, id := fixture(t)
+	ctx := t.Context()
+	d, err := s.Directory(ctx, id)
+	check(t, err)
+	if d.Revision != 1 || d.Admin != id || d.Members[id] != admin || !slices.Equal(d.Actions, Catalog()) || !slices.Equal(d.Delegations, Catalog()) {
+		t.Fatal(d)
+	}
+	for _, stranger := range []string{"johan-st", root, uuid.NewString()} {
+		got, err := s.Permissions(ctx, stranger)
+		check(t, err)
+		if len(got) != 0 {
+			t.Fatal("unexpected rights", stranger, got)
+		}
+	}
+	if err := Bootstrap(ctx, js, s.key, [32]byte{1}, uuid.NewString()); !errors.Is(err, api.ErrConflict) {
+		t.Fatal(err)
+	}
+	if _, err := Open(ctx, js, [32]byte{1}); err == nil {
+		t.Fatal("wrong key accepted")
+	}
+	if err := s.Assign(ctx, id, 1, id, ""); !errors.Is(err, api.ErrDenied) {
+		t.Fatal(err)
+	}
+}
+
+func TestRolesAndRevocation(t *testing.T) {
+	s, js, id := fixture(t)
+	ctx := t.Context()
+	other, err := Open(ctx, js, s.key)
+	check(t, err)
+	lead, writer := uuid.NewString(), uuid.NewString()
+	check(t, s.AddRole(ctx, id, 1, api.Role{Name: "Team lead", Act: []string{api.Invite, api.ManageUsers}, Delegate: []string{api.Edit, api.Create}}))
+	check(t, s.Assign(ctx, id, 2, lead, "Team lead"))
+	if err = s.Assign(ctx, id, 2, writer, "Editor"); !errors.Is(err, api.ErrConflict) {
+		t.Fatal("stale revision", err)
+	}
+	d, err := other.Directory(ctx, lead)
+	check(t, err)
+	if slices.Contains(d.Actions, api.Edit) || !slices.Contains(d.Delegations, api.Edit) {
+		t.Fatal(d)
+	}
+	if err = s.Assign(ctx, lead, 3, id, ""); !errors.Is(err, api.ErrDenied) {
+		t.Fatal(err)
+	}
+	if err = s.Assign(ctx, lead, 3, writer, "Editor"); !errors.Is(err, api.ErrDenied) {
+		t.Fatal(err)
+	}
+	check(t, other.Assign(ctx, lead, 3, writer, "Author"))
+	if _, err = s.Invite(ctx, lead, 4, "editor@example.test", "Admin"); !errors.Is(err, api.ErrDenied) {
+		t.Fatal(err)
+	}
+	if _, err = s.Directory(ctx, writer); !errors.Is(err, api.ErrDenied) {
+		t.Fatal(err)
+	}
+	p, err := s.Permissions(ctx, writer)
+	check(t, err)
+	if !slices.Equal(p, []string{api.Create, api.Edit}) {
+		t.Fatal(p)
+	}
+	link, err := s.Invite(ctx, lead, 4, "writer@example.test", "Author")
+	check(t, err)
+	check(t, s.Assign(ctx, id, 5, lead, "Member"))
+	p, err = other.Permissions(ctx, writer)
+	check(t, err)
+	if len(p) != 0 {
+		t.Fatal("downstream authority survived", p)
+	}
+	if err = other.Accept(ctx, link, "writer@example.test", nil); !errors.Is(err, api.ErrInvite) {
+		t.Fatal(err)
+	}
+}
+
+func TestSingleUse(t *testing.T) {
+	s, js, id := fixture(t)
+	ctx := t.Context()
+	other, err := Open(ctx, js, s.key)
+	check(t, err)
+	email := "viewer@example.test"
+	token, err := s.Invite(ctx, id, 1, email, "Observer")
+	check(t, err)
+	if err = s.Accept(ctx, token, "other@example.test", nil); !errors.Is(err, api.ErrInvite) {
+		t.Fatal(err)
+	}
+	var saved atomic.Int32
+	ready := make(chan struct{}, 2)
+	start := make(chan struct{})
+	done := make(chan error, 2)
+	prepare := func(id, issuer string) (func() error, error) {
+		ready <- struct{}{}
+		<-start
+		return func() error { saved.Add(1); return nil }, nil
+	}
+	for _, a := range []*Store{s, other} {
+		go func() { done <- a.Accept(ctx, token, email, prepare) }()
+	}
+	for range 2 {
+		select {
+		case <-ready:
+		case <-time.After(5 * time.Second):
+			close(start)
+			t.Fatal("prepare timed out")
+		}
+	}
+	close(start)
+	a, b := <-done, <-done
+	if a != nil {
+		a, b = b, a
+	}
+	if a != nil || !errors.Is(b, api.ErrConflict) || saved.Load() != 1 {
+		t.Fatal(a, b, saved.Load())
+	}
+	if err = s.Accept(ctx, token, email, nil); !errors.Is(err, api.ErrInvite) {
+		t.Fatal(err)
+	}
+}
+
+func TestExpiredAndCancelled(t *testing.T) {
+	s, _, id := fixture(t)
+	ctx := context.Background()
+	email := "new@example.test"
+	link, err := s.Invite(ctx, id, 1, email, "Member")
+	check(t, err)
+	d, err := s.Directory(ctx, id)
+	check(t, err)
+	for key := range d.Invitations {
+		check(t, s.Cancel(ctx, id, 2, key))
+	}
+	if err = s.Accept(ctx, link, email, nil); !errors.Is(err, api.ErrInvite) {
+		t.Fatal(err)
+	}
+	link, err = s.Invite(ctx, id, 3, email, "Member")
+	check(t, err)
+	now := time.Now().Add(24 * time.Hour)
+	s.now = func() time.Time { return now }
+	if err = s.Accept(ctx, link, email, nil); !errors.Is(err, api.ErrInvite) {
+		t.Fatal(err)
+	}
+	now = now.Add(-time.Hour)
+	if _, err = s.Permissions(ctx, id); err == nil {
+		t.Fatal("clock rollback accepted")
+	}
+}
+
+func TestFailedRegistrationDoesNotRetainGrant(t *testing.T) {
+	s, _, id := fixture(t)
+	ctx := t.Context()
+	email := "invite@example.test"
+	token, err := s.Invite(ctx, id, 1, email, "Admin")
+	check(t, err)
+	failure := errors.New("Who write failed")
+	var account string
+	err = s.Accept(ctx, token, email, func(newID, issuer string) (func() error, error) {
+		account = newID
+		return func() error { return failure }, nil
+	})
+	if !errors.Is(err, failure) {
+		t.Fatal(err)
+	}
+	p, err := s.Permissions(ctx, account)
+	check(t, err)
+	if len(p) != 0 {
+		t.Fatal("failed registration retained grants")
+	}
+	if err = s.Accept(ctx, token, email, nil); !errors.Is(err, api.ErrInvite) {
+		t.Fatal("replayed failed invitation", err)
+	}
+}
+
+func TestTemplatesCannotEscalateOrChangeUnderAnInvite(t *testing.T) {
+	s, _, id := fixture(t)
+	ctx := t.Context()
+	for _, r := range []api.Role{
+		{Name: "admin", Act: []string{api.Edit}},
+		{Name: "Unknown", Act: []string{"all.permissions"}},
+		{Name: "Broken", Delegate: []string{api.Edit, api.Edit}},
+	} {
+		if err := s.AddRole(ctx, id, 1, r); !errors.Is(err, api.ErrInvalid) {
+			t.Fatal(err)
+		}
+	}
+	check(t, s.AddRole(ctx, id, 1, api.Role{Name: "Manager", Act: []string{api.ManageRoles, api.Invite}, Delegate: []string{api.Edit}}))
+	user := uuid.NewString()
+	check(t, s.Assign(ctx, id, 2, user, "Manager"))
+	if err := s.AddRole(ctx, user, 3, api.Role{Name: "Elevated", Delegate: []string{api.ManageUsers}}); !errors.Is(err, api.ErrDenied) {
+		t.Fatal(err)
+	}
+	check(t, s.AddRole(ctx, user, 3, api.Role{Name: "Copy editor", Act: []string{api.Edit}}))
+	_, err := s.Invite(ctx, user, 4, "editor@example.test", "Copy editor")
+	check(t, err)
+	if err = s.RemoveRole(ctx, id, 5, "Copy editor"); !errors.Is(err, api.ErrInvalid) {
+		t.Fatal(err)
+	}
+}
+
+func TestAlteredAuthorityFailsClosed(t *testing.T) {
+	s, _, id := fixture(t)
+	ctx := t.Context()
+	if _, err := s.kv.Put(ctx, head, []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := s.Permissions(ctx, id); err == nil || len(p) != 0 {
+		t.Fatal("accepted corrupt authority")
+	}
+}

@@ -2146,6 +2146,24 @@ fn view_header(model: Model) -> Element(Msg) {
                                 attributes: top_nav_attributes_small,
                               ),
                             ],
+                            case session.permission_any(model.session, [
+                              "users.manage", "users.invite", "roles.manage",
+                            ]) {
+                              True -> [
+                                html.li([], [
+                                  html.a([
+                                    attr.href("/admin/users"),
+                                    attr.class("block px-4 py-2 text-teal-300 hover:underline"),
+                                    // This page is served by Go outside Modem.
+                                    event.on("click", fn(click) {
+                                      event.stop_propagation(click)
+                                      Error([])
+                                    }),
+                                  ], [html.text("Users & roles")]),
+                                ]),
+                              ]
+                              False -> []
+                            },
                             case model.session {
                               session.Unauthenticated -> [
                                 html.li([], [

@@ -111,7 +111,7 @@ func TestLoginHTTP(t *testing.T) {
 			t.Fatalf("%s returned %q, want %q", subject, code, wantCode)
 		}
 	}
-	handler := handleAuth(l, nc, secret)
+	handler := handleAuth(l, nc, secret, Management{}.permissions)
 	login := func(password string, want int) string {
 		t.Helper()
 		data, err := json.Marshal(api.AuthRequest{Username: "test", Password: password})

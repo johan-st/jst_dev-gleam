@@ -104,27 +104,18 @@ Notes:
 - `sub_msg` — forwarded NATS subject payloads
 - `kv_msg` — KV watcher events (`in_sync`, `put`, `delete`, `purge`)
 - `js_msg` — JetStream messages (see double-encoding note above)
-- `cap_update` — capability updates for the current user
 - `error` — fatal issues (e.g., JetStream unavailable, backpressure timeout)
 
 ## Capabilities and Authorization
 
-Shape stored under `auth.users/<user_id>` KV entry and sent as-is in `cap_update`:
+The generic bridge allows public feeds only. It accepts `time.seconds` and
+`convo_message.*` plus the article, url_short and convo_room KV buckets.
+The Who and Scion buckets are private. The bridge accepts no write commands.
 
-```json
-{
-  "subjects": ["time.seconds", "convo_message.*"],
-  "buckets": { "article": [">"], "url_short": [">"], "convo_room": [">"] },
-  "commands": [],
-  "streams": {}
-}
-```
-
-- On connect, default capabilities are used; if a user is authenticated, the server watches `auth.users/<user_id>` and pushes `cap_update` on change.
-- Access checks:
-  - Subjects: pattern match on `subjects`
-  - KV: bucket name must match a `buckets` key; key pattern must match one of its values
-  - Streams: stream name and filter subject must match `streams`
+Scion checks current action grants on article writes. Creating, editing,
+publishing and deleting have independent grants. Editing published content
+requires both edit and publish. A publisher may change the publication time
+alone. See [access management](../access/README.md).
 
 ## Articles CRUD (HTTP)
 

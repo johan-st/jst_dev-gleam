@@ -12,12 +12,14 @@ RUN test -s ../build/jst_lustre.min.css && test -s ../build/jst_lustre.min.mjs
 
 # GO ----------------------------------------------------------------------------
     
-FROM golang:1.25.8-alpine AS builder_go
-    
+FROM golang:1.26.12-alpine AS builder_go
+ENV GOPRIVATE=github.com/johan-st/scion
+RUN apk add --no-cache git
+
 WORKDIR /usr/src/app
-COPY server/go.mod server/go.sum ./
-RUN go mod download -x || (sleep 5 && go mod download -x) || (sleep 10 && go mod download -x) && \
-    go mod verify 
+COPY server/go.mod server/go.sum server/verify-modules.sh ./
+RUN --mount=type=secret,id=netrc,target=/root/.netrc \
+    go mod download && sh verify-modules.sh
 
 # Install linting tools
 # RUN go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
@@ -38,7 +40,7 @@ COPY ./server .
 COPY --from=builder_gleam /usr/src/app/build ./web/static
 
 RUN go build -o /phos github.com/johan-st/phos/cmd/phos
-RUN go build -v -o /run-app .
+RUN go build -mod=readonly -v -o /run-app .
 
 # RUNNER ------------------------------------------------------------------------
 

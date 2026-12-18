@@ -63,7 +63,7 @@ func TestHTTPBypass(t *testing.T) {
 	// A redirect must never export the raw URL.
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/api//article/private", nil))
-	if w.Code != http.StatusMovedPermanently || len(spans) > 1 || (len(spans) == 1 && spans[0].Name != "GET /api/article/{id}") {
+	if w.Code != http.StatusTemporaryRedirect || w.Header().Get("Location") != "/api/article/private" || len(spans) > 1 || (len(spans) == 1 && spans[0].Name != "GET /api/article/{id}") {
 		t.Fatalf("unexpected redirect trace: %+v", spans)
 	}
 }

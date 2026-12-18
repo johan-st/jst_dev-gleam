@@ -40,7 +40,12 @@ func dashboardTestHandler(t *testing.T, upstream *httptest.Server) http.Handler 
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	dashboardRoutes(mux, target)
+	dashboardRoutes(mux, target, func(_ context.Context, id string) (whoAPI.Permissions, error) {
+		if id == "viewer" {
+			return whoAPI.Permissions{"phos.view"}, nil
+		}
+		return whoAPI.Permissions{}, nil
+	})
 	ctx := tracing.WithExporter(t.Context(), &phos.NoopExporter{})
 	return tracing.HTTP(ctx, mux, cors(nil, authJwt(dashboardTestSecret, mux)))
 }
@@ -89,6 +94,11 @@ func TestDashboardRequiresLogin(t *testing.T) {
 			if w := request(p, c); w.Code != 401 {
 				t.Fatalf("%s without login returned %d", p, w.Code)
 			}
+		}
+	}
+	for _, p := range paths {
+		if w := request(p, dashboardCookie(t, "member", audience, exp)); w.Code != 403 {
+			t.Fatalf("%s without a grant returned %d", p, w.Code)
 		}
 	}
 	if calls.Load() != 0 {

@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/micro"
 
+	rights "jst_dev/server/access/api"
 	"jst_dev/server/articles"
 	convoApi "jst_dev/server/convo/api"
 	"jst_dev/server/core"
@@ -40,24 +41,25 @@ func routes(
 	jwtSecret string,
 	dev bool,
 	slow time.Duration,
+	lookup permissionLookup,
 ) {
 	// Add routes with their respective handlers
 	mux.Handle("GET /api/article", handleArticleList(l, repo))
-	mux.Handle("POST /api/article", handleArticleNew(l, repo, nc))
+	mux.Handle("POST /api/article", lookup.current(handleArticleNew(l, repo, nc)))
 	mux.Handle("GET /api/article/{id}", handleArticle(l, repo))
-	mux.Handle("PUT /api/article/{id}", handleArticleUpdate(l, repo))
-	mux.Handle("DELETE /api/article/{id}", handleArticleDelete(l, repo))
+	mux.Handle("PUT /api/article/{id}", lookup.current(handleArticleUpdate(l, repo)))
+	mux.Handle("DELETE /api/article/{id}", lookup.current(handleArticleDelete(l, repo)))
 	mux.Handle("GET /api/article/{id}/revisions", handleArticleRevisions(l, repo))
 	mux.Handle("GET /api/article/{id}/revisions/{revision}", handleArticleRevision(l, repo))
 
 	// auth
-	mux.Handle("POST /api/auth", handleAuth(l, nc, jwtSecret))
-	mux.Handle("POST /api/auth/refresh", handleAuthRefresh(l, nc, jwtSecret))
+	mux.Handle("POST /api/auth", handleAuth(l, nc, jwtSecret, lookup))
+	mux.Handle("POST /api/auth/refresh", handleAuthRefresh(l, nc, jwtSecret, lookup))
 	mux.Handle("GET /api/auth/logout", handleAuthLogout(l, nc))
-	mux.Handle("GET /api/auth", handleAuthCheck(l, nc, jwtSecret))
+	mux.Handle("GET /api/auth", lookup.current(handleAuthCheck(l, nc, jwtSecret)))
 
 	// user profile by id (use JWT subject to authorize)
-	mux.Handle("GET /api/users/{id}", handleUserGetByID(l, nc))
+	mux.Handle("GET /api/users/{id}", lookup.current(handleUserGetByID(l, nc)))
 	mux.Handle("PUT /api/users/{id}", handleUserUpdateByID(l, nc))
 
 	// short urls
@@ -162,8 +164,7 @@ func authJwt(jwtSecret string, next http.Handler) http.Handler {
 			return
 		}
 		ctx := context.WithValue(r.Context(), who.ContextKey, whoApi.User{
-			ID:          claims.Subject,
-			Permissions: claims.Permissions,
+			ID: claims.Subject,
 		})
 		ctx = context.WithValue(ctx, sessionExpiryKey{}, claims.ExpiresAt)
 
@@ -204,7 +205,7 @@ func handleProxy(l *jst_log.Logger, targetUrl string) http.Handler {
 
 // - auth
 
-func handleAuth(l *jst_log.Logger, nc *nats.Conn, jwtSecret string) http.Handler {
+func handleAuth(l *jst_log.Logger, nc *nats.Conn, jwtSecret string, lookup permissionLookup) http.Handler {
 	type Req struct {
 		Email    string `json:"email,omitempty"`
 		Username string `json:"username,omitempty"`
@@ -275,14 +276,18 @@ func handleAuth(l *jst_log.Logger, nc *nats.Conn, jwtSecret string) http.Handler
 			return
 		}
 
-		subject, permissions, err := whoApi.JwtVerify(jwtSecret, audience, whoResp.Token)
+		subject, _, err = whoApi.JwtVerify(jwtSecret, audience, whoResp.Token)
 		if err != nil {
 			l.Error("error verifying jwt (subject: %s): %s\n", subject, err)
 			http.Error(w, "error verifying jwt", http.StatusInternalServerError)
 			return
 		}
 		l.Debug("subject: %s\n", subject)
-		l.Debug("permissions: %v\n", permissions)
+		permissions, err := lookup(r.Context(), subject)
+		if err != nil {
+			http.Error(w, "permissions unavailable", http.StatusServiceUnavailable)
+			return
+		}
 
 		cookie = &http.Cookie{
 			Name:     cookieAuth,
@@ -311,7 +316,7 @@ func handleAuth(l *jst_log.Logger, nc *nats.Conn, jwtSecret string) http.Handler
 
 // handleAuthRefresh refreshes JWT using the current auth cookie.
 // It verifies the existing token, then asks who service to mint a fresh one for the same subject.
-func handleAuthRefresh(l *jst_log.Logger, nc *nats.Conn, jwtSecret string) http.Handler {
+func handleAuthRefresh(l *jst_log.Logger, nc *nats.Conn, jwtSecret string, lookup permissionLookup) http.Handler {
 	type Resp struct {
 		Subject     string              `json:"subject"`
 		ExpiresAt   int64               `json:"expiresAt"`
@@ -372,10 +377,15 @@ func handleAuthRefresh(l *jst_log.Logger, nc *nats.Conn, jwtSecret string) http.
 		}
 
 		// Verify refreshed token and set cookie
-		subject2, permissions2, err := whoApi.JwtVerify(jwtSecret, audience, whoResp.Token)
+		subject2, _, err := whoApi.JwtVerify(jwtSecret, audience, whoResp.Token)
 		if err != nil {
 			l.Error("error verifying jwt: %s\n", err)
 			http.Error(w, "error verifying jwt", http.StatusInternalServerError)
+			return
+		}
+		permissions2, err := lookup(r.Context(), subject2)
+		if err != nil || subject2 != subject {
+			http.Error(w, "permissions unavailable", http.StatusServiceUnavailable)
 			return
 		}
 
@@ -494,6 +504,7 @@ func handleUserGetByID(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 			return
 		}
 
+		whoRes.Permissions = authUser.Permissions
 		respJson(w, whoRes, http.StatusOK)
 	})
 }
@@ -660,7 +671,7 @@ func handleArticleNew(l *jst_log.Logger, repo core.Repo[articles.Article], nc *n
 			http.Error(w, "not allowed", http.StatusForbidden)
 			return
 		}
-		if !user.Permissions.Includes(whoApi.PermissionPostEditAny) {
+		if !slices.Contains(user.Permissions, rights.Create) {
 			logger.Warn("user does not have create_article permission")
 			http.Error(w, "not allowed", http.StatusForbidden)
 			return
@@ -746,7 +757,7 @@ func handleArticleUpdate(l *jst_log.Logger, repo core.Repo[articles.Article]) ht
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		hasPermission := slices.Contains(user.Permissions, whoApi.PermissionPostEditAny)
+		hasPermission := slices.Contains(user.Permissions, rights.Edit) || slices.Contains(user.Permissions, rights.Publish)
 		if !hasPermission {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
@@ -767,13 +778,18 @@ func handleArticleUpdate(l *jst_log.Logger, repo core.Repo[articles.Article]) ht
 			return
 		}
 
-		// Decode request body
+		before := art
+		before.Tags = slices.Clone(art.Tags)
 		if err := json.NewDecoder(r.Body).Decode(&art); err != nil {
 			logger.Warn("Failed to decode request", "error", err)
 			http.Error(w, "Invalid request body", http.StatusBadRequest)
 			return
 		}
 
+		if !canUpdateArticle(user.Permissions, before, art) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 		// Update article using client's revision - preserve all fields
 		err = repo.Put(idUuid.String(), articles.Article{
 			Id:            idUuid,
@@ -821,7 +837,7 @@ func handleArticleDelete(l *jst_log.Logger, repo core.Repo[articles.Article]) ht
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		hasPermission := slices.Contains(user.Permissions, whoApi.PermissionPostEditAny)
+		hasPermission := slices.Contains(user.Permissions, rights.Delete)
 		if !hasPermission {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return

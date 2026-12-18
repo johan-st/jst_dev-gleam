@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/golang-jwt/jwt"
@@ -22,10 +21,6 @@ const jwtExpiresAfterTime = time.Hour * 12
 type contextKeyType struct{}
 
 var ContextKey = contextKeyType{}
-
-var PermissionsAll = []api.Permission{
-	api.PermissionPostEditAny,
-}
 
 type Who struct {
 	l        *jst_log.Logger
@@ -121,21 +116,6 @@ func (w *Who) Run(ctx context.Context) error {
 	}
 	if err = userSvcGroup.AddEndpoint("user_delete", tracing.Handler(ctx, w.handleUserDelete()), micro.WithEndpointSubject(api.Subj.UserDelete)); err != nil {
 		return fmt.Errorf("add users endpoint (user_delete): %w", err)
-	}
-
-	// ----------- Permissions -----------
-	permissionsSvcGroup := whoSvc.AddGroup(api.Subj.PermissionsGroup, micro.WithGroupQueueGroup(api.Subj.PermissionsGroup))
-	if err = permissionsSvcGroup.AddEndpoint("permission_list", tracing.Handler(ctx, w.handlePermissionsList()), micro.WithEndpointSubject(api.Subj.PermissionsList)); err != nil {
-		return fmt.Errorf("add permissions endpoint (permission_list): %w", err)
-	}
-	if err = permissionsSvcGroup.AddEndpoint("permission_grant", tracing.Handler(ctx, w.handlePermissionsGrant()), micro.WithEndpointSubject(api.Subj.PermissionsGrant)); err != nil {
-		return fmt.Errorf("add permissions endpoint (permission_grant): %w", err)
-	}
-	if err = permissionsSvcGroup.AddEndpoint("permission_revoke", tracing.Handler(ctx, w.handlePermissionsRevoke()), micro.WithEndpointSubject(api.Subj.PermissionsRevoke)); err != nil {
-		return fmt.Errorf("add permissions endpoint (permission_revoke): %w", err)
-	}
-	if err = permissionsSvcGroup.AddEndpoint("permission_check", tracing.Handler(ctx, w.handlePermissionsCheck()), micro.WithEndpointSubject(api.Subj.PermissionsCheck)); err != nil {
-		return fmt.Errorf("add permissions endpoint (permission_check): %w", err)
 	}
 
 	// ----------- Auth -----------
@@ -237,7 +217,7 @@ func (w *Who) handleUserCreate() micro.HandlerFunc {
 			ID:          user.ID,
 			Username:    user.Username,
 			Email:       user.Email,
-			Permissions: user.Permissions,
+			Permissions: api.Permissions{},
 		}
 		if err := req.RespondJSON(respData); err != nil {
 			l.Error("failed to respond to user create request: %v", err)
@@ -308,7 +288,7 @@ func (w *Who) handleUserGet() micro.HandlerFunc {
 			ID:          user.ID,
 			Username:    user.Username,
 			Email:       user.Email,
-			Permissions: user.Permissions,
+			Permissions: api.Permissions{},
 		}
 		if err := req.RespondJSON(respData); err != nil {
 			l.Error("failed to respond to user get request: %v", err)
@@ -493,212 +473,6 @@ func (w *Who) handleUserDelete() micro.HandlerFunc {
 	}
 }
 
-// - Permissions
-
-func (w *Who) handlePermissionsList() micro.HandlerFunc {
-	l := w.l.WithBreadcrumb("permissions_list")
-	permissions := []api.Permission{
-		api.PermissionPostEditAny,
-	}
-	return func(req micro.Request) {
-		var (
-			respData api.PermissionsListResponse
-		)
-		l.Debug("got request")
-		respData = api.PermissionsListResponse{
-			Permissions: permissions,
-		}
-		if err := req.RespondJSON(respData); err != nil {
-			l.Error("failed to respond to permissions list request: %v", err)
-		}
-	}
-}
-
-func (w *Who) handlePermissionsGrant() micro.HandlerFunc {
-	l := w.l.WithBreadcrumb("permissions_grant")
-	return func(req micro.Request) {
-		var (
-			err         error
-			user        UserRepoValue
-			reqData     api.PermissionsGrantRequest
-			respData    api.PermissionsGrantResponse
-			permAdded   = []api.Permission{}
-			permExisted = []api.Permission{}
-		)
-		l.Debug("got request")
-		err = json.Unmarshal(req.Data(), &reqData)
-		if err != nil {
-			l.Warn(fmt.Sprintf("failed to unmarshal permissions grant request: %s", err.Error()))
-			if err := req.Error("INVALID_REQUEST", "invalid request", []byte(err.Error())); err != nil {
-				l.Error("failed to respond to permissions grant request: %v", err)
-			}
-			return
-		}
-		if err := reqData.Validate(); err != nil {
-			l.Warn(fmt.Sprintf("invalid permissions grant request: %s", err.Error()))
-			if err := req.Error("INVALID_REQUEST", "invalid request", []byte(err.Error())); err != nil {
-				l.Error("failed to respond to permissions grant request: %v", err)
-			}
-			return
-		}
-		user, err = w.userRepo.Get(reqData.ID)
-		if err != nil {
-			l.Warn(fmt.Sprintf("error getting user with id: %s", reqData.ID))
-			if err := req.Error("SERVER_ERROR", "server error while getting user", []byte("error getting user with id: "+reqData.ID)); err != nil {
-				l.Error("failed to respond to permissions grant request: %v", err)
-			}
-			return
-		}
-		if user.ID == "" {
-			l.Warn(fmt.Sprintf("user not found: %s", reqData.ID))
-			if err := req.Error("NOT_FOUND", "user not found and could thus not be granted permission", []byte(reqData.ID)); err != nil {
-				l.Error("failed to respond to permissions grant request: %v", err)
-			}
-			return
-		}
-		for _, perm := range reqData.Permissions {
-			updated, err := w.userAddPermission(user, perm)
-			if err != nil {
-				l.Warn(fmt.Sprintf("failed to add permission: %s", err.Error()))
-				if err := req.Error("OPERATION_FAILED", "the operation failed to complete", []byte(err.Error())); err != nil {
-					l.Error("failed to respond to permissions grant request: %v", err)
-				}
-				return
-			}
-			if updated {
-				permAdded = append(permAdded, perm)
-			} else {
-				permExisted = append(permExisted, perm)
-			}
-		}
-		respData = api.PermissionsGrantResponse{
-			ID:      user.ID,
-			Added:   permAdded,
-			Existed: permExisted,
-		}
-		if err := req.RespondJSON(respData); err != nil {
-			l.Error("failed to respond to permissions grant request: %v", err)
-		}
-	}
-}
-
-func (w *Who) handlePermissionsRevoke() micro.HandlerFunc {
-	l := w.l.WithBreadcrumb("permissions_revoke")
-	return func(req micro.Request) {
-		var (
-			err         error
-			user        UserRepoValue
-			reqData     api.PermissionsRevokeRequest
-			respData    api.PermissionsRevokeResponse
-			permRemoved = []api.Permission{}
-			permMissing = []api.Permission{}
-		)
-		l.Debug("got request")
-		err = json.Unmarshal(req.Data(), &reqData)
-		if err != nil {
-			l.Warn(fmt.Sprintf("failed to unmarshal permissions revoke request: %s", err.Error()))
-			if err := req.Error("INVALID_REQUEST", "invalid request", []byte(err.Error())); err != nil {
-				l.Error("failed to respond to permissions revoke request: %v", err)
-			}
-			return
-		}
-		user, err = w.userRepo.Get(reqData.ID)
-		if err != nil {
-			l.Warn(fmt.Sprintf("error getting user with id: %s", reqData.ID))
-			if err := req.Error("SERVER_ERROR", "server error while getting user", []byte("error getting user with id: "+reqData.ID)); err != nil {
-				l.Error("failed to respond to permissions revoke request: %v", err)
-			}
-			return
-		}
-		if user.ID == "" {
-			l.Warn(fmt.Sprintf("user not found: %s", reqData.ID))
-			if err := req.Error("NOT_FOUND", "user not found and could thus not be revoked permission", []byte(reqData.ID)); err != nil {
-				l.Error("failed to respond to permissions revoke request: %v", err)
-			}
-			return
-		}
-		for _, perm := range reqData.Permissions {
-			removed, err := w.userRemovePermission(user, perm)
-			if err != nil {
-				l.Warn(fmt.Sprintf("failed to remove permission: %s", err.Error()))
-				if err := req.Error("OPERATION_FAILED", "the operation failed to complete", []byte(err.Error())); err != nil {
-					l.Error("failed to respond to permissions revoke request: %v", err)
-				}
-				return
-			}
-			if removed {
-				permRemoved = append(permRemoved, perm)
-			} else {
-				permMissing = append(permMissing, perm)
-			}
-		}
-		respData = api.PermissionsRevokeResponse{
-			ID:      user.ID,
-			Removed: permRemoved,
-			Missing: permMissing,
-		}
-		if err := req.RespondJSON(respData); err != nil {
-			l.Error("failed to respond to permissions revoke request: %v", err)
-		}
-	}
-}
-
-func (w *Who) handlePermissionsCheck() micro.HandlerFunc {
-	l := w.l.WithBreadcrumb("permissions_check")
-	return func(req micro.Request) {
-		var (
-			err         error
-			reqData     api.PermissionsCheckRequest
-			respData    api.PermissionsCheckResponse
-			user        UserRepoValue
-			permGranted = []api.Permission{}
-			permMissing = []api.Permission{}
-		)
-
-		l.Debug("got request")
-		err = json.Unmarshal(req.Data(), &reqData)
-		if err != nil {
-			l.Warn(fmt.Sprintf("failed to unmarshal permissions check request: %s", err.Error()))
-			if err := req.Error("INVALID_REQUEST", "invalid request", []byte(err.Error())); err != nil {
-				l.Error("failed to respond to permissions check request: %v", err)
-			}
-			return
-		}
-		user, err = w.userRepo.Get(reqData.ID)
-		if err != nil {
-			l.Warn(fmt.Sprintf("error getting user with id: %s", reqData.ID))
-			if err := req.Error("SERVER_ERROR", "server error while getting user", []byte("error getting user with id: "+reqData.ID)); err != nil {
-				l.Error("failed to respond to permissions check request: %v", err)
-			}
-			return
-		}
-		if user.ID == "" {
-			l.Warn(fmt.Sprintf("user not found: %s", reqData.ID))
-			if err := req.Error("NOT_FOUND", "user not found", []byte(reqData.ID)); err != nil {
-				l.Error("failed to respond to permissions check request: %v", err)
-			}
-			return
-		}
-		for _, perm := range reqData.Permissions {
-			if w.permGranted(user, []api.Permission{perm}) {
-				permGranted = append(permGranted, perm)
-			} else {
-				permMissing = append(permMissing, perm)
-			}
-		}
-		respData = api.PermissionsCheckResponse{
-			ID:          user.ID,
-			Permissions: reqData.Permissions,
-			AllGranted:  len(permMissing) == 0,
-			Granted:     permGranted,
-			Missing:     permMissing,
-		}
-		if err := req.RespondJSON(respData); err != nil {
-			l.Error("failed to respond to permissions check request: %v", err)
-		}
-	}
-}
-
 // - Auth
 
 func (w *Who) handleAuth() micro.HandlerFunc {
@@ -772,7 +546,7 @@ func (w *Who) handleAuth() micro.HandlerFunc {
 			Subject:     user.ID,
 			Token:       token,
 			ExpiresAt:   time.Now().Add(jwtExpiresAfterTime).Unix(),
-			Permissions: user.Permissions,
+			Permissions: api.Permissions{},
 		}
 		if err := req.RespondJSON(respData); err != nil {
 			l.Error("failed to respond to auth request: %v", err)
@@ -836,7 +610,7 @@ func (w *Who) handleAuthRefresh() micro.HandlerFunc {
 		respData = api.AuthResponse{
 			Token:       token,
 			ExpiresAt:   time.Now().Add(jwtExpiresAfterTime).Unix(),
-			Permissions: user.Permissions,
+			Permissions: api.Permissions{},
 		}
 		if err := req.RespondJSON(respData); err != nil {
 			l.Error("failed to respond to auth refresh request: %v", err)
@@ -851,6 +625,17 @@ func (w *Who) userCreate(username, email, password string) (UserRepoValue, error
 		return UserRepoValue{}, fmt.Errorf("username, email and password are required")
 	}
 
+	user, err := w.prepareUser(uuid.NewString(), username, email, password)
+	if err != nil {
+		return UserRepoValue{}, err
+	}
+	if err = w.userRepo.Put(user.ID, user); err != nil {
+		return UserRepoValue{}, fmt.Errorf("save new user: %w", err)
+	}
+	return user, nil
+}
+
+func (w *Who) prepareUser(id, username, email, password string) (UserRepoValue, error) {
 	passwordHash, err := w.hasher.hash(password)
 	if err != nil {
 		return UserRepoValue{}, err
@@ -858,7 +643,7 @@ func (w *Who) userCreate(username, email, password string) (UserRepoValue, error
 	userRepoValue := UserRepoValue{
 		User: api.User{
 			Version:     1,
-			ID:          uuid.New().String(),
+			ID:          id,
 			Username:    username,
 			Email:       email,
 			Permissions: []api.Permission{},
@@ -866,12 +651,6 @@ func (w *Who) userCreate(username, email, password string) (UserRepoValue, error
 		PasswordHash: passwordHash,
 		Revision:     0,
 	}
-
-	err = w.userRepo.Put(userRepoValue.ID, userRepoValue)
-	if err != nil {
-		return UserRepoValue{}, fmt.Errorf("failed to put user in repo: %w", err)
-	}
-	w.l.Debug("user created %s", userRepoValue.Email)
 
 	return userRepoValue, nil
 }
@@ -897,58 +676,6 @@ func (w *Who) userUpdate(user UserRepoValue) error {
 	return nil
 }
 
-func (w *Who) permGranted(user UserRepoValue, perms []api.Permission) bool {
-	for _, perm := range perms {
-		if !slices.Contains(user.Permissions, perm) {
-			return false
-		}
-	}
-	return true
-}
-
-func (w *Who) userAddPermission(user UserRepoValue, perm api.Permission) (bool, error) {
-	var err error
-
-	if !slices.Contains(PermissionsAll, perm) {
-		return false, fmt.Errorf("permission %s is not a valid permission", perm)
-	}
-	if w.permGranted(user, []api.Permission{perm}) {
-		return false, nil
-	}
-	user.Permissions = append(user.Permissions, perm)
-
-	// Persist the updated user to repository
-	err = w.userUpdate(user)
-	if err != nil {
-		return false, fmt.Errorf("failed to update user in repository: %w", err)
-	}
-
-	return true, nil
-}
-
-func (w *Who) userRemovePermission(user UserRepoValue, perm api.Permission) (bool, error) {
-	var err error
-
-	if !slices.Contains(PermissionsAll, perm) {
-		return false, fmt.Errorf("permission %s is not a valid permission", perm)
-	}
-	if !w.permGranted(user, []api.Permission{perm}) {
-		return false, nil
-	}
-
-	user.Permissions = slices.DeleteFunc(user.Permissions, func(p api.Permission) bool {
-		return p == perm
-	})
-
-	// Persist the updated user to repository
-	err = w.userUpdate(user)
-	if err != nil {
-		return false, fmt.Errorf("failed to update user in repository: %w", err)
-	}
-
-	return true, nil
-}
-
 // ----------- JWT -----------
 
 func (w *Who) userJwt(user UserRepoValue) (string, error) {
@@ -960,7 +687,7 @@ func (w *Who) userJwt(user UserRepoValue) (string, error) {
 	)
 	// Create the Claims
 	claims = api.JwtClaims{
-		Permissions: user.Permissions,
+		Permissions: api.Permissions{},
 		StandardClaims: jwt.StandardClaims{
 			Audience:  "jst_dev.who, jst_dev.blog, jst_dev.web",
 			ExpiresAt: time.Now().Add(jwtExpiresAfterTime).Unix(),

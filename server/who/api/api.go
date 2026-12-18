@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/mail"
 	"strings"
@@ -16,12 +17,6 @@ var Subj = struct {
 	UserGet    string
 	UserUpdate string
 	UserDelete string
-	// permissions
-	PermissionsGroup  string
-	PermissionsList   string
-	PermissionsGrant  string
-	PermissionsRevoke string
-	PermissionsCheck  string
 	// auth
 	AuthGroup   string
 	AuthLogin   string
@@ -33,12 +28,6 @@ var Subj = struct {
 	UserGet:    "get",
 	UserUpdate: "update",
 	UserDelete: "delete",
-	// permissions
-	PermissionsGroup:  "svc.who.permissions",
-	PermissionsList:   "list",
-	PermissionsGrant:  "grant",
-	PermissionsRevoke: "revoke",
-	PermissionsCheck:  "check",
 	// auth
 	AuthGroup:   "svc.who.auth",
 	AuthLogin:   "login",
@@ -62,6 +51,9 @@ type UserFullResponse struct {
 	Email       string      `json:"email"`
 	Permissions Permissions `json:"permissions"`
 }
+
+// ErrRegistration covers invalid or already registered account details.
+var ErrRegistration = errors.New("invalid or unavailable registration details")
 
 type UserCreateRequest struct {
 	Username string `json:"username"`
@@ -148,110 +140,9 @@ type UserDeleteResponse struct {
 	IdDeleted string `json:"deleted_id"`
 }
 
-// Permission represents actions that are allowed for the resource.
+// Permissions remains in the legacy wire format. Scion resolves live grants.
 type Permission string
 type Permissions []Permission
-
-const (
-	// post
-	PermissionPostEditAny Permission = "post_edit_any"
-	// PermissionPostViewAny   Permission = "post_view_any"
-	// PermissionPostDeleteAny Permission = "post_delete_any"
-
-	// // user
-	// PermissionUserViewAny    Permission = "user_view_any"
-	// PermissionUserBlockAny   Permission = "user_block_any"
-	// PermissionUserUnblockAny Permission = "user_unblock_any"
-	// PermissionUserGrantAny   Permission = "user_grant_any"
-	// PermissionUserRevokeAny  Permission = "user_revoke_any"
-)
-
-// Includes checks if all provided permissions are in the given permission
-func (ps Permissions) Includes(perm1 Permission, perms ...Permission) bool {
-	needed := append([]Permission{perm1}, perms...)
-	for _, p := range needed {
-		found := false
-		for _, existing := range ps {
-			if existing == p {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return false
-		}
-	}
-	return true
-}
-
-type PermissionsListResponse struct {
-	Permissions Permissions `json:"permissions"`
-}
-
-type PermissionsGrantRequest struct {
-	ID          string      `json:"id"`
-	Permissions Permissions `json:"permissions"`
-}
-
-func (p PermissionsGrantRequest) Validate() error {
-	if p.ID == "" {
-		return fmt.Errorf("id is required")
-	}
-	if len(p.Permissions) == 0 {
-		return fmt.Errorf("permissions are required")
-	}
-	return nil
-}
-
-type PermissionsGrantResponse struct {
-	ID      string      `json:"id"`
-	Added   Permissions `json:"added"`
-	Existed Permissions `json:"existed"`
-}
-
-type PermissionsRevokeRequest struct {
-	ID          string      `json:"id"`
-	Permissions Permissions `json:"permissions"`
-}
-
-func (p PermissionsRevokeRequest) Validate() error {
-	if p.ID == "" {
-		return fmt.Errorf("id is required")
-	}
-	if len(p.Permissions) == 0 {
-		return fmt.Errorf("permissions are required")
-	}
-	return nil
-}
-
-type PermissionsRevokeResponse struct {
-	ID      string      `json:"id"`
-	Removed Permissions `json:"removed"`
-	Missing Permissions `json:"missing"`
-}
-
-type PermissionsCheckRequest struct {
-	ID          string      `json:"id"`
-	Permissions Permissions `json:"permissions"`
-}
-
-func (p PermissionsCheckRequest) Validate() error {
-	if p.ID == "" {
-		return fmt.Errorf("id is required")
-	}
-	if len(p.Permissions) == 0 {
-		return fmt.Errorf("permissions are required")
-	}
-	return nil
-}
-
-type PermissionsCheckResponse struct {
-	ID          string      `json:"id"`
-	Permissions Permissions `json:"permissions"`
-	AllGranted  bool        `json:"allGranted"`
-	Granted     Permissions `json:"granted"`
-	Missing     Permissions `json:"missing"`
-}
 
 // AUTH
 type AuthRequest struct {

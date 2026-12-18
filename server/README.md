@@ -2,6 +2,11 @@
 title: Server README
 ---
 
+## Local access review
+
+Use [the isolated Scion review](access/README.md) to test roles, invitations
+and permissions. It runs its own temporary broker and local Who accounts.
+
 ## Local builds with cloud NATS
 
 Run `go run . -proxy` from `server/` with the frontend on port 1234.
@@ -9,9 +14,7 @@ Set `FLY_REGION=local` in `.env`. This joins **live** NATS queues unless you add
 Use the same `JWT_SECRET` and `PASSWORD_PEPPER_V1` (32 random bytes in standard
 Base64) as Fly. Back up the pepper separately from NATS.
 
-Passwords use salted Argon2id followed by HMAC-SHA-256. After updating all
-workers, recreate the account with a new password and reapply its grants.
-The ID changes. Old KV revisions and logs may still expose the old password.
+Passwords use salted Argon2id followed by HMAC-SHA-256. Keep the account UUID when changing a password. Scion grants attach to that UUID.
 
 ## Development Status
 

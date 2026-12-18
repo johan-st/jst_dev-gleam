@@ -5,8 +5,10 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"time"
 
+	rights "jst_dev/server/access/api"
 	"jst_dev/server/who"
 	whoAPI "jst_dev/server/who/api"
 )
@@ -16,7 +18,7 @@ type sessionExpiryKey struct{}
 // The Phos UI uses absolute /dashboard paths for its assets, links and SSE.
 // Register the entire subtree outside application tracing to preserve
 // http.Flusher and prevent each update from generating its own traces.
-func dashboardRoutes(mux *http.ServeMux, upstream *url.URL) {
+func dashboardRoutes(mux *http.ServeMux, upstream *url.URL, lookup permissionLookup) {
 	var proxy *httputil.ReverseProxy
 	if upstream != nil {
 		proxy = &httputil.ReverseProxy{
@@ -56,12 +58,22 @@ func dashboardRoutes(mux *http.ServeMux, upstream *url.URL) {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		permissions, err := lookup(r.Context(), user.ID)
+		if err != nil {
+			accessError(w, err)
+			return
+		}
+		if !slices.Contains(permissions, rights.ViewPhos) {
+			accessError(w, rights.ErrDenied)
+			return
+		}
 		if proxy == nil {
 			http.Error(w, "Phos dashboard is unavailable.", http.StatusServiceUnavailable)
 			return
 		}
 		ctx, cancel := context.WithDeadline(r.Context(), time.Unix(expiry, 0))
 		defer cancel()
+		go recheckPhos(ctx, cancel, lookup, user.ID, 10*time.Second)
 		proxy.ServeHTTP(w, r.WithContext(ctx))
 	})
 	mux.Handle("GET /dashboard", guard)
