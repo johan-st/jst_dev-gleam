@@ -65,6 +65,13 @@ fn clipboard_copy(text: String) -> Nil
 @external(javascript, "./app.ffi.mjs", "set_timeout")
 fn set_timeout(callback: fn() -> Nil, delay: Int) -> Nil
 
+type SaveStatus {
+  Ready
+  Saving
+  Saved(String)
+  SaveFailed(String)
+}
+
 type Model {
   Model(
     base_uri: Uri,
@@ -94,8 +101,8 @@ type Model {
     profile_form_new_password: String,
     profile_form_confirm_password: String,
     profile_form_old_password: String,
-    profile_saving: Bool,
-    password_saving: Bool,
+    profile_save: SaveStatus,
+    password_save: SaveStatus,
     // Debug realtime state
     debug_connected: Bool,
     debug_targets: Set(String),
@@ -203,16 +210,19 @@ pub type Msg {
   NoOp
 
   // Profile
-  ProfileMeGot(Result(user.UserFull, HttpError))
+  ProfileMeGot(String, Result(user.UserFull, HttpError))
   ProfileFormUsernameUpdated(String)
   ProfileFormEmailUpdated(String)
   ProfileFormNewPasswordUpdated(String)
   ProfileFormConfirmPasswordUpdated(String)
   ProfileFormOldPasswordUpdated(String)
   ProfileSaveClicked
-  ProfileSaveResponse(Result(user.UserUpdateResponse, HttpError))
+  ProfileSaveResponse(String, Result(user.UserUpdateResponse, HttpError))
   ProfileChangePasswordClicked
-  ProfileChangePasswordResponse(Result(user.UserUpdateResponse, HttpError))
+  ProfileChangePasswordResponse(
+    String,
+    Result(user.UserUpdateResponse, HttpError),
+  )
 
   // Debug realtime
   DebugWsIncoming(String)
@@ -335,14 +345,23 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       )
     }
     LoginUsernameUpdated(username) -> {
-      #(Model(..model, login_username: username, login_failed: False), effect.none())
+      #(
+        Model(..model, login_username: username, login_failed: False),
+        effect.none(),
+      )
     }
     LoginPasswordUpdated(password) -> {
-      #(Model(..model, login_password: password, login_failed: False), effect.none())
+      #(
+        Model(..model, login_password: password, login_failed: False),
+        effect.none(),
+      )
     }
     LoginFormSubmitted -> {
       case login_button_state(model) {
-        ui.ButtonStateDisabled | ui.ButtonStatePending -> #(model, effect.none())
+        ui.ButtonStateDisabled | ui.ButtonStatePending -> #(
+          model,
+          effect.none(),
+        )
         ui.ButtonStateNormal -> {
           #(
             Model(
@@ -369,7 +388,11 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       let room = game_page(uri)
       #(
         Model(..next, game: room),
-        effect.batch([effects, site_socket, effect.map(game.start(room), GameMsg)]),
+        effect.batch([
+          effects,
+          site_socket,
+          effect.map(game.start(room), GameMsg),
+        ]),
       )
     }
     UserMouseDownNavigation(uri) -> {
@@ -642,106 +665,50 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       }
     }
     // AUTH
-    AuthLoginResponse(session_result) -> {
-      case session_result {
-        Ok(sess) -> {
-          let schedule_effect = case session.expiry(sess) {
-            Some(expiry) ->
-              session.schedule_refresh(
-                AuthRefreshTimerFired,
-                model.base_uri,
-                expiry,
-              )
-            None -> effect.none()
-          }
-          let model =
-            Model(
-              ..model,
-              session: sess,
-              notice: "Successfully logged in",
-              login_form_open: False,
-              login_loading: False,
-              login_failed: False,
-              login_username: "",
-              login_password: "",
-            )
-          #(model, schedule_effect)
-        }
-        Error(_) -> {
-          let model =
-            Model(
-              ..model,
-              session: session.Unauthenticated,
-              login_failed: True,
-              login_loading: False,
-            )
-          #(model, effect.none())
-        }
-      }
-    }
-    AuthLogoutClicked -> {
-      let model = Model(..model, session: session.Unauthenticated)
-      #(model, session.auth_logout(AuthLogoutResponse, model.base_uri))
-    }
-    AuthLogoutResponse(_result) -> {
-      let model = Model(..model, session: session.Unauthenticated)
-      #(model, effect.none())
-    }
-    AuthCheckClicked -> {
-      #(
-        Model(..model, notice: "auth check, CLICK"),
-        session.auth_check(AuthCheckResponse, model.base_uri),
+    AuthLoginResponse(Ok(sess)) ->
+      set_session(
+        Model(
+          ..model,
+          login_form_open: False,
+          login_loading: False,
+          login_failed: False,
+          login_username: "",
+          login_password: "",
+        ),
+        sess,
       )
-    }
-    AuthCheckResponse(result) -> {
-      case result {
-        Ok(sess) -> {
-          let schedule_effect = case session.expiry(sess) {
-            Some(expiry) ->
-              session.schedule_refresh(
-                AuthRefreshTimerFired,
-                model.base_uri,
-                expiry,
-              )
-            None -> effect.none()
-          }
-          let model = Model(..model, session: sess, notice: "auth check, OK")
-          #(model, schedule_effect)
-        }
-        Error(err) -> {
-          echo "session check response error"
-          echo err
-          let model =
-            Model(
-              ..model,
-              session: session.Unauthenticated,
-              notice: "auth check, ERROR",
-            )
-          #(model, effect.none())
-        }
-      }
-    }
+    AuthLoginResponse(Error(_)) ->
+      set_session(
+        Model(..model, login_failed: True, login_loading: False),
+        session.Unauthenticated,
+      )
+    AuthLogoutClicked -> #(
+      clear_profile(Model(..model, session: session.Unauthenticated)),
+      session.auth_logout(AuthLogoutResponse, model.base_uri),
+    )
+    AuthLogoutResponse(_) -> #(model, effect.none())
+    AuthCheckClicked -> #(
+      model,
+      session.auth_check(AuthCheckResponse, model.base_uri),
+    )
+    AuthCheckResponse(Ok(sess)) -> set_session(model, sess)
+    AuthCheckResponse(Error(_)) -> set_session(model, session.Unauthenticated)
     AuthRefreshTimerFired -> {
-      #(model, session.refresh(AuthRefreshResponse, model.base_uri))
-    }
-    AuthRefreshResponse(result) -> {
-      case result {
-        Ok(sess) -> {
-          let schedule_effect = case session.expiry(sess) {
-            Some(expiry) ->
-              session.schedule_refresh(
-                AuthRefreshTimerFired,
-                model.base_uri,
-                expiry,
-              )
-            None -> effect.none()
-          }
-          let model = Model(..model, session: sess)
-          #(model, schedule_effect)
-        }
-        Error(_err) -> #(model, effect.none())
+      case model.session {
+        session.Authenticated(_) -> #(
+          model,
+          session.refresh(AuthRefreshResponse, model.base_uri),
+        )
+        _ -> #(model, effect.none())
       }
     }
+    AuthRefreshResponse(Ok(sess)) -> {
+      case session.subject(sess) == session.subject(model.session) {
+        True -> set_session(model, sess)
+        False -> #(model, effect.none())
+      }
+    }
+    AuthRefreshResponse(Error(_)) -> #(model, effect.none())
     // CHAT REQUEST
     ChatRequestClicked -> {
       #(
@@ -1122,149 +1089,173 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       }
     }
     // PROFILE
-    ProfileMeGot(result) -> {
-      case result {
-        Ok(user_full) -> #(
-          Model(
-            ..model,
-            profile_user: model.profile_user |> rd.to_loaded(user_full),
-            profile_form_username: user_full.username,
-            profile_form_email: user_full.email,
-          ),
-          effect.none(),
-        )
-        Error(err) -> #(
-          Model(..model, profile_user: model.profile_user |> rd.to_errored(err)),
-          effect.none(),
-        )
+    ProfileMeGot(subject, result) -> {
+      case model.route, session.subject(model.session), model.profile_user {
+        routes.Profile, Some(id), Pending(_, _) if id == subject -> {
+          let next = case result {
+            Ok(profile) if profile.id == id ->
+              Model(
+                ..model,
+                profile_user: rd.to_loaded(model.profile_user, profile),
+                profile_form_username: profile.username,
+                profile_form_email: profile.email,
+              )
+            Ok(_) ->
+              Model(
+                ..model,
+                profile_user: rd.to_errored(
+                  model.profile_user,
+                  http.Unauthorized,
+                ),
+              )
+            Error(err) ->
+              Model(
+                ..model,
+                profile_user: rd.to_errored(model.profile_user, err),
+              )
+          }
+          #(next, effect.none())
+        }
+        _, _, _ -> #(model, effect.none())
       }
     }
     ProfileFormUsernameUpdated(text) -> #(
-      Model(..model, profile_form_username: text),
+      Model(
+        ..model,
+        profile_form_username: text,
+        profile_save: edited(model.profile_save),
+      ),
       effect.none(),
     )
     ProfileFormEmailUpdated(text) -> #(
-      Model(..model, profile_form_email: text),
+      Model(
+        ..model,
+        profile_form_email: text,
+        profile_save: edited(model.profile_save),
+      ),
       effect.none(),
     )
     ProfileFormNewPasswordUpdated(text) -> #(
-      Model(..model, profile_form_new_password: text),
+      Model(
+        ..model,
+        profile_form_new_password: text,
+        password_save: edited(model.password_save),
+      ),
       effect.none(),
     )
     ProfileFormConfirmPasswordUpdated(text) -> #(
-      Model(..model, profile_form_confirm_password: text),
+      Model(
+        ..model,
+        profile_form_confirm_password: text,
+        password_save: edited(model.password_save),
+      ),
       effect.none(),
     )
     ProfileFormOldPasswordUpdated(text) -> #(
-      Model(..model, profile_form_old_password: text),
+      Model(
+        ..model,
+        profile_form_old_password: text,
+        password_save: edited(model.password_save),
+      ),
       effect.none(),
     )
     ProfileSaveClicked -> {
-      case session.subject(model.session) {
-        Some(subject) -> {
+      case model.profile_user, profile_save_state(model) {
+        Loaded(profile, _, _), ui.ButtonStateNormal -> {
           let req =
-            user.UserUpdateMeRequest(
-              username: model.profile_form_username,
-              email: model.profile_form_email,
-              password: None,
-              old_password: None,
+            user.ChangeProfile(
+              profile,
+              model.profile_form_username,
+              model.profile_form_email,
             )
           #(
-            Model(..model, profile_saving: True, notice: ""),
-            user.user_update(ProfileSaveResponse, model.base_uri, subject, req),
+            Model(..model, profile_save: Saving),
+            user.user_update(
+              ProfileSaveResponse(profile.id, _),
+              model.base_uri,
+              profile.id,
+              req,
+            ),
           )
         }
-        None -> #(model, effect.none())
+        _, _ -> #(model, effect.none())
       }
     }
-    ProfileSaveResponse(result) -> {
-      case result {
-        Ok(updated) -> #(
-          Model(
-            ..model,
-            profile_saving: False,
-            profile_form_new_password: "",
-            profile_form_confirm_password: "",
-            profile_user: model.profile_user
-              |> rd.to_loaded(user.UserFull(
-                id: updated.id,
-                revision: updated.revision,
-                username: updated.username,
-                email: updated.email,
-                permissions: model.profile_user
-                  |> rd.data
-                  |> option.map(fn(user) { user.permissions })
-                  |> option.unwrap([]),
-              )),
-            notice: "Profile updated",
-          ),
-          effect.none(),
-        )
-        Error(err) -> #(
-          Model(
-            ..model,
-            profile_saving: False,
-            notice: "Failed to update profile: " <> error_string.http_error(err),
-          ),
-          effect.none(),
-        )
+    ProfileSaveResponse(id, result) -> {
+      case model.profile_user, model.profile_save {
+        Loaded(profile, _, _), Saving if profile.id == id -> {
+          let next = case result {
+            Ok(updated) if updated.id == id -> {
+              let saved =
+                user.UserFull(
+                  ..profile,
+                  revision: updated.revision,
+                  username: updated.username,
+                  email: updated.email,
+                )
+              Model(
+                ..model,
+                profile_save: Saved("Profile updated."),
+                profile_user: rd.to_loaded(NotInitialized, saved),
+              )
+            }
+            _ ->
+              Model(
+                ..model,
+                profile_save: SaveFailed(
+                  "Could not save your profile. Check the username and email and try again.",
+                ),
+              )
+          }
+          #(next, effect.none())
+        }
+        _, _ -> #(model, effect.none())
       }
     }
     ProfileChangePasswordClicked -> {
-      case session.subject(model.session) {
-        Some(subject) -> {
-          let can_change =
-            model.profile_form_new_password != ""
-            && model.profile_form_new_password
-            == model.profile_form_confirm_password
-            && model.profile_form_old_password != ""
-          case can_change {
-            False -> #(model, effect.none())
-            True -> {
-              let req =
-                user.UserUpdateMeRequest(
-                  username: model.profile_form_username,
-                  email: model.profile_form_email,
-                  password: Some(model.profile_form_new_password),
-                  old_password: Some(model.profile_form_old_password),
-                )
-              #(
-                Model(..model, password_saving: True, notice: ""),
-                user.user_update(
-                  ProfileChangePasswordResponse,
-                  model.base_uri,
-                  subject,
-                  req,
-                ),
-              )
-            }
-          }
+      case model.profile_user, password_save_state(model) {
+        Loaded(profile, _, _), ui.ButtonStateNormal -> {
+          let req =
+            user.ChangePassword(
+              model.profile_form_old_password,
+              model.profile_form_new_password,
+            )
+          #(
+            Model(..model, password_save: Saving),
+            user.user_update(
+              ProfileChangePasswordResponse(profile.id, _),
+              model.base_uri,
+              profile.id,
+              req,
+            ),
+          )
         }
-        None -> #(model, effect.none())
+        _, _ -> #(model, effect.none())
       }
     }
-    ProfileChangePasswordResponse(result) -> {
-      case result {
-        Ok(_updated) -> #(
-          Model(
-            ..model,
-            password_saving: False,
-            profile_form_old_password: "",
-            profile_form_new_password: "",
-            profile_form_confirm_password: "",
-            notice: "Password changed successfully",
-          ),
-          effect.none(),
-        )
-        Error(err) -> #(
-          Model(
-            ..model,
-            password_saving: False,
-            notice: "Failed to change password: "
-              <> error_string.http_error(err),
-          ),
-          effect.none(),
-        )
+    ProfileChangePasswordResponse(id, result) -> {
+      case model.profile_user, model.password_save {
+        Loaded(profile, _, _), Saving if profile.id == id -> {
+          let next = case result {
+            Ok(updated) if updated.id == id && updated.password_changed ->
+              Model(
+                ..model,
+                password_save: Saved("Password changed successfully."),
+                profile_form_old_password: "",
+                profile_form_new_password: "",
+                profile_form_confirm_password: "",
+              )
+            _ ->
+              Model(
+                ..model,
+                password_save: SaveFailed(
+                  "Could not change your password. Check your current password and try again.",
+                ),
+              )
+          }
+          #(next, effect.none())
+        }
+        _, _ -> #(model, effect.none())
       }
     }
     DebugToggleLocalStorage -> {
@@ -1562,8 +1553,10 @@ fn fetch_articles_model(model_effect_touple) -> #(Model, Effect(Msg)) {
 // clock, and chat subscriptions until the first non-game page.
 fn ensure_site_socket(model: Model) -> #(Model, Effect(Msg)) {
   case model.site_ws_started, model.route {
-    True, _ | _, routes.Games | _, routes.Hnefatafl(_) ->
-      #(model, effect.none())
+    True, _ | _, routes.Games | _, routes.Hnefatafl(_) -> #(
+      model,
+      effect.none(),
+    )
     False, _ -> #(
       Model(..model, site_ws_started: True),
       ws.init("/ws", WebSocketMsg),
@@ -1578,8 +1571,58 @@ fn game_page(uri: Uri) -> game.Model {
   }
 }
 
+fn clear_profile(model: Model) -> Model {
+  Model(
+    ..model,
+    profile_user: NotInitialized,
+    profile_form_username: "",
+    profile_form_email: "",
+    profile_form_old_password: "",
+    profile_form_new_password: "",
+    profile_form_confirm_password: "",
+    profile_save: Ready,
+    password_save: Ready,
+  )
+}
+
+// Navigation and session restoration can finish in either order.
+fn load_profile(model: Model) -> #(Model, Effect(Msg)) {
+  case model.route {
+    routes.Profile -> {
+      let #(profile, fetch) =
+        user.load_profile(
+          model.profile_user,
+          model.session,
+          model.base_uri,
+          ProfileMeGot,
+        )
+      #(Model(..model, profile_user: profile), fetch)
+    }
+    _ -> #(model, effect.none())
+  }
+}
+
+fn set_session(model: Model, auth: Session) -> #(Model, Effect(Msg)) {
+  let model = case session.subject(model.session) == session.subject(auth) {
+    True -> model
+    False -> clear_profile(model)
+  }
+  let refresh = case session.expiry(auth) {
+    Some(expiry) ->
+      session.schedule_refresh(AuthRefreshTimerFired, model.base_uri, expiry)
+    None -> effect.none()
+  }
+  let #(model, fetch) = load_profile(Model(..model, session: auth))
+  #(model, effect.batch([refresh, fetch]))
+}
+
 fn update_navigation(model: Model, uri: Uri) -> #(Model, Effect(Msg)) {
   let route = routes.from_uri(uri)
+  let model = case model.route, route {
+    routes.Profile, routes.Profile -> model
+    routes.Profile, _ -> clear_profile(model)
+    _, _ -> model
+  }
   let model = Model(..model, profile_menu_open: False)
   case route {
     routes.ArticleEdit(id) ->
@@ -1608,18 +1651,10 @@ fn update_navigation(model: Model, uri: Uri) -> #(Model, Effect(Msg)) {
         }
       }
     routes.Profile -> {
-      case session.subject(model.session) {
-        Some(subject) -> #(
-          Model(
-            ..model,
-            route:,
-            profile_user: model.profile_user |> rd.to_pending(None),
-          ),
-          user.user_get(ProfileMeGot, model.base_uri, subject),
-        )
-        None -> {
-          #(Model(..model, route:), effect.none())
-        }
+      let model = Model(..model, route:)
+      case model.profile_user {
+        Errored(_, _) -> load_profile(clear_profile(model))
+        _ -> load_profile(model)
       }
     }
     _ -> #(Model(..model, route:), effect.none())
@@ -1739,6 +1774,54 @@ fn view(model: Model) -> Element(Msg) {
 }
 
 // PROFILE VIEW -----------------------------------------------------------------
+fn edited(status: SaveStatus) -> SaveStatus {
+  case status {
+    Saving -> Saving
+    _ -> Ready
+  }
+}
+
+fn save_feedback(status: SaveStatus) -> Element(Msg) {
+  case status {
+    Ready | Saving -> element.none()
+    Saved(message) ->
+      html.div([attr.role("status")], [
+        ui.notice(message, ui.ColorGreen, False, None),
+      ])
+    SaveFailed(message) ->
+      html.div([attr.role("alert")], [
+        ui.notice(message, ui.ColorRed, False, None),
+      ])
+  }
+}
+
+fn profile_save_state(model: Model) -> ui.ButtonState {
+  case model.profile_user, model.profile_save {
+    _, Saving -> ui.ButtonStatePending
+    Loaded(profile, _, _), _
+      if model.profile_form_username != ""
+      && model.profile_form_email != ""
+      && {
+        profile.username != model.profile_form_username
+        || profile.email != model.profile_form_email
+      }
+    -> ui.ButtonStateNormal
+    _, _ -> ui.ButtonStateDisabled
+  }
+}
+
+fn password_save_state(model: Model) -> ui.ButtonState {
+  case model.password_save {
+    Saving -> ui.ButtonStatePending
+    _
+      if model.profile_form_new_password != ""
+      && model.profile_form_old_password != ""
+      && model.profile_form_new_password == model.profile_form_confirm_password
+    -> ui.ButtonStateNormal
+    _ -> ui.ButtonStateDisabled
+  }
+}
+
 fn view_profile(model: Model) -> List(Element(Msg)) {
   let header =
     ui.page_header(
@@ -1746,16 +1829,8 @@ fn view_profile(model: Model) -> List(Element(Msg)) {
       Some("Update your personal information and change password"),
     )
   let content = case model.profile_user {
-    NotInitialized -> [ui.loading_state("Loading profile", None, ui.ColorTeal)]
-    Pending(Some(_user), _) -> [
-      ui.loading_state(
-        "Loading profile (could have been optimistic)",
-        None,
-        ui.ColorTeal,
-      ),
-    ]
-    Pending(None, _) -> [
-      ui.loading_state("Loading profile...", None, ui.ColorTeal),
+    NotInitialized | Pending(_, _) -> [
+      ui.loading_state("Loading profile", None, ui.ColorTeal),
     ]
     Errored(_, _) -> [
       ui.error_state(
@@ -1790,19 +1865,17 @@ fn view_profile(model: Model) -> List(Element(Msg)) {
             ProfileFormEmailUpdated,
           ),
           html.div([attr.class("flex gap-3")], [
-            ui.button(
-              case model.profile_saving {
-                True -> "Saving..."
-                False -> "Save Changes"
+            ui.button_on_click(
+              case model.profile_save {
+                Saving -> "Saving…"
+                _ -> "Save Changes"
               },
               ui.ColorTeal,
-              case model.profile_saving {
-                True -> ui.ButtonStatePending
-                False -> ui.ButtonStateNormal
-              },
+              profile_save_state(model),
               ProfileSaveClicked,
             ),
           ]),
+          save_feedback(model.profile_save),
         ]),
       ]),
       ui.card("password", [
@@ -1852,30 +1925,17 @@ fn view_profile(model: Model) -> List(Element(Msg)) {
             html.text("Leave blank to keep your current password."),
           ]),
           html.div([attr.class("flex gap-3")], [
-            ui.button(
-              case model.password_saving {
-                True -> "Changing..."
-                False -> "Change Password"
+            ui.button_on_click(
+              case model.password_save {
+                Saving -> "Changing…"
+                _ -> "Change Password"
               },
               ui.ColorTeal,
-              case model.password_saving {
-                True -> ui.ButtonStatePending
-                False -> {
-                  let invalid =
-                    model.profile_form_old_password == ""
-                    || model.profile_form_new_password == ""
-                    || model.profile_form_confirm_password == ""
-                    || model.profile_form_new_password
-                    != model.profile_form_confirm_password
-                  case invalid {
-                    True -> ui.ButtonStateDisabled
-                    False -> ui.ButtonStateNormal
-                  }
-                }
-              },
+              password_save_state(model),
               ProfileChangePasswordClicked,
             ),
           ]),
+          save_feedback(model.password_save),
         ]),
       ]),
     ]
@@ -4079,7 +4139,7 @@ fn init(_) -> #(Model, Effect(Msg)) {
     Model(
       route: routes.from_uri(uri),
       game: game_page(uri),
-      session: session.Unauthenticated,
+      session: session.Pending,
       short_url_form_short_code: "",
       short_url_form_target_url: "",
       base_uri: uri,
@@ -4106,8 +4166,8 @@ fn init(_) -> #(Model, Effect(Msg)) {
       profile_form_new_password: "",
       profile_form_confirm_password: "",
       profile_form_old_password: "",
-      profile_saving: False,
-      password_saving: False,
+      profile_save: Ready,
+      password_save: Ready,
       // debug realtime
       debug_connected: False,
       debug_targets: set.new(),

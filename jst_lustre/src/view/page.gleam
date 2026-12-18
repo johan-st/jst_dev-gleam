@@ -264,7 +264,7 @@ pub fn from_route(
         session.Authenticated(session_auth) -> PageProfile(session_auth)
         session.Unauthenticated ->
           PageError(AuthenticationRequired("access profile"))
-        session.Pending -> PageError(AuthenticationRequired("access profile"))
+        session.Pending -> Loading(routes.Profile)
       }
     }
     routes.Debug -> PageDebug

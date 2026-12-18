@@ -5,7 +5,9 @@ import gleam/json
 import gleam/option.{None, Some}
 import gleam/uri.{type Uri}
 import lustre/effect.{type Effect}
+import session
 import utils/http
+import utils/remote_data.{type RemoteData, NotInitialized} as rd
 
 pub type UserFull {
   UserFull(
@@ -27,13 +29,10 @@ pub type UserUpdateResponse {
   )
 }
 
+/// Password changes must never submit unsaved edits from the profile form.
 pub type UserUpdateMeRequest {
-  UserUpdateMeRequest(
-    username: String,
-    email: String,
-    password: option.Option(String),
-    old_password: option.Option(String),
-  )
+  ChangeProfile(current: UserFull, username: String, email: String)
+  ChangePassword(old_password: String, password: String)
 }
 
 fn user_full_decoder() -> Decoder(UserFull) {
@@ -60,23 +59,45 @@ fn user_update_response_decoder() -> Decoder(UserUpdateResponse) {
   ))
 }
 
-fn encode_user_update_me_request(req: UserUpdateMeRequest) -> String {
-  let fields = [
-    #("username", json.string(req.username)),
-    #("email", json.string(req.email)),
-  ]
-  let fields_with_pw = case req.password {
-    option.Some(pw) -> [#("password", json.string(pw)), ..fields]
-    option.None -> fields
+/// Omit unchanged identity fields so Who only checks new values for uniqueness.
+pub fn encode_user_update_me_request(req: UserUpdateMeRequest) -> String {
+  let fields = case req {
+    ChangePassword(old, new) -> [
+      #("oldPassword", json.string(old)),
+      #("password", json.string(new)),
+    ]
+    ChangeProfile(current, username, email) -> {
+      let fields = case username == current.username {
+        True -> []
+        False -> [#("username", json.string(username))]
+      }
+      case email == current.email {
+        True -> fields
+        False -> [#("email", json.string(email)), ..fields]
+      }
+    }
   }
-  let fields_with_old = case req.old_password {
-    option.Some(pw) -> [#("oldPassword", json.string(pw)), ..fields_with_pw]
-    option.None -> fields_with_pw
-  }
-  json.object(fields_with_old) |> json.to_string
+  json.object(fields) |> json.to_string
 }
 
-pub fn user_get(msg, base_uri: Uri, id: String) -> Effect(msg) {
+/// Start one request when the profile page and an authenticated session
+/// are both ready. Refreshing a session must not overwrite edits in progress.
+pub fn load_profile(
+  state: RemoteData(UserFull, http.HttpError),
+  auth: session.Session,
+  base_uri: Uri,
+  on_result: fn(String, Result(UserFull, http.HttpError)) -> msg,
+) -> #(RemoteData(UserFull, http.HttpError), Effect(msg)) {
+  case state, session.subject(auth) {
+    NotInitialized, Some(id) -> #(
+      rd.to_pending(state, None),
+      user_get(on_result(id, _), base_uri, id),
+    )
+    _, _ -> #(state, effect.none())
+  }
+}
+
+fn user_get(msg, base_uri: Uri, id: String) -> Effect(msg) {
   request.new()
   |> request.set_method(gleam_http.Get)
   |> request.set_path("/api/users/" <> id)
