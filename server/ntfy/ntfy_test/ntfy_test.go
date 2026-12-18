@@ -1,27 +1,67 @@
 package ntfy_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/johan-st/phos"
+
 	"jst_dev/server/jst_log"
 	"jst_dev/server/ntfy"
+	tracing "jst_dev/server/phos/api"
 	"jst_dev/server/talk"
-
-	"github.com/nats-io/nats.go"
 )
 
 func TestNtfy(t *testing.T) {
-	nc, teardown, err := setup()
+	t.Chdir(t.TempDir())
+	traces := phos.NewInMemExportImporter()
+	ctx, cancel := context.WithCancel(tracing.WithExporter(t.Context(), traces))
+	defer cancel()
+	log := jst_log.NewLogger("test", jst_log.DefaultSubjects())
+	nc, broker, err := talk.EmbeddedServer(ctx, talk.Conf{ServerName: "test-ntfy"}, log)
 	if err != nil {
-		t.Fatalf("Failed to setup ntfy service: %v", err)
+		t.Fatal(err)
 	}
-	defer teardown()
+	defer broker.Shutdown()
+	defer nc.Close()
+	log.Connect(nc)
+	// Keep notifications local while exercising the real HTTP client.
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, err := io.ReadAll(r.Body)
+		if err != nil || r.Method != http.MethodPost || r.URL.Path != "/jst_dev-test" || string(data) != "Test message" {
+			t.Error("unexpected notification")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer sink.Close()
+	service, err := ntfy.NewWithConfig(ctx, nc, log, sink.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- service.Run(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-stopped; err != nil {
+			t.Error(err)
+		}
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for !broker.GlobalAccount().SubscriptionInterest(ntfy.SubjectNotification) {
+		if time.Now().After(deadline) {
+			t.Fatal("notification service not ready")
+		}
+		time.Sleep(time.Millisecond)
+	}
 
-	// Send a test notification using request-reply
 	notification := ntfy.Notification{
 		ID:        "test-notification",
 		UserID:    "test-user",
@@ -38,86 +78,32 @@ func TestNtfy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to marshal notification: %v", err)
 	}
-	response, err := nc.Request(ntfy.SubjectNotification, req, 5*time.Second)
+	response, err := tracing.Request(ctx, nc, ntfy.SubjectNotification, req, 5*time.Second)
 	if err != nil {
 		t.Fatalf("Failed to send notification: %v", err)
 	}
 
-	t.Logf("Response: %s", string(response.Data))
-}
-
-func setup() (*nats.Conn, func(), error) {
-	// Start embedded NATS server using talk package
-	nc, _, err := talk.EmbeddedServer(
-		context.Background(),
-		talk.Conf{
-			ServerName:        "test-server-ntfy",
-			EnableLogging:     false,
-			ListenOnLocalhost: false,
-		},
-		jst_log.NewLogger("test-talk-ntfy", jst_log.DefaultSubjects()),
-	)
-	if err != nil {
-		return nil, nil, err
+	if string(response.Data) != "success" {
+		t.Fatal("notification was not delivered")
 	}
-
-	ntfyService, err := ntfy.New(
-		context.Background(),
-		nc,
-		jst_log.NewLogger("test-ntfy", jst_log.DefaultSubjects()),
-	)
-	if err != nil {
-		return nil, nil, err
+	deadline = time.Now().Add(time.Second)
+	for len(traces.Spans()) < 2 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
 	}
-
-	// Start ntfy service in background
-	ctx, cancel := context.WithCancel(context.Background())
-
-	go func() {
-		if err := ntfyService.Run(ctx); err != nil && err != context.Canceled {
-			// Log error but don't fail test since this is in setup
-			_ = err
+	spans := traces.Spans()
+	if len(spans) != 2 {
+		t.Fatal("missing notification spans")
+	}
+	for _, span := range spans {
+		if span.Failed || span.Name != ntfy.SubjectNotification {
+			t.Fatal("incorrect notification span")
 		}
-	}()
-
-	// Wait for service to be ready by checking if the endpoint is available
-	if err := waitForService(nc, ntfy.SubjectNotification, 5*time.Second); err != nil {
-		cancel()
-		nc.Close()
-		return nil, nil, err
-	}
-
-	return nc,
-		func() {
-			cancel() // Cancel context to stop service
-			nc.Close()
-		},
-		nil
-}
-
-// waitForService waits for a NATS service endpoint to be available
-func waitForService(nc *nats.Conn, subject string, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
-
-	for time.Now().Before(deadline) {
-		// Try to discover the service by sending a request with a very short timeout
-		// If we get a "no responders" error, the service isn't ready yet
-		_, err := nc.Request(subject, []byte("{}"), 100*time.Millisecond)
-		if err == nil {
-			// Service is ready
-			return nil
+		if span.Kind == phos.Consumer && spans[span.ParentID].Kind != phos.Client {
+			t.Fatal("unlinked consumer span")
 		}
-
-		// Check if it's a "no responders" error (service not ready)
-		if err != nats.ErrNoResponders {
-			// Some other error occurred, service might be ready but request failed
-			// This is acceptable for our discovery check
-			return nil
-		}
-
-		// Service not ready yet, wait a bit
-		time.Sleep(50 * time.Millisecond)
 	}
-
-	return fmt.Errorf("service not ready after %v", timeout)
+	raw, err := json.Marshal(spans)
+	if err != nil || bytes.Contains(raw, []byte(notification.Message)) || bytes.Contains(raw, []byte(notification.NtfyTopic)) {
+		t.Fatal("notification data in trace")
+	}
 }

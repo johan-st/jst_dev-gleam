@@ -7,58 +7,102 @@ import (
 	"testing"
 	"time"
 
+	"github.com/johan-st/phos"
+	"github.com/nats-io/nats.go/micro"
+
 	"jst_dev/server/core"
 	"jst_dev/server/jst_log"
+	tracing "jst_dev/server/phos/api"
+	"jst_dev/server/talk"
 	"jst_dev/server/urlShort/api"
-
-	"github.com/nats-io/nats.go"
 )
 
-func TestShortUrlService(t *testing.T) {
-	// Create a test NATS connection
-	nc, err := nats.Connect(nats.DefaultURL)
+type spanRecorder chan phos.Snapshot
+
+func (c spanRecorder) Export(s phos.Snapshot) { c <- s }
+
+type createURL func(code, target, owner, wantError string) api.ShortUrl
+
+// Generation and duplicate detection belong to the service endpoint.
+func testURLService(t *testing.T) (*ShortUrlService, createURL) {
+	t.Helper()
+	t.Chdir(t.TempDir())
+	spans := make(spanRecorder, 2)
+	ctx, cancel := context.WithCancel(tracing.WithExporter(t.Context(), spans))
+	t.Cleanup(cancel)
+	log := jst_log.NewLogger("test", jst_log.DefaultSubjects())
+	nc, broker, err := talk.EmbeddedServer(ctx, talk.Conf{ServerName: "test-url"}, log)
 	if err != nil {
-		t.Skipf("NATS not available: %v", err)
+		t.Fatal(err)
 	}
-	defer nc.Close()
-
-	logger := &jst_log.Logger{}
-	ctx := context.Background()
-
-	// Create service
-	conf := &Conf{
-		NatsConn: nc,
-		Logger:   logger,
-	}
-
-	service, err := New(ctx, conf)
+	t.Cleanup(broker.Shutdown)
+	t.Cleanup(nc.Close)
+	log.Connect(nc)
+	service, err := New(ctx, &Conf{NatsConn: nc, Logger: log})
 	if err != nil {
-		t.Fatalf("Failed to create service: %v", err)
+		t.Fatal(err)
 	}
-
-	// Start service in background
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	go func() {
-		if err := service.Run(ctx); err != nil && err != context.Canceled {
-			t.Errorf("Service failed: %v", err)
+	stopped := make(chan error, 1)
+	go func() { stopped <- service.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-stopped; err != nil {
+			t.Error(err)
 		}
-	}()
+	})
+	subject := api.Subj.ShortUrlGroup + "." + api.Subj.ShortUrlCreate
+	deadline := time.Now().Add(3 * time.Second)
+	for !broker.GlobalAccount().SubscriptionInterest(subject) {
+		if time.Now().After(deadline) {
+			t.Fatal("short URL service not ready")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return service, func(code, target, owner, wantError string) api.ShortUrl {
+		t.Helper()
+		data, err := json.Marshal(api.ShortUrlCreateRequest{ShortCode: code, TargetURL: target, CreatedBy: owner})
+		if err != nil {
+			t.Fatal(err)
+		}
+		reply, err := tracing.Request(ctx, nc, subject, data, 2*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := reply.Header.Get(micro.ErrorCodeHeader); got != wantError {
+			t.Fatalf("got error code %q, want %q", got, wantError)
+		}
+		seen := map[phos.SpanKind]phos.Snapshot{}
+		for range 2 {
+			select {
+			case span := <-spans:
+				seen[span.Kind] = span
+			case <-time.After(time.Second):
+				t.Fatal("missing short URL span")
+			}
+		}
+		client, handler := seen[phos.Client], seen[phos.Consumer]
+		if client.ID == "" || handler.ParentID != client.ID || handler.TraceID != client.TraceID || client.Failed != (wantError != "") || handler.Failed != client.Failed {
+			t.Fatal("incorrect trace for URL creation")
+		}
+		var result api.ShortUrl
+		if wantError == "" {
+			if err := json.Unmarshal(reply.Data, &result); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return result
+	}
+}
 
-	// Wait a bit for service to initialize
-	time.Sleep(100 * time.Millisecond)
-
+func TestShortUrlService(t *testing.T) {
+	service, create := testURLService(t)
 	// Test creating a short URL
 	shortCode := "test123"
 	targetURL := "https://example.com"
 	createdBy := "testuser"
 
 	// Test short URL creation
-	shortUrl, err := service.shortUrlCreate(shortCode, targetURL, createdBy)
-	if err != nil {
-		t.Fatalf("Failed to create short URL: %v", err)
-	}
+	shortUrl := create(shortCode, targetURL, createdBy, "")
 
 	if shortUrl.ShortCode != shortCode {
 		t.Errorf("Expected short code %s, got %s", shortCode, shortUrl.ShortCode)
@@ -97,7 +141,7 @@ func TestShortUrlService(t *testing.T) {
 	}
 
 	// Test incrementing access count
-	err = service.IncrementAccessCount(shortCode)
+	err := service.IncrementAccessCount(shortCode)
 	if err != nil {
 		t.Fatalf("Failed to increment access count: %v", err)
 	}
@@ -127,63 +171,19 @@ func TestShortUrlService(t *testing.T) {
 	}
 
 	// Test duplicate short code creation
-	_, err = service.shortUrlCreate(shortCode, "https://another.com", "anotheruser")
-	if err == nil {
-		t.Error("Expected error when creating duplicate short code")
-	}
+	create(shortCode, "https://another.com", "anotheruser", "SHORT_CODE_TAKEN")
 }
 
 func TestShortUrlValidation(t *testing.T) {
-	nc, err := nats.Connect(nats.DefaultURL)
-	if err != nil {
-		t.Skipf("NATS not available: %v", err)
+	_, create := testURLService(t)
+	first := create("", "https://example.com", "user", "")
+	second := create("", "https://example2.com", "user", "")
+	if len(first.ShortCode) != 4 || len(second.ShortCode) != 4 || first.ShortCode == second.ShortCode {
+		t.Fatalf("expected two distinct four-character codes, got %q and %q", first.ShortCode, second.ShortCode)
 	}
-	defer nc.Close()
-
-	logger := &jst_log.Logger{}
-	ctx := context.Background()
-
-	conf := &Conf{
-		NatsConn: nc,
-		Logger:   logger,
-	}
-
-	service, err := New(ctx, conf)
-	if err != nil {
-		t.Fatalf("Failed to create service: %v", err)
-	}
-
-	// Test auto-generation of short code
-	shortUrl, err := service.shortUrlCreate("", "https://example.com", "user")
-	if err != nil {
-		t.Errorf("Expected no error for auto-generated short code: %v", err)
-	}
-	if len(shortUrl.ShortCode) != 4 {
-		t.Errorf("Expected 4-character short code, got %d characters: %s", len(shortUrl.ShortCode), shortUrl.ShortCode)
-	}
-
-	// Test that generated short code is unique
-	shortUrl2, err := service.shortUrlCreate("", "https://example2.com", "user")
-	if err != nil {
-		t.Errorf("Expected no error for second auto-generated short code: %v", err)
-	}
-	if shortUrl.ShortCode == shortUrl2.ShortCode {
-		t.Errorf("Expected different short codes, got same: %s", shortUrl.ShortCode)
-	}
-
-	// Test empty target URL
-	_, err = service.shortUrlCreate("test", "", "user")
-	if err == nil {
-		t.Error("Expected error for empty target URL")
-	}
-
-	// Test empty created by (now allowed)
-	shortUrl, err = service.shortUrlCreate("test", "https://example.com", "")
-	if err != nil {
-		t.Errorf("Expected no error for empty created by: %v", err)
-	}
-	if shortUrl.CreatedBy != "" {
-		t.Errorf("Expected empty created by, got: %s", shortUrl.CreatedBy)
+	create("fixed", "", "user", "INVALID_REQUEST")
+	if result := create("fixed", "https://example.com", "", ""); result.CreatedBy != "" {
+		t.Errorf("expected empty created by, got %s", result.CreatedBy)
 	}
 }
 
