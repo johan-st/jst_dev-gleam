@@ -2,8 +2,41 @@
 
 Phos starts with the app by default. Set `PHOS_ENABLED=false` and restart
 to turn it off. A failed tracing connection leaves the application running.
-Each instance uses one extra NATS connection. There is no new stream, KV
-bucket or database. Subscribers must be listening before a request begins.
+Each instance uses one extra NATS connection. Core NATS delivers live
+spans without a JetStream stream or KV bucket.
+
+## Debug dashboard
+
+After sign-in, open `/debug` for the embedded Phos view or `/dashboard`
+for the full page. All signed-in users see the same site-wide diagnostics.
+The server checks the session on the page, assets, searches and live
+stream, strips credentials before proxying and closes streams at token
+expiry. Dashboard requests do not create traces.
+
+`PHOS_DASHBOARD` selects the backend. A restart applies changes.
+
+- `managed` runs the pinned Phos CLI from the Docker image on
+  `127.0.0.1:9094`. Each Machine subscribes to `phos.spans.*` on its
+  tracing connection. It accepts automatic spans tagged with its own
+  `FLY_APP_NAME` and passes only span names, IDs, timings, kinds,
+  failure flags, service name and HTTP status to Phos. Manual spans stay
+  private to NATS. Two temporary SQLite files hold the native input and
+  the dashboard archive. Both reset on restart or after 16,384 spans.
+  Machines can have different history after a cold start.
+- `local` proxies an existing trusted dashboard on the same loopback
+  address. Its operator controls the data shown. Use only in development.
+- `off` or unset disables the proxy while leaving tracing available.
+  `PHOS_ENABLED=false` disables both.
+
+Keep port 9094 private. Phos itself does not authenticate browser requests.
+On Linux, run these commands from `server` with port 9094 free to verify
+the real backend with isolated traces.
+
+```sh
+bin=$(mktemp -d)
+go build -o "$bin/phos" github.com/johan-st/phos/cmd/phos
+PATH="$bin:$PATH" TEST_PHOS_CLI=1 go test -count=1 ./phos -run TestManagedDashboard
+```
 
 ## Check a trace
 

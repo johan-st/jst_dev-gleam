@@ -43,7 +43,7 @@ func TestPhosHTTPToNATS(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer traceNC.Close()
-	svc, err := phos.New(traceNC, logs)
+	svc, err := phos.New(traceNC, logs, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestPhosHTTPToNATS(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	app, err := New(ctx, nc, nc, "test", logs, nil, false, 0, "0")
+	app, err := New(ctx, nc, nc, "test", logs, nil, false, 0, "0", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

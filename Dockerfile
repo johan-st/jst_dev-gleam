@@ -37,10 +37,11 @@ COPY ./server .
 # Add frontend code
 COPY --from=builder_gleam /usr/src/app/build ./web/static
 
+RUN go build -o /phos github.com/johan-st/phos/cmd/phos
 RUN go build -v -o /run-app .
 
 # RUNNER ------------------------------------------------------------------------
 
 FROM gcr.io/distroless/base-debian12 AS runner
-COPY --from=builder_go /run-app /usr/local/bin/
+COPY --from=builder_go /run-app /phos /usr/local/bin/
 ENTRYPOINT ["run-app"]

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"os/signal"
 	"sync"
@@ -163,13 +164,20 @@ func run(
 	jst_log.StdOut(nc, "log."+conf.AppName, jst_log.DefaultSubjects(), logLevel)
 	time.Sleep(1 * time.Millisecond)
 
+	var dashboard *url.URL
 	if getenv("PHOS_ENABLED") != "false" {
-		traced, stopTracing, err := startTracing(ctx, nc, lRoot.WithBreadcrumb("phos"))
+		tracer, stopTracing, err := startTracing(ctx, nc, lRoot.WithBreadcrumb("phos"), conf.AppName)
 		if err != nil {
 			l.Warn("Phos unavailable, continuing without tracing: %v", err)
 		} else {
 			defer stopTracing()
-			ctx = traced
+			ctx = tracing.WithExporter(ctx, tracer)
+			if target, closeDashboard, err := tracer.OpenDashboard(ctx, getenv("PHOS_DASHBOARD")); err != nil {
+				l.Warn("Phos dashboard unavailable: %v", err)
+			} else {
+				dashboard = target
+				defer closeDashboard()
+			}
 		}
 	}
 
@@ -240,7 +248,7 @@ func run(
 
 	// - web
 	l.Debug("http server, start")
-	httpServer, err := web.New(ctx, nc, gameNC, conf.WebJwtSecret, lRoot.WithBreadcrumb("http"), articleRepo, conf.Flags.ProxyFrontend, conf.Flags.SlowSocket, conf.WebPort)
+	httpServer, err := web.New(ctx, nc, gameNC, conf.WebJwtSecret, lRoot.WithBreadcrumb("http"), articleRepo, conf.Flags.ProxyFrontend, conf.Flags.SlowSocket, conf.WebPort, dashboard)
 	if err != nil {
 		return fmt.Errorf("start web: %w", err)
 	}
@@ -361,7 +369,7 @@ func run(
 
 // Use a separate connection for telemetry so per-connection subscription
 // limits and reconnect buffers cannot interfere with application requests.
-func startTracing(ctx context.Context, nc *nats.Conn, log *jst_log.Logger) (context.Context, func(), error) {
+func startTracing(ctx context.Context, nc *nats.Conn, log *jst_log.Logger, app string) (*phos.Service, func(), error) {
 	opts := nc.Opts
 	opts.Name += "-phos"
 	opts.ReconnectBufSize = -1
@@ -369,7 +377,7 @@ func startTracing(ctx context.Context, nc *nats.Conn, log *jst_log.Logger) (cont
 	if err != nil {
 		return nil, nil, err
 	}
-	svc, err := phos.New(conn, log)
+	svc, err := phos.New(conn, log, app)
 	if err != nil {
 		conn.Close()
 		return nil, nil, err
@@ -379,7 +387,7 @@ func startTracing(ctx context.Context, nc *nats.Conn, log *jst_log.Logger) (cont
 		conn.Close()
 		return nil, nil, err
 	}
-	return tracing.WithExporter(ctx, svc), func() {
+	return svc, func() {
 		stop()
 		conn.Close()
 	}, nil

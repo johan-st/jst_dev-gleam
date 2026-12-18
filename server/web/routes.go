@@ -156,15 +156,16 @@ func authJwt(jwtSecret string, next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		subject, permissions, err := whoApi.JwtVerify(jwtSecret, audience, jwtCookie.Value)
+		claims, err := whoApi.VerifyClaims(jwtSecret, audience, jwtCookie.Value)
 		if err != nil {
 			next.ServeHTTP(w, r)
 			return
 		}
 		ctx := context.WithValue(r.Context(), who.ContextKey, whoApi.User{
-			ID:          subject,
-			Permissions: permissions,
+			ID:          claims.Subject,
+			Permissions: claims.Permissions,
 		})
+		ctx = context.WithValue(ctx, sessionExpiryKey{}, claims.ExpiresAt)
 
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})

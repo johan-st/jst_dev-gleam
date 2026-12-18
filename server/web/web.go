@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"sync"
 	"time"
@@ -34,7 +35,7 @@ type httpServer struct {
 var embedded embed.FS
 
 // New initializes and returns a new httpServer instance with embedded static files and an article repository.
-func New(ctx context.Context, nc, gameNC *nats.Conn, jwtSecret string, l *jst_log.Logger, articleRepo core.Repo[articles.Article], dev bool, slow time.Duration, port string) (*httpServer, error) {
+func New(ctx context.Context, nc, gameNC *nats.Conn, jwtSecret string, l *jst_log.Logger, articleRepo core.Repo[articles.Article], dev bool, slow time.Duration, port string, dashboard *url.URL) (*httpServer, error) {
 	fs, err := fs.Sub(embedded, "static")
 	if err != nil {
 		return nil, err
@@ -59,6 +60,7 @@ func New(ctx context.Context, nc, gameNC *nats.Conn, jwtSecret string, l *jst_lo
 	if err := gameRoutes(s.mux, gameNC); err != nil {
 		return nil, err
 	}
+	dashboardRoutes(s.mux, dashboard)
 	routes(s.mux, l.WithBreadcrumb("route"), s.articleRepo, nc, s.embedFs, jwtSecret, dev, s.slow)
 
 	// Apply global middleware to create the final handler

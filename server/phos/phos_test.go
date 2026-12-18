@@ -57,7 +57,7 @@ func call(t *testing.T, nc *nats.Conn, subject string, body any, wantCode string
 
 func TestPhosOverNATS(t *testing.T) {
 	nc, log := testBus(t)
-	svc, err := tracing.New(nc, log)
+	svc, err := tracing.New(nc, log, "test")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -63,7 +63,12 @@ func HTTP(ctx context.Context, mux *http.ServeMux, next http.Handler) http.Handl
 		_, pattern := mux.Handler(r)
 		// A ServeMux redirect may return a path instead of a pattern.
 		_, route, ok := strings.Cut(pattern, " ")
-		if !ok || strings.HasPrefix(pattern, "/") || route == "/" || route == "/static/" || route == "/favicon.ico" || route == "/ws" || strings.HasSuffix(route, "/live") {
+		if !ok || strings.HasPrefix(pattern, "/") || strings.HasSuffix(route, "/live") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		switch route {
+		case "/", "/static/", "/favicon.ico", "/ws", "/dashboard", "/dashboard/":
 			next.ServeHTTP(w, r)
 			return
 		}

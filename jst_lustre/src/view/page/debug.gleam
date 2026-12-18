@@ -11,11 +11,55 @@ import gleam/string
 import lustre/attribute as attr
 import lustre/element.{type Element}
 import lustre/element/html
+import session.{type Session}
 import sync.{type KV, type Subscription, type SyncState}
 import utils/short_url.{type ShortUrl}
 import view/ui
 
+/// Allow the full trace waterfall to fit without widening the diagnostics.
+pub fn layout(auth: Session) -> String {
+  case auth {
+    session.Authenticated(_) -> "max-w-[1800px] py-6"
+    _ -> "max-w-screen-md py-6 sm:py-8 md:py-10"
+  }
+}
+
+/// Remove the frame itself on logout so the live connection closes.
+pub fn phos_panel(auth: Session) -> List(Element(msg)) {
+  case auth {
+    session.Authenticated(_) -> [
+      html.section([attr.id("phos-dashboard"), attr.class("my-6")], [
+        html.div([attr.class("mb-3 flex items-center justify-between gap-3")], [
+          html.h2([attr.class("text-lg font-semibold")], [
+            html.text("Phos traces"),
+          ]),
+          html.a(
+            [
+              attr.href("/dashboard"),
+              attr.target("_blank"),
+              attr.rel("noopener noreferrer"),
+              attr.class(
+                "text-sm text-teal-300 underline-offset-4 hover:underline",
+              ),
+            ],
+            [html.text("Open in new tab ↗")],
+          ),
+        ]),
+        html.iframe([
+          attr.src("/dashboard"),
+          attr.title("Phos trace dashboard"),
+          attr.class(
+            "block h-[80vh] min-h-[560px] w-full rounded-lg border border-zinc-700 bg-zinc-950",
+          ),
+        ]),
+      ]),
+    ]
+    session.Pending | session.Unauthenticated -> []
+  }
+}
+
 pub fn view(
+  auth: Session,
   kv_article: sync.KV(String, Article),
   kv_short_url: sync.KV(String, ShortUrl),
   sub_time: sync.Subscription(TimeMsg),
@@ -25,7 +69,7 @@ pub fn view(
   let header =
     ui.flex_between(
       ui.page_title("Debug", "debug-title"),
-      html.div([attr.class("flex items-center gap-3")], [
+      html.div([attr.class("flex flex-wrap items-center gap-3")], [
         // Articles KV status
         case kv_article.state {
           sync.NotInitialized ->
@@ -249,8 +293,7 @@ pub fn view(
       ]),
     ])
 
-  [
-    header,
+  let diagnostics =
     ui.content_container([
       total_stats,
       article_stats,
@@ -258,6 +301,11 @@ pub fn view(
       chat_room_stats,
       chat_message_stats,
       time_stats,
-    ]),
+    ])
+  [
+    header,
+    ..list.append(phos_panel(auth), [
+      html.div([attr.class("mx-auto max-w-screen-md")], [diagnostics]),
+    ])
   ]
 }

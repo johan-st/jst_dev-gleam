@@ -1706,6 +1706,7 @@ fn view(model: Model) -> Element(Msg) {
     page.PageProfile(_) -> view_profile(model)
     page.PageDebug ->
       page_debug.view(
+        model.session,
         model.article_kv,
         model.short_url_kv,
         model.sub_time,
@@ -1714,9 +1715,10 @@ fn view(model: Model) -> Element(Msg) {
       )
     page.PageNotFound(uri) -> view_not_found(uri)
   }
-  // The board and its controls need a second column on larger screens.
+  // The board and trace waterfall use the available width on large screens.
   let layout = case page {
     page.PageHnefatafl(_) -> "hf-game py-4"
+    page.PageDebug -> page_debug.layout(model.session)
     _ -> "max-w-screen-md py-6 sm:py-8 md:py-10"
   }
   html.div(

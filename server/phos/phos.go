@@ -33,6 +33,7 @@ type activeSpan struct {
 
 // Service owns only the spans started through its NATS endpoints.
 type Service struct {
+	app     string
 	nc      *nats.Conn
 	log     *jst_log.Logger
 	pending chan phos.Snapshot
@@ -44,11 +45,11 @@ type Service struct {
 }
 
 // New prepares a tracing service without changing the global Phos exporter.
-func New(nc *nats.Conn, log *jst_log.Logger) (*Service, error) {
+func New(nc *nats.Conn, log *jst_log.Logger, app string) (*Service, error) {
 	if nc == nil || log == nil {
 		return nil, errors.New("NATS connection and logger are required")
 	}
-	return &Service{nc: nc, log: log, pending: make(chan phos.Snapshot, 256), open: make(map[string]activeSpan)}, nil
+	return &Service{nc: nc, log: log, app: app, pending: make(chan phos.Snapshot, 256), open: make(map[string]activeSpan)}, nil
 }
 
 // Name identifies the service in NATS discovery.
@@ -221,7 +222,14 @@ func (s *Service) reportDrops() {
 func (s *Service) publish(span phos.Snapshot) {
 	body, err := json.Marshal(span)
 	if err == nil {
-		err = s.nc.Publish(api.SpanPrefix+span.TraceID, body)
+		msg := nats.NewMsg(api.SpanPrefix + span.TraceID)
+		msg.Data = body
+		// Explicit spans may carry caller-provided content. Only automatic
+		// server, client and consumer spans belong in the site dashboard.
+		if span.Kind == phos.Server || span.Kind == phos.Client || span.Kind == phos.Consumer {
+			msg.Header.Set(appHeader, s.app)
+		}
+		err = s.nc.PublishMsg(msg)
 	}
 	if err != nil {
 		s.dropped.Add(1)

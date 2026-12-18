@@ -304,6 +304,15 @@ type JwtClaims struct {
 // JwtVerify verifies a JWT token using the provided secret and returns the subject and associated permissions.
 // Returns an error if the token is invalid or the claims cannot be parsed.
 func JwtVerify(secret, audienceName, tokenStr string) (string, Permissions, error) {
+	claims, err := VerifyClaims(secret, audienceName, tokenStr)
+	if err != nil {
+		return "", nil, err
+	}
+	return claims.Subject, claims.Permissions, nil
+}
+
+// VerifyClaims validates the signed session and exposes the expiry to long-lived handlers.
+func VerifyClaims(secret, audienceName, tokenStr string) (*JwtClaims, error) {
 	token, err := jwt.ParseWithClaims(tokenStr, &JwtClaims{}, func(token *jwt.Token) (any, error) {
 		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
@@ -311,19 +320,21 @@ func JwtVerify(secret, audienceName, tokenStr string) (string, Permissions, erro
 		return []byte(secret), nil
 	})
 	if err != nil {
-		return "", nil, fmt.Errorf("invalid token: %w", err)
+		return nil, fmt.Errorf("invalid token: %w", err)
 	}
 	claims, ok := token.Claims.(*JwtClaims)
 	if !ok {
-		return "", nil, fmt.Errorf("invalid custom claims token")
+		return nil, fmt.Errorf("invalid custom claims token")
 	}
 	err = claims.Valid()
 	if err != nil {
-		return "", nil, fmt.Errorf("invalid token: %w", err)
+		return nil, fmt.Errorf("invalid token: %w", err)
 	}
-	if !strings.Contains(claims.Audience, audienceName) {
-		return "", nil, fmt.Errorf("invalid audience: %s", claims.Audience)
+	// Who signs a comma-separated audience list. Require a whole entry.
+	for entry := range strings.SplitSeq(claims.Audience, ",") {
+		if strings.TrimSpace(entry) == audienceName {
+			return claims, nil
+		}
 	}
-
-	return claims.Subject, claims.Permissions, nil
+	return nil, fmt.Errorf("invalid audience: %s", claims.Audience)
 }
