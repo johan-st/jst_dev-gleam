@@ -9,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"jst_dev/server/games/hnefatafl/rules"
+	tracing "jst_dev/server/phos/api"
 )
 
 const (
@@ -85,7 +86,7 @@ func Call(ctx context.Context, nc *nats.Conn, op string, req Request) (Response,
 	if err != nil {
 		return result, err
 	}
-	msg, err := nc.RequestWithContext(ctx, Group+"."+op, data)
+	msg, err := tracing.RequestWithContext(ctx, nc, Group+"."+op, data)
 	if err != nil {
 		return result, err
 	}

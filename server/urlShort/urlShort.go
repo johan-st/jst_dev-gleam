@@ -10,6 +10,7 @@ import (
 
 	"jst_dev/server/core"
 	"jst_dev/server/jst_log"
+	tracing "jst_dev/server/phos/api"
 	"jst_dev/server/urlShort/api"
 
 	"github.com/google/uuid"
@@ -93,22 +94,22 @@ func (s *ShortUrlService) Run(ctx context.Context) error {
 
 	// ----------- Short URLs -----------
 	shortUrlSvcGroup := shortUrlSvc.AddGroup(api.Subj.ShortUrlGroup, micro.WithGroupQueueGroup(api.Subj.ShortUrlGroup))
-	if err = shortUrlSvcGroup.AddEndpoint("shorturl_create", s.handleShortUrlCreate(), micro.WithEndpointSubject(api.Subj.ShortUrlCreate)); err != nil {
+	if err = shortUrlSvcGroup.AddEndpoint("shorturl_create", tracing.Handler(ctx, s.handleShortUrlCreate()), micro.WithEndpointSubject(api.Subj.ShortUrlCreate)); err != nil {
 		return fmt.Errorf("add shorturl endpoint (shorturl_create): %w", err)
 	}
-	if err = shortUrlSvcGroup.AddEndpoint("shorturl_get", s.handleShortUrlGet(), micro.WithEndpointSubject(api.Subj.ShortUrlGet)); err != nil {
+	if err = shortUrlSvcGroup.AddEndpoint("shorturl_get", tracing.Handler(ctx, s.handleShortUrlGet()), micro.WithEndpointSubject(api.Subj.ShortUrlGet)); err != nil {
 		return fmt.Errorf("add shorturl endpoint (shorturl_get): %w", err)
 	}
-	if err = shortUrlSvcGroup.AddEndpoint("shorturl_update", s.handleShortUrlUpdate(), micro.WithEndpointSubject(api.Subj.ShortUrlUpdate)); err != nil {
+	if err = shortUrlSvcGroup.AddEndpoint("shorturl_update", tracing.Handler(ctx, s.handleShortUrlUpdate()), micro.WithEndpointSubject(api.Subj.ShortUrlUpdate)); err != nil {
 		return fmt.Errorf("add shorturl endpoint (shorturl_update): %w", err)
 	}
-	if err = shortUrlSvcGroup.AddEndpoint("shorturl_delete", s.handleShortUrlDelete(), micro.WithEndpointSubject(api.Subj.ShortUrlDelete)); err != nil {
+	if err = shortUrlSvcGroup.AddEndpoint("shorturl_delete", tracing.Handler(ctx, s.handleShortUrlDelete()), micro.WithEndpointSubject(api.Subj.ShortUrlDelete)); err != nil {
 		return fmt.Errorf("add shorturl endpoint (shorturl_delete): %w", err)
 	}
-	if err = shortUrlSvcGroup.AddEndpoint("shorturl_list", s.handleShortUrlList(), micro.WithEndpointSubject(api.Subj.ShortUrlList)); err != nil {
+	if err = shortUrlSvcGroup.AddEndpoint("shorturl_list", tracing.Handler(ctx, s.handleShortUrlList()), micro.WithEndpointSubject(api.Subj.ShortUrlList)); err != nil {
 		return fmt.Errorf("add shorturl endpoint (shorturl_list): %w", err)
 	}
-	if err = shortUrlSvcGroup.AddEndpoint("shorturl_access", s.handleShortUrlAccess(), micro.WithEndpointSubject(api.Subj.ShortUrlAccess)); err != nil {
+	if err = shortUrlSvcGroup.AddEndpoint("shorturl_access", tracing.Handler(ctx, s.handleShortUrlAccess()), micro.WithEndpointSubject(api.Subj.ShortUrlAccess)); err != nil {
 		return fmt.Errorf("add shorturl endpoint (shorturl_access): %w", err)
 	}
 

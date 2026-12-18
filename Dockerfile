@@ -8,10 +8,11 @@ WORKDIR /usr/src/app/jst_lustre
 RUN apk add --no-cache nodejs npm
 RUN gleam test
 RUN gleam run -m lustre/dev build --minify --tailwind-entry=./src/styles.css --outdir=../build
+RUN test -s ../build/jst_lustre.min.css && test -s ../build/jst_lustre.min.mjs
 
 # GO ----------------------------------------------------------------------------
     
-FROM golang:1.23.3-alpine AS builder_go
+FROM golang:1.25.8-alpine AS builder_go
     
 WORKDIR /usr/src/app
 COPY server/go.mod server/go.sum ./

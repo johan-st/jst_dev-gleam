@@ -1,0 +1,118 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+
+	"github.com/johan-st/phos"
+)
+
+type exporterKey struct{}
+
+// WithExporter enables tracing only for the services sharing this context.
+func WithExporter(ctx context.Context, exp phos.Exporter) context.Context {
+	if exp == nil {
+		return ctx
+	}
+	return context.WithValue(phos.WithExporter(ctx, exp), exporterKey{}, exp)
+}
+
+func exporter(ctx context.Context) phos.Exporter {
+	exp, _ := ctx.Value(exporterKey{}).(phos.Exporter)
+	return exp
+}
+
+func traceparent(ctx context.Context) string {
+	headers := phos.MapCarrier{}
+	phos.InjectTraceContext(ctx, headers)
+	return headers[phos.TraceParentHeader]
+}
+
+// An invalid header must never become a Phos diagnostic containing user data.
+func validParent(value string) bool {
+	if len(value) != 55 {
+		return false
+	}
+	_, err := phos.ParseTraceParent(value)
+	return err == nil
+}
+
+func remote(ctx context.Context, value string) context.Context {
+	return phos.ExtractTraceContext(ctx, phos.MapCarrier{phos.TraceParentHeader: value})
+}
+
+// Detach preserves just the trace link for work that can outlive its request.
+func Detach(ctx context.Context) context.Context {
+	if exp := exporter(ctx); exp != nil {
+		return remote(WithExporter(context.Background(), exp), traceparent(ctx))
+	}
+	return context.Background()
+}
+
+// HTTP traces finite application requests using registered patterns only.
+// Static files and upgraded connections keep their original response writer.
+func HTTP(ctx context.Context, mux *http.ServeMux, next http.Handler) http.Handler {
+	exp := exporter(ctx)
+	if exp == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, pattern := mux.Handler(r)
+		// A ServeMux redirect may return a path instead of a pattern.
+		_, route, ok := strings.Cut(pattern, " ")
+		if !ok || strings.HasPrefix(pattern, "/") || route == "/" || route == "/static/" || route == "/favicon.ico" || route == "/ws" || strings.HasSuffix(route, "/live") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		ctx := WithExporter(r.Context(), exp)
+		if value := r.Header.Get(phos.TraceParentHeader); validParent(value) {
+			ctx = remote(ctx, value)
+		}
+		ctx, span := phos.NewSpan(ctx, pattern, phos.WithKind(phos.Server))
+		if parent, err := phos.ParseTraceParent(traceparent(ctx)); err == nil {
+			w.Header().Set("X-Trace-Id", parent.TraceID)
+		}
+		response := &statusWriter{ResponseWriter: w}
+		completed := false
+		defer func() {
+			status := response.status
+			if !completed {
+				status = http.StatusInternalServerError
+			} else if status == 0 {
+				status = http.StatusOK
+			}
+			span.Attrs(slog.Int("http.response.status_code", status))
+			if status >= 500 {
+				span.Fail(errors.New("HTTP server error"))
+			} else {
+				span.End()
+			}
+		}()
+		next.ServeHTTP(response, r.WithContext(ctx))
+		completed = true
+	})
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *statusWriter) WriteHeader(status int) {
+	if w.status == 0 && status >= 200 {
+		w.status = status
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *statusWriter) Write(data []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(data)
+}

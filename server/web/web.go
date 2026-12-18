@@ -15,6 +15,7 @@ import (
 	"jst_dev/server/articles"
 	"jst_dev/server/core"
 	"jst_dev/server/jst_log"
+	tracing "jst_dev/server/phos/api"
 )
 
 type httpServer struct {
@@ -67,7 +68,7 @@ func New(ctx context.Context, nc, gameNC *nats.Conn, jwtSecret string, l *jst_lo
 	handler = authJwt(jwtSecret, handler)
 	// handler = authJwtDummy(jwtSecret, handler)
 	handler = cors(l.WithBreadcrumb("cors"), handler)
-	s.handler = handler // Store the wrapped handler
+	s.handler = tracing.HTTP(ctx, s.mux, handler)
 
 	return s, nil
 }

@@ -17,6 +17,7 @@ import (
 	"jst_dev/server/convo/api"
 	"jst_dev/server/core"
 	"jst_dev/server/jst_log"
+	tracing "jst_dev/server/phos/api"
 	whoApi "jst_dev/server/who/api"
 )
 
@@ -115,10 +116,10 @@ func (c *Convo) Run(ctx context.Context) error {
 
 	// ----------- Conversation Rooms -----------
 	convoSvcGroup := convoSvc.AddGroup(api.SubjConvoGroup, micro.WithGroupQueueGroup(api.SubjConvoGroup))
-	if err = convoSvcGroup.AddEndpoint("room_create", c.handleRoomCreate(), micro.WithEndpointSubject(api.SubjRoomCreate)); err != nil {
+	if err = convoSvcGroup.AddEndpoint("room_create", tracing.Handler(ctx, c.handleRoomCreate()), micro.WithEndpointSubject(api.SubjRoomCreate)); err != nil {
 		return fmt.Errorf("add convo endpoint (%s): %w", api.SubjRoomCreate, err)
 	}
-	if err = convoSvcGroup.AddEndpoint("room_get_by_user", c.handleRoomGetByUser(), micro.WithEndpointSubject(api.SubjRoomByUser)); err != nil {
+	if err = convoSvcGroup.AddEndpoint("room_get_by_user", tracing.Handler(ctx, c.handleRoomGetByUser()), micro.WithEndpointSubject(api.SubjRoomByUser)); err != nil {
 		return fmt.Errorf("add convo endpoint (%s): %w", api.SubjRoomByUser, err)
 	}
 
@@ -170,7 +171,7 @@ func (c *Convo) handleRoomCreate() micro.HandlerFunc {
 			return
 		}
 		// create room
-		room, err := c.roomCreate(reqData.Users)
+		room, err := c.roomCreate(tracing.Context(req), reqData.Users)
 		if err != nil {
 			c.l.Error("failed to create room: %v", err)
 			if err := req.Error("SERVER_ERROR", "failed to create room", []byte(err.Error())); err != nil {
@@ -241,7 +242,7 @@ func (c *Convo) handleRoomGetByUser() micro.HandlerFunc {
 
 // ----------- UTILITIES -----------
 
-func (c *Convo) roomCreate(usersIds []string) (*api.Room, error) {
+func (c *Convo) roomCreate(ctx context.Context, usersIds []string) (*api.Room, error) {
 	room := &api.Room{
 		Id:     uuid.New().String(),
 		Public: true,
@@ -260,7 +261,7 @@ func (c *Convo) roomCreate(usersIds []string) (*api.Room, error) {
 				c.l.Error("failed to marshal who request: %v", err)
 				return
 			}
-			msg, err := c.nc.Request(whoApi.Subj.UserGroup+"."+whoApi.Subj.UserGet, whoReqBytes, 5*time.Second)
+			msg, err := tracing.Request(ctx, c.nc, whoApi.Subj.UserGroup+"."+whoApi.Subj.UserGet, whoReqBytes, 5*time.Second)
 			if err != nil {
 				c.l.Error("failed to request who: %v", err)
 				return

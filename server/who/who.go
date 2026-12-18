@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go/micro"
 
 	"jst_dev/server/jst_log"
+	tracing "jst_dev/server/phos/api"
 	"jst_dev/server/who/api"
 )
 
@@ -109,40 +110,40 @@ func (w *Who) Run(ctx context.Context) error {
 
 	// ----------- Users -----------
 	userSvcGroup := whoSvc.AddGroup(api.Subj.UserGroup, micro.WithGroupQueueGroup(api.Subj.UserGroup))
-	if err = userSvcGroup.AddEndpoint("user_create", w.handleUserCreate(), micro.WithEndpointSubject(api.Subj.UserCreate)); err != nil {
+	if err = userSvcGroup.AddEndpoint("user_create", tracing.Handler(ctx, w.handleUserCreate()), micro.WithEndpointSubject(api.Subj.UserCreate)); err != nil {
 		return fmt.Errorf("add users endpoint (user_create): %w", err)
 	}
-	if err = userSvcGroup.AddEndpoint("user_get", w.handleUserGet(), micro.WithEndpointSubject(api.Subj.UserGet)); err != nil {
+	if err = userSvcGroup.AddEndpoint("user_get", tracing.Handler(ctx, w.handleUserGet()), micro.WithEndpointSubject(api.Subj.UserGet)); err != nil {
 		return fmt.Errorf("add users endpoint (user_get): %w", err)
 	}
-	if err = userSvcGroup.AddEndpoint("user_update", w.handleUserUpdate(), micro.WithEndpointSubject(api.Subj.UserUpdate)); err != nil {
+	if err = userSvcGroup.AddEndpoint("user_update", tracing.Handler(ctx, w.handleUserUpdate()), micro.WithEndpointSubject(api.Subj.UserUpdate)); err != nil {
 		return fmt.Errorf("add users endpoint (user_update): %w", err)
 	}
-	if err = userSvcGroup.AddEndpoint("user_delete", w.handleUserDelete(), micro.WithEndpointSubject(api.Subj.UserDelete)); err != nil {
+	if err = userSvcGroup.AddEndpoint("user_delete", tracing.Handler(ctx, w.handleUserDelete()), micro.WithEndpointSubject(api.Subj.UserDelete)); err != nil {
 		return fmt.Errorf("add users endpoint (user_delete): %w", err)
 	}
 
 	// ----------- Permissions -----------
 	permissionsSvcGroup := whoSvc.AddGroup(api.Subj.PermissionsGroup, micro.WithGroupQueueGroup(api.Subj.PermissionsGroup))
-	if err = permissionsSvcGroup.AddEndpoint("permission_list", w.handlePermissionsList(), micro.WithEndpointSubject(api.Subj.PermissionsList)); err != nil {
+	if err = permissionsSvcGroup.AddEndpoint("permission_list", tracing.Handler(ctx, w.handlePermissionsList()), micro.WithEndpointSubject(api.Subj.PermissionsList)); err != nil {
 		return fmt.Errorf("add permissions endpoint (permission_list): %w", err)
 	}
-	if err = permissionsSvcGroup.AddEndpoint("permission_grant", w.handlePermissionsGrant(), micro.WithEndpointSubject(api.Subj.PermissionsGrant)); err != nil {
+	if err = permissionsSvcGroup.AddEndpoint("permission_grant", tracing.Handler(ctx, w.handlePermissionsGrant()), micro.WithEndpointSubject(api.Subj.PermissionsGrant)); err != nil {
 		return fmt.Errorf("add permissions endpoint (permission_grant): %w", err)
 	}
-	if err = permissionsSvcGroup.AddEndpoint("permission_revoke", w.handlePermissionsRevoke(), micro.WithEndpointSubject(api.Subj.PermissionsRevoke)); err != nil {
+	if err = permissionsSvcGroup.AddEndpoint("permission_revoke", tracing.Handler(ctx, w.handlePermissionsRevoke()), micro.WithEndpointSubject(api.Subj.PermissionsRevoke)); err != nil {
 		return fmt.Errorf("add permissions endpoint (permission_revoke): %w", err)
 	}
-	if err = permissionsSvcGroup.AddEndpoint("permission_check", w.handlePermissionsCheck(), micro.WithEndpointSubject(api.Subj.PermissionsCheck)); err != nil {
+	if err = permissionsSvcGroup.AddEndpoint("permission_check", tracing.Handler(ctx, w.handlePermissionsCheck()), micro.WithEndpointSubject(api.Subj.PermissionsCheck)); err != nil {
 		return fmt.Errorf("add permissions endpoint (permission_check): %w", err)
 	}
 
 	// ----------- Auth -----------
 	authSvcGroup := whoSvc.AddGroup(api.Subj.AuthGroup, micro.WithGroupQueueGroup(api.Subj.AuthGroup))
-	if err = authSvcGroup.AddEndpoint("auth_login", w.handleAuth(), micro.WithEndpointSubject(api.Subj.AuthLogin)); err != nil {
+	if err = authSvcGroup.AddEndpoint("auth_login", tracing.Handler(ctx, w.handleAuth()), micro.WithEndpointSubject(api.Subj.AuthLogin)); err != nil {
 		return fmt.Errorf("add auth endpoint (auth_login): %w", err)
 	}
-	if err = authSvcGroup.AddEndpoint("auth_refresh", w.handleAuthRefresh(), micro.WithEndpointSubject(api.Subj.AuthRefresh)); err != nil {
+	if err = authSvcGroup.AddEndpoint("auth_refresh", tracing.Handler(ctx, w.handleAuthRefresh()), micro.WithEndpointSubject(api.Subj.AuthRefresh)); err != nil {
 		return fmt.Errorf("add auth endpoint (auth_refresh): %w", err)
 	}
 

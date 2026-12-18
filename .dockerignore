@@ -27,3 +27,8 @@ server/data
 # build, test, run etc..
 server/tmp
 fly.toml
+**/.git
+server/go.exe
+server/testdata/
+.bruno/
+server/.env_template

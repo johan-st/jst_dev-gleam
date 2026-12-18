@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go/micro"
 
 	"jst_dev/server/jst_log"
+	tracing "jst_dev/server/phos/api"
 )
 
 type Ntfy struct {
@@ -99,7 +100,7 @@ func (n *Ntfy) Run(ctx context.Context) error {
 	}
 
 	// Add notification endpoint
-	if err = ntfySvc.AddEndpoint("send_notification", n.handleNotification(), micro.WithEndpointSubject(SubjectNotification)); err != nil {
+	if err = ntfySvc.AddEndpoint("send_notification", tracing.Handler(ctx, n.handleNotification()), micro.WithEndpointSubject(SubjectNotification)); err != nil {
 		return fmt.Errorf("add notification endpoint: %w", err)
 	}
 

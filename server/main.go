@@ -20,6 +20,8 @@ import (
 	"jst_dev/server/games/hnefatafl"
 	"jst_dev/server/jst_log"
 	"jst_dev/server/ntfy"
+	"jst_dev/server/phos"
+	tracing "jst_dev/server/phos/api"
 	"jst_dev/server/talk"
 	"jst_dev/server/urlShort"
 	web "jst_dev/server/web"
@@ -160,6 +162,16 @@ func run(
 
 	jst_log.StdOut(nc, "log."+conf.AppName, jst_log.DefaultSubjects(), logLevel)
 	time.Sleep(1 * time.Millisecond)
+
+	if getenv("PHOS_ENABLED") != "false" {
+		traced, stopTracing, err := startTracing(ctx, nc, lRoot.WithBreadcrumb("phos"))
+		if err != nil {
+			l.Warn("Phos unavailable, continuing without tracing: %v", err)
+		} else {
+			defer stopTracing()
+			ctx = traced
+		}
+	}
 
 	// - blog
 	// l.Debug("starting blog")
@@ -345,4 +357,30 @@ func run(
 
 	fmt.Println("shutdown complete")
 	return nil
+}
+
+// Use a separate connection for telemetry so per-connection subscription
+// limits and reconnect buffers cannot interfere with application requests.
+func startTracing(ctx context.Context, nc *nats.Conn, log *jst_log.Logger) (context.Context, func(), error) {
+	opts := nc.Opts
+	opts.Name += "-phos"
+	opts.ReconnectBufSize = -1
+	conn, err := opts.Connect()
+	if err != nil {
+		return nil, nil, err
+	}
+	svc, err := phos.New(conn, log)
+	if err != nil {
+		conn.Close()
+		return nil, nil, err
+	}
+	stop, err := svc.Start(ctx)
+	if err != nil {
+		conn.Close()
+		return nil, nil, err
+	}
+	return tracing.WithExporter(ctx, svc), func() {
+		stop()
+		conn.Close()
+	}, nil
 }

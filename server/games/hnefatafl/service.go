@@ -15,6 +15,7 @@ import (
 
 	"jst_dev/server/games/hnefatafl/api"
 	"jst_dev/server/games/hnefatafl/rules"
+	tracing "jst_dev/server/phos/api"
 )
 
 // Service owns the private event stream and the NATS command handlers.
@@ -74,7 +75,7 @@ func (s *Service) Run(ctx context.Context) error {
 				log.Printf("hnefatafl response: %v", err)
 			}
 		})
-		if err := group.AddEndpoint(op, handler, micro.WithEndpointSubject(op)); err != nil {
+		if err := group.AddEndpoint(op, tracing.Handler(ctx, handler), micro.WithEndpointSubject(op)); err != nil {
 			return err
 		}
 	}

@@ -20,6 +20,7 @@ import (
 	"jst_dev/server/core"
 	"jst_dev/server/jst_log"
 	"jst_dev/server/ntfy"
+	tracing "jst_dev/server/phos/api"
 	shortUrlApi "jst_dev/server/urlShort/api"
 	"jst_dev/server/who"
 	whoApi "jst_dev/server/who/api"
@@ -244,7 +245,7 @@ func handleAuth(l *jst_log.Logger, nc *nats.Conn, jwtSecret string) http.Handler
 			return
 		}
 		subject := whoApi.Subj.AuthGroup + "." + whoApi.Subj.AuthLogin
-		whoMsg, err = nc.Request(subject, whoBytes, 4*time.Second)
+		whoMsg, err = tracing.Request(r.Context(), nc, subject, whoBytes, 4*time.Second)
 		if err != nil {
 			if err == nats.ErrTimeout {
 				l.Error("error requesting auth (subject: %s): timeout\n", subject)
@@ -347,7 +348,7 @@ func handleAuthRefresh(l *jst_log.Logger, nc *nats.Conn, jwtSecret string) http.
 			http.Error(w, "error marshalling request", http.StatusInternalServerError)
 			return
 		}
-		whoMsg, err = nc.Request(fmt.Sprintf("%s.%s", whoApi.Subj.AuthGroup, whoApi.Subj.AuthRefresh), whoBytes, 4*time.Second)
+		whoMsg, err = tracing.Request(r.Context(), nc, fmt.Sprintf("%s.%s", whoApi.Subj.AuthGroup, whoApi.Subj.AuthRefresh), whoBytes, 4*time.Second)
 		if err != nil {
 			if err == nats.ErrTimeout {
 				l.Error("error requesting auth refresh: timeout\n")
@@ -475,7 +476,7 @@ func handleUserGetByID(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 			return
 		}
 
-		msg, err = nc.Request(whoApi.Subj.UserGroup+"."+whoApi.Subj.UserGet, reqBytes, 4*time.Second)
+		msg, err = tracing.Request(r.Context(), nc, whoApi.Subj.UserGroup+"."+whoApi.Subj.UserGet, reqBytes, 4*time.Second)
 		if err != nil {
 			if err == nats.ErrTimeout {
 				logger.Error("failed to request who: timeout")
@@ -552,7 +553,7 @@ func handleUserUpdateByID(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 			return
 		}
 
-		msg, err = nc.Request(whoApi.Subj.UserGroup+"."+whoApi.Subj.UserUpdate, reqBytes, 4*time.Second)
+		msg, err = tracing.Request(r.Context(), nc, whoApi.Subj.UserGroup+"."+whoApi.Subj.UserUpdate, reqBytes, 4*time.Second)
 		if err != nil {
 			if err == nats.ErrTimeout {
 				logger.Error("failed to request who: timeout")
@@ -673,7 +674,7 @@ func handleArticleNew(l *jst_log.Logger, repo core.Repo[articles.Article], nc *n
 			http.Error(w, "failed to marshal user request", http.StatusInternalServerError)
 			return
 		}
-		msg, err := nc.Request(
+		msg, err := tracing.Request(r.Context(), nc,
 			whoApi.Subj.UserGroup+"."+whoApi.Subj.UserGet,
 			whoReq,
 			4*time.Second,
@@ -1009,7 +1010,7 @@ func handleShortUrlList(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 		}
 
 		// Send request to short URL service
-		msg, err := nc.Request(
+		msg, err := tracing.Request(r.Context(), nc,
 			shortUrlApi.Subj.ShortUrlGroup+"."+shortUrlApi.Subj.ShortUrlList,
 			reqBytes,
 			4*time.Second,
@@ -1077,7 +1078,7 @@ func handleShortUrlCreate(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 		}
 
 		// Send request to short URL service
-		msg, err := nc.Request(
+		msg, err := tracing.Request(r.Context(), nc,
 			shortUrlApi.Subj.ShortUrlGroup+"."+shortUrlApi.Subj.ShortUrlCreate,
 			reqBytes,
 			4*time.Second,
@@ -1150,7 +1151,7 @@ func handleShortUrlGet(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 		}
 
 		// Send request to short URL service
-		msg, err := nc.Request(
+		msg, err := tracing.Request(r.Context(), nc,
 			shortUrlApi.Subj.ShortUrlGroup+"."+shortUrlApi.Subj.ShortUrlGet,
 			reqBytes,
 			4*time.Second,
@@ -1230,7 +1231,7 @@ func handleShortUrlUpdate(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 		}
 
 		// Send request to short URL service
-		msg, err := nc.Request(
+		msg, err := tracing.Request(r.Context(), nc,
 			shortUrlApi.Subj.ShortUrlGroup+"."+shortUrlApi.Subj.ShortUrlUpdate,
 			reqBytes,
 			4*time.Second,
@@ -1313,7 +1314,7 @@ func handleShortUrlDelete(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 		}
 
 		// Send request to short URL service
-		msg, err := nc.Request(
+		msg, err := tracing.Request(r.Context(), nc,
 			shortUrlApi.Subj.ShortUrlGroup+"."+shortUrlApi.Subj.ShortUrlDelete,
 			reqBytes,
 			4*time.Second,
@@ -1380,7 +1381,7 @@ func handleShortUrlRedirect(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 		}
 
 		// Send request to short URL service
-		msg, err := nc.Request(
+		msg, err := tracing.Request(r.Context(), nc,
 			shortUrlApi.Subj.ShortUrlGroup+"."+shortUrlApi.Subj.ShortUrlGet,
 			reqBytes,
 			4*time.Second,
@@ -1422,6 +1423,7 @@ func handleShortUrlRedirect(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 		}
 
 		// Increment access count
+		traceCtx := tracing.Detach(r.Context())
 		go func() {
 			accessReq := shortUrlApi.ShortUrlAccessRequest{
 				ShortCode: shortCode,
@@ -1433,7 +1435,7 @@ func handleShortUrlRedirect(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 			}
 
 			// Call the access endpoint to track the redirect
-			accessMsg, err := nc.Request(
+			accessMsg, err := tracing.Request(traceCtx, nc,
 				shortUrlApi.Subj.ShortUrlGroup+"."+shortUrlApi.Subj.ShortUrlAccess,
 				accessReqBytes,
 				4*time.Second,
@@ -1496,7 +1498,7 @@ func handleNotificationSend(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 				return
 			}
 
-			msg, err := nc.Request(whoApi.Subj.UserGroup+"."+whoApi.Subj.UserGet, whoReqBytes, 4*time.Second)
+			msg, err := tracing.Request(r.Context(), nc, whoApi.Subj.UserGroup+"."+whoApi.Subj.UserGet, whoReqBytes, 4*time.Second)
 			if err != nil {
 				if err == nats.ErrTimeout {
 					logger.Error("failed to get user: timeout")
@@ -1553,7 +1555,7 @@ func handleNotificationSend(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 		}
 
 		// Send notification via NATS
-		msg, err := nc.Request(ntfy.SubjectNotification, notificationBytes, 4*time.Second)
+		msg, err := tracing.Request(r.Context(), nc, ntfy.SubjectNotification, notificationBytes, 4*time.Second)
 		if err != nil {
 			if err == nats.ErrTimeout {
 				logger.Error("failed to send notification: timeout")
@@ -1614,7 +1616,7 @@ func handleConvoRoom(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 		}
 
 		// Send request to convo service
-		msg, err := nc.Request(convoApi.SubjConvoGroup+"."+convoApi.SubjRoomCreate, reqBytes, 4*time.Second)
+		msg, err := tracing.Request(r.Context(), nc, convoApi.SubjConvoGroup+"."+convoApi.SubjRoomCreate, reqBytes, 4*time.Second)
 		if err != nil {
 			if err == nats.ErrTimeout {
 				logger.Error("failed to create room: timeout")
@@ -1773,7 +1775,7 @@ func handleChatRequest(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 			http.Error(w, "failed to marshal notification", http.StatusInternalServerError)
 			return
 		}
-		_, err = nc.Request(ntfy.SubjectNotification, notificationBytes, 4*time.Second)
+		_, err = tracing.Request(r.Context(), nc, ntfy.SubjectNotification, notificationBytes, 4*time.Second)
 		if err != nil {
 			if err == nats.ErrTimeout {
 				logger.Error("failed to send notification: timeout")
