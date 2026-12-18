@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"runtime/debug"
 	"strings"
 	"sync"
 
@@ -33,6 +34,9 @@ func (h *passwordHasher) derive(password string, salt []byte) []byte {
 	// Serialize 64 MiB Argon2 allocations across the who service's handlers.
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	// On the 256 MiB Machines even two retained workspaces can stall the
+	// server. Return the memory to the OS before allowing the next hash.
+	defer debug.FreeOSMemory()
 	key := argon2.IDKey([]byte(password), salt, 3, 64*1024, 4, 32)
 	defer clear(key)
 	mac := hmac.New(sha256.New, h.pepper[:])
