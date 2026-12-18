@@ -11,6 +11,7 @@ import gleam/string
 import lustre/attribute as attr
 import lustre/element.{type Element}
 import lustre/element/html
+import lustre/event
 import session.{type Session}
 import sync.{type KV, type Subscription, type SyncState}
 import utils/short_url.{type ShortUrl}
@@ -38,6 +39,11 @@ pub fn phos_panel(auth: Session) -> List(Element(msg)) {
               attr.href("/dashboard"),
               attr.target("_blank"),
               attr.rel("noopener noreferrer"),
+              // Keep Modem's document listener from cancelling native navigation.
+              event.on("click", fn(click) {
+                event.stop_propagation(click)
+                Error([])
+              }),
               attr.class(
                 "text-sm text-teal-300 underline-offset-4 hover:underline",
               ),

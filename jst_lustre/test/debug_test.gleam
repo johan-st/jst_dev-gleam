@@ -20,5 +20,7 @@ pub fn phos_needs_a_confirmed_session_test() {
   string.contains(html, "<iframe") |> should.be_true
   string.contains(html, "src=\"/dashboard\"") |> should.be_true
   string.contains(html, "href=\"/dashboard\"") |> should.be_true
+  string.contains(html, "target=\"_blank\"") |> should.be_true
+  string.contains(html, "rel=\"noopener noreferrer\"") |> should.be_true
   string.contains(html, "viewer") |> should.be_false
 }
