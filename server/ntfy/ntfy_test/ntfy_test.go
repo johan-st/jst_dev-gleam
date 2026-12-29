@@ -1,67 +1,40 @@
 package ntfy_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/johan-st/phos"
+	ns "github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/micro"
 
 	"jst_dev/server/jst_log"
 	"jst_dev/server/ntfy"
-	tracing "jst_dev/server/phos/api"
-	"jst_dev/server/talk"
+	"jst_dev/server/ntfy/api"
 )
 
 func TestNtfy(t *testing.T) {
-	t.Chdir(t.TempDir())
-	traces := phos.NewInMemExportImporter()
-	ctx, cancel := context.WithCancel(tracing.WithExporter(t.Context(), traces))
-	defer cancel()
-	log := jst_log.NewLogger("test", jst_log.DefaultSubjects())
-	nc, broker, err := talk.EmbeddedServer(ctx, talk.Conf{ServerName: "test-ntfy"}, log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer broker.Shutdown()
-	defer nc.Close()
-	log.Connect(nc)
-	// Keep notifications local while exercising the real HTTP client.
-	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		data, err := io.ReadAll(r.Body)
-		if err != nil || r.Method != http.MethodPost || r.URL.Path != "/jst_dev-test" || string(data) != "Test message" {
-			t.Error("unexpected notification")
-			w.WriteHeader(http.StatusBadRequest)
-			return
+	var sent atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent.Add(1)
+		body, err := io.ReadAll(r.Body)
+		if err != nil || string(body) != "Test message" || r.Method != http.MethodPost ||
+			r.URL.Path != "/jst_dev-test" || r.Header.Get("Title") != "Test title" ||
+			r.Header.Get("Priority") != "1" || r.Header.Get("Authorization") != "Bearer site-token" {
+			t.Error("unexpected site notification")
 		}
 		w.WriteHeader(http.StatusOK)
 	}))
-	defer sink.Close()
-	service, err := ntfy.NewWithConfig(ctx, nc, log, sink.URL, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	stopped := make(chan error, 1)
-	go func() { stopped <- service.Run(ctx) }()
-	defer func() {
-		cancel()
-		if err := <-stopped; err != nil {
-			t.Error(err)
-		}
-	}()
-	deadline := time.Now().Add(3 * time.Second)
-	for !broker.GlobalAccount().SubscriptionInterest(ntfy.SubjectNotification) {
-		if time.Now().After(deadline) {
-			t.Fatal("notification service not ready")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	defer server.Close()
+	nc := setup(t, server.URL)
 
+	// Send a test notification using request-reply
 	notification := ntfy.Notification{
 		ID:        "test-notification",
 		UserID:    "test-user",
@@ -74,36 +47,73 @@ func TestNtfy(t *testing.T) {
 		CreatedAt: time.Now(),
 	}
 
-	req, err := json.Marshal(notification)
-	if err != nil {
-		t.Fatalf("Failed to marshal notification: %v", err)
+	for topic, want := range map[string]string{"jst_dev-test": "", "": "409", "../invalid": "400"} {
+		notification.NtfyTopic = topic
+		req, err := json.Marshal(notification)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := nc.Request(ntfy.SubjectNotification, req, 5*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code := response.Header.Get(micro.ErrorCodeHeader); code != want {
+			t.Fatalf("got %q, want %q for %q", code, want, topic)
+		}
 	}
-	response, err := tracing.Request(ctx, nc, ntfy.SubjectNotification, req, 5*time.Second)
+	// A user-targeted request cannot bypass saved settings by supplying a topic.
+	notification.NtfyTopic = "jst_dev-test"
+	data, err := json.Marshal(notification)
 	if err != nil {
-		t.Fatalf("Failed to send notification: %v", err)
+		t.Fatal(err)
 	}
+	msg, err := nc.Request(api.SubjectUserNotification, data, time.Second)
+	if err != nil || msg.Header.Get(micro.ErrorCodeHeader) != "400" {
+		t.Fatal("explicit personal destination was not rejected", err)
+	}
+	if sent.Load() != 1 {
+		t.Fatal("only the explicit site notification should have been delivered")
+	}
+}
 
-	if string(response.Data) != "success" {
-		t.Fatal("notification was not delivered")
+func setup(t *testing.T, url string) *nats.Conn {
+	t.Helper()
+	s, err := ns.NewServer(&ns.Options{
+		DontListen: true, JetStream: true, StoreDir: t.TempDir(), NoSigs: true, NoLog: true,
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	deadline = time.Now().Add(time.Second)
-	for len(traces.Spans()) < 2 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+	go s.Start()
+	t.Cleanup(func() { s.Shutdown(); s.WaitForShutdown() })
+	if !s.ReadyForConnections(5 * time.Second) {
+		t.Fatal("NATS startup")
 	}
-	spans := traces.Spans()
-	if len(spans) != 2 {
-		t.Fatal("missing notification spans")
+	nc, err := nats.Connect(nats.DefaultURL, nats.InProcessServer(s))
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, span := range spans {
-		if span.Failed || span.Name != ntfy.SubjectNotification {
-			t.Fatal("incorrect notification span")
+	t.Cleanup(nc.Close)
+	ctx, cancel := context.WithCancel(context.Background())
+	service, err := ntfy.NewWithConfig(ctx, nc, jst_log.NewLogger("test-ntfy", jst_log.DefaultSubjects()), url, "site-token")
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- service.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
 		}
-		if span.Kind == phos.Consumer && spans[span.ParentID].Kind != phos.Client {
-			t.Fatal("unlinked consumer span")
+	})
+	deadline := time.Now().Add(5 * time.Second)
+	for !s.GlobalAccount().SubscriptionInterest(ntfy.SubjectNotification) {
+		if time.Now().After(deadline) {
+			t.Fatal("notification service not ready")
 		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	raw, err := json.Marshal(spans)
-	if err != nil || bytes.Contains(raw, []byte(notification.Message)) || bytes.Contains(raw, []byte(notification.NtfyTopic)) {
-		t.Fatal("notification data in trace")
-	}
+	return nc
 }

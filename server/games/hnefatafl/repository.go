@@ -25,20 +25,22 @@ const (
 // Private events never cross the WebSocket bridge. Previous is a stream
 // sequence, independent of the public, zero-based game move number.
 type event struct {
-	Kind       string
-	Previous   uint64
-	Player     string
-	Side       rules.Side   `json:",omitempty"`
-	InviteHash string       `json:",omitempty"`
-	WatchHash  string       `json:",omitempty"`
-	CommandID  string       `json:",omitempty"`
-	Frame      *rules.Frame `json:",omitempty"`
+	Kind         string
+	Previous     uint64
+	Player       string
+	NotifyUserID string       `json:",omitempty"`
+	Side         rules.Side   `json:",omitempty"`
+	InviteHash   string       `json:",omitempty"`
+	WatchHash    string       `json:",omitempty"`
+	CommandID    string       `json:",omitempty"`
+	Frame        *rules.Frame `json:",omitempty"`
 }
 
 type room struct {
 	last           uint64
 	creation       event
 	opponent       string
+	notifyUsers    map[string]string
 	history        []rules.Frame
 	commands       map[string]int
 	finished       [][]rules.Frame
@@ -97,6 +99,12 @@ func (r *room) replay(e event, seq uint64) error {
 		r.offeredBy, r.declinedFor, r.rematchVersion = "", "", 0
 	default:
 		return fmt.Errorf("unknown event %q", e.Kind)
+	}
+	if e.NotifyUserID != "" {
+		if r.notifyUsers == nil {
+			r.notifyUsers = make(map[string]string, 2)
+		}
+		r.notifyUsers[e.Player] = e.NotifyUserID
 	}
 	r.last = seq
 	return nil

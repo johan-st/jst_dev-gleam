@@ -21,7 +21,7 @@ import (
 	"jst_dev/server/articles"
 	"jst_dev/server/core"
 	"jst_dev/server/jst_log"
-	"jst_dev/server/ntfy"
+	ntfy "jst_dev/server/ntfy/api"
 	tracing "jst_dev/server/phos/api"
 	shortUrlApi "jst_dev/server/urlShort/api"
 	"jst_dev/server/who"
@@ -76,6 +76,10 @@ func routes(
 
 	// notifications
 	mux.Handle("POST /api/notifications", handleNotificationSend(l, nc))
+	profileNotifications := handleProfileNotifications(nc, check)
+	mux.Handle("GET /api/users/{id}/notifications", profileNotifications)
+	mux.Handle("PUT /api/users/{id}/notifications", profileNotifications)
+	mux.Handle("POST /api/users/{id}/notifications/test", profileNotifications)
 
 	// realtime websocket bridge
 	mux.Handle("GET /ws", bridge)

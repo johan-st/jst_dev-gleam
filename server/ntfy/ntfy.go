@@ -4,21 +4,26 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nats.go/micro"
 
 	"jst_dev/server/jst_log"
+	"jst_dev/server/ntfy/api"
 	tracing "jst_dev/server/phos/api"
 )
 
+// Ntfy stores per-account preferences and publishes notifications to ntfy.sh.
 type Ntfy struct {
-	nc *nats.Conn
-	l  *jst_log.Logger
+	nc     *nats.Conn
+	l      *jst_log.Logger
+	topics jetstream.KeyValue
 
 	// ntfy.sh configuration
 	ntfyServer string
@@ -26,48 +31,51 @@ type Ntfy struct {
 	httpClient *http.Client
 }
 
-const (
-	// NATS Subjects
-	SubjectNotification = "ntfy.notification"
+// DefaultNtfyServer is the hosted ntfy service.
+const DefaultNtfyServer = "https://ntfy.sh"
 
-	// ntfy.sh defaults
-	DefaultNtfyServer = "https://ntfy.sh"
-)
+// Notification preserves the original type for existing senders.
+type Notification = api.Notification
 
-// Notification message
-type Notification struct {
-	ID        string                 `json:"id"`
-	UserID    string                 `json:"user_id"`
-	Title     string                 `json:"title"`
-	Message   string                 `json:"message"`
-	Category  string                 `json:"category"`
-	Priority  Priority               `json:"priority"`
-	NtfyTopic string                 `json:"ntfy_topic"` // User's ntfy topic
-	Data      map[string]interface{} `json:"data,omitempty"`
-	CreatedAt time.Time              `json:"created_at"`
-}
-
-type Priority string
+// Priority preserves the original type for existing senders.
+type Priority = api.Priority
 
 const (
-	PriorityLow    Priority = "low"
-	PriorityNormal Priority = "normal"
-	PriorityHigh   Priority = "high"
-	PriorityUrgent Priority = "urgent"
+	SubjectNotification = api.SubjectNotification
+	PriorityLow         = api.PriorityLow
+	PriorityNormal      = api.PriorityNormal
+	PriorityHigh        = api.PriorityHigh
+	PriorityUrgent      = api.PriorityUrgent
 )
 
+// New connects the notification service to ntfy.sh.
 func New(ctx context.Context, nc *nats.Conn, l *jst_log.Logger) (Ntfy, error) {
 	return NewWithConfig(ctx, nc, l, DefaultNtfyServer, "")
 }
 
+// NewWithConfig opens the shared preference store and configures the publisher.
 func NewWithConfig(ctx context.Context, nc *nats.Conn, l *jst_log.Logger, ntfyServer, ntfyToken string) (Ntfy, error) {
 	if l == nil {
 		return Ntfy{}, fmt.Errorf("logger is required")
 	}
+	js, err := jetstream.New(nc)
+	if err != nil {
+		return Ntfy{}, fmt.Errorf("notification jetstream: %w", err)
+	}
+	topics, err := js.CreateOrUpdateKeyValue(ctx, jetstream.KeyValueConfig{
+		Bucket:      "ntfy",
+		Description: "Private notification preferences by user ID",
+		Storage:     jetstream.FileStorage,
+		History:     1,
+	})
+	if err != nil {
+		return Ntfy{}, fmt.Errorf("notification preferences: %w", err)
+	}
 
 	// Create HTTP client with timeout
 	httpClient := &http.Client{
-		Timeout: 2 * time.Second,
+		Timeout:       2 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 
 	l.Debug("ntfy server: %s", ntfyServer)
@@ -76,6 +84,7 @@ func NewWithConfig(ctx context.Context, nc *nats.Conn, l *jst_log.Logger, ntfySe
 	return Ntfy{
 		nc:         nc,
 		l:          l,
+		topics:     topics,
 		ntfyServer: ntfyServer,
 		ntfyToken:  ntfyToken,
 		httpClient: httpClient,
@@ -99,23 +108,24 @@ func (n *Ntfy) Run(ctx context.Context) error {
 		return fmt.Errorf("add service: %w", err)
 	}
 
-	// Add notification endpoint
-	if err = ntfySvc.AddEndpoint("send_notification", tracing.Handler(ctx, n.handleNotification()), micro.WithEndpointSubject(SubjectNotification)); err != nil {
+	defer func() {
+		if err := ntfySvc.Stop(); err != nil {
+			n.l.Error("failed to stop ntfy service: %v", err)
+		}
+	}()
+	if err = ntfySvc.AddEndpoint("preferences", tracing.Handler(ctx, micro.ContextHandler(ctx, n.handlePreferences)), micro.WithEndpointSubject(api.SubjectPreferences)); err != nil {
+		return fmt.Errorf("add notification preferences endpoint: %w", err)
+	}
+	if err = ntfySvc.AddEndpoint("notify_user", tracing.Handler(ctx, micro.ContextHandler(ctx, n.handleNotification)), micro.WithEndpointSubject(api.SubjectUserNotification)); err != nil {
+		return fmt.Errorf("add personal notification endpoint: %w", err)
+	}
+	if err = ntfySvc.AddEndpoint("send_notification", tracing.Handler(ctx, micro.ContextHandler(ctx, n.handleNotification)), micro.WithEndpointSubject(SubjectNotification)); err != nil {
 		return fmt.Errorf("add notification endpoint: %w", err)
 	}
 
 	n.l.Info("ntfy service started")
 
-	// Wait for context cancellation
 	<-ctx.Done()
-
-	// Cleanup
-	n.l.Info("ntfy service stopping...")
-	if err := ntfySvc.Stop(); err != nil {
-		n.l.Error("failed to stop ntfy service: %v", err)
-	}
-
-	n.l.Info("ntfy service stopped")
 	return nil
 }
 
@@ -124,60 +134,61 @@ func (n *Ntfy) Name() string {
 	return "ntfy"
 }
 
-// Handle incoming notifications
-func (n *Ntfy) handleNotification() micro.HandlerFunc {
-	return func(req micro.Request) {
-		var notification Notification
-		if err := json.Unmarshal(req.Data(), &notification); err != nil {
-			n.l.Error("failed to unmarshal notification: %v", err)
-			if err := req.Error("400", fmt.Sprintf("failed to unmarshal notification: %v", err), nil); err != nil {
-				n.l.Error("failed to send error response: %v", err)
-			}
+// Game events are one-way publishes. Interactive sends also need a reply.
+func (n *Ntfy) handleNotification(ctx context.Context, req micro.Request) {
+	fail := func(code, message string) {
+		if req.Reply() != "" {
+			_ = req.Error(code, message, nil)
+		}
+	}
+	var notification Notification
+	if err := json.Unmarshal(req.Data(), &notification); err != nil {
+		fail("400", "invalid notification")
+		return
+	}
+	if err := n.validateNotification(&notification); err != nil {
+		fail("400", err.Error())
+		return
+	}
+	if req.Subject() == api.SubjectUserNotification && notification.NtfyTopic != "" {
+		fail("400", "personal notifications require the saved topic")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	topic := notification.NtfyTopic
+	if topic == "" {
+		prefs, err := n.lookup(ctx, notification.UserID)
+		if errors.Is(err, jetstream.ErrKeyNotFound) || (err == nil && !prefs.Enabled) {
+			fail("409", "notifications are disabled")
 			return
 		}
-
-		// Validate required fields
-		if err := n.validateNotification(&notification); err != nil {
-			n.l.Error("invalid notification: %v (notification_id: %s)", err, notification.ID)
-			if err := req.Error("400", fmt.Sprintf("invalid notification: %v", err), nil); err != nil {
-				n.l.Error("failed to send error response: %v", err)
-			}
-			return
-		}
-
-		// Set defaults
-		if notification.CreatedAt.IsZero() {
-			notification.CreatedAt = time.Now()
-		}
-		if notification.Priority == "" {
-			notification.Priority = PriorityNormal
-		}
-
-		// Send notification via ntfy
-		err := n.sendNtfyNotification(notification)
 		if err != nil {
-			n.l.Error("failed to send ntfy notification: %v (notification_id: %s)", err, notification.ID)
-			if err := req.Error("500", fmt.Sprintf("failed to send notification: %v", err), nil); err != nil {
-				n.l.Error("failed to send error response: %v", err)
-			}
-		} else {
-			n.l.Info("ntfy notification sent successfully (notification_id: %s, topic: %s)", notification.ID, notification.NtfyTopic)
-			if err := req.Respond([]byte("success")); err != nil {
-				n.l.Error("failed to send success response: %v", err)
-			}
+			n.l.Error("failed to get notification preferences: %v", err)
+			fail("500", "notification preferences unavailable")
+			return
+		}
+		topic = prefs.Topic
+	}
+	if !validTopic(topic) {
+		fail("400", "invalid ntfy topic")
+		return
+	}
+	if err := n.sendNtfyNotification(ctx, notification, topic); err != nil {
+		n.l.Error("notification %s failed: %v", notification.ID, err)
+		fail("502", "failed to publish notification")
+		return
+	}
+	if req.Reply() != "" {
+		if err := req.Respond([]byte("success")); err != nil {
+			n.l.Error("failed to send success response: %v", err)
 		}
 	}
 }
 
 // Send notification via ntfy.sh
-func (n *Ntfy) sendNtfyNotification(notification Notification) error {
-	// Determine topic to use
-	topic := notification.NtfyTopic
-	if topic == "" {
-		// Use user ID as topic if no custom topic is set
-		topic = fmt.Sprintf("user_%s", notification.UserID)
-	}
-
+func (n *Ntfy) sendNtfyNotification(ctx context.Context, notification Notification, topic string) error {
 	// Build ntfy.sh request
 	url := fmt.Sprintf("%s/%s", n.ntfyServer, topic)
 
@@ -185,9 +196,9 @@ func (n *Ntfy) sendNtfyNotification(notification Notification) error {
 	body := bytes.NewBufferString(notification.Message)
 
 	// Create HTTP request
-	req, err := http.NewRequest("POST", url, body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, body)
 	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
+		return errors.New("failed to create ntfy request")
 	}
 
 	// Set headers
@@ -196,8 +207,11 @@ func (n *Ntfy) sendNtfyNotification(notification Notification) error {
 	req.Header.Set("Priority", n.mapPriorityToNtfy(notification.Priority))
 	req.Header.Set("Tags", notification.Category)
 
-	// Add authorization header if token is configured
-	if n.ntfyToken != "" {
+	if notification.Click != "" {
+		req.Header.Set("Click", notification.Click)
+	}
+	// Never use the site's publishing privileges for a user-selected topic.
+	if notification.NtfyTopic != "" && n.ntfyToken != "" {
 		req.Header.Set("Authorization", "Bearer "+n.ntfyToken)
 	}
 
@@ -211,19 +225,13 @@ func (n *Ntfy) sendNtfyNotification(notification Notification) error {
 	// Send request
 	resp, err := n.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("failed to send request: %w", err)
+		// Transport errors can include the full URL, which contains the topic.
+		return errors.New("ntfy request failed")
 	}
-	defer resp.Body.Close()
-
-	// Read response body
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("failed to read response: %w", err)
-	}
-
-	// Check response status
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 8192))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("ntfy request failed with status %d: %s", resp.StatusCode, string(respBody))
+		return fmt.Errorf("ntfy request failed with status %d", resp.StatusCode)
 	}
 
 	return nil

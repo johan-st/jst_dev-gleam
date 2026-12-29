@@ -1,210 +1,41 @@
-# Notification Service (ntfy)
+# Notifications with ntfy.sh
 
-A flexible notification service built on NATS JetStream that supports multiple channels and user preferences, with full integration with ntfy.sh for push notifications.
+## Set up a device
 
-## Features
+1. Sign in to jst.dev and open **Profile → Notifications**. The first visit generates and saves a random topic. You can also enter your own topic name.
+2. Copy the topic into the [ntfy app](https://docs.ntfy.sh/subscribe/phone/) and subscribe on ntfy.sh. Repeat on each device that should receive alerts.
+3. Select **Enable notifications**, then **Send test**. Success means ntfy.sh accepted the message. Check the app to confirm receipt.
 
-- **ntfy.sh Integration**: Full integration with ntfy.sh for push notifications
-- **Multi-channel support**: Email, Push, SMS, Webhooks, Slack, Discord, etc.
-- **User preferences**: Per-user channel and category preferences
-- **Quiet hours**: Configurable do-not-disturb periods
-- **Priority levels**: Low, Normal, High, Urgent
-- **Category filtering**: Enable/disable notifications by category
-- **Acknowledgment tracking**: Track delivery status per channel
-- **Persistent storage**: JetStream KV for preferences and notifications
+**Turn off** stops future personal alerts and keeps the saved topic. If you change the topic, subscribe to the new name on your devices. Changing the setting in jst.dev does not manage subscriptions in the ntfy app.
 
-## Architecture
+Only the signed-in owner can access these settings through jst.dev. On ntfy.sh, anyone who knows a public topic can read or publish messages. Keep the generated name secret. [Topic names](https://docs.ntfy.sh/publish/#picking-a-topic) are case-sensitive and use 1–64 ASCII letters, digits, hyphens or underscores. The service rejects reserved routes.
 
-### NATS Subjects
+## HTTP API
 
-- `ntfy.user.preferences` - User preference updates
-- `ntfy.notification` - Incoming notifications
-- `ntfy.notification.ack` - Delivery acknowledgments
+All three endpoints require a session whose subject matches `{id}`. Responses use `Cache-Control: no-store`. Use `Content-Type: application/json` for writes.
 
-### Queue Groups
+| Method | Path | Action |
+| --- | --- | --- |
+| GET | `/api/users/{id}/notifications` | Read the topic and opt-in. The initial setting is off. |
+| PUT | `/api/users/{id}/notifications` | Replace both fields with `{"topic":"…","enabled":true}`. |
+| POST | `/api/users/{id}/notifications/test` | Send a fixed message to the saved topic. Returns 204 on acceptance or 409 when disabled. |
 
-- `ntfy.workers` - Load-balanced notification processing
+The public `POST /api/notifications` form still contacts the site owner.
 
-### KV Storage
+## NATS service
 
-- `KV_ntfy` bucket stores:
-  - User preferences: `prefs:{user_id}`
-  - Notifications: `notification:{notification_id}`
-  - Acknowledgments: `ack:{notification_id}:{channel}`
+The existing `ntfy` service owns the file-backed JetStream KV bucket `ntfy`, keyed by account ID. The bucket is private to the server. First reads use an atomic create so concurrent workers agree on the default topic. Sending never creates a preference.
 
-## Usage
+Use the types in [ntfy/api](api/api.go).
 
-### Initialize Service
+| Subject | Payload | Behavior |
+| --- | --- | --- |
+| `ntfy.user.preferences` | `PreferencesRequest` | Read or replace the account's `Preferences`. |
+| `ntfy.user.notification` | `Notification` with `UserID` and no explicit topic | Resolve the enabled topic at delivery time. Missing or disabled settings suppress the send. |
+| `ntfy.notification` | `Notification` | Existing site sends with an explicit destination. |
 
-```go
-ntfy, err := NewNtfy(ctx, nc, logger)
-if err != nil {
-    log.Fatal(err)
-}
+[Hnefatafl](../games/hnefatafl/README.md#turn-notifications) publishes one-way turn alerts. For interactive tests the gateway uses NATS request/reply and checks service errors. Personal sends go to public topics without credentials. The optional `NTFY_TOKEN` applies only to explicit site destinations. Keep private data, invite tokens and login links out of messages.
 
-err = ntfy.Start(ctx)
-if err != nil {
-    log.Fatal(err)
-}
-```
+## Verification
 
-### Update User Preferences
-
-```go
-prefs := UserPreferences{
-    UserID: "user123",
-    Email:  true,
-    Push:   true,
-    SMS:    false,
-    NtfyTopic: "my-app-notifications", // User's ntfy.sh topic
-    Channels: map[string]bool{
-        "slack": true,
-    },
-    Categories: map[string]bool{
-        "system":   true,
-        "alerts":   true,
-        "updates":  false,
-    },
-    QuietHours: &QuietHours{
-        Start:    "22:00",
-        End:      "08:00",
-        Timezone: "UTC",
-        Enabled:  true,
-    },
-}
-
-ntfy.UpdateUserPreferences(prefs)
-```
-
-### Send Notification
-
-```go
-notification := Notification{
-    ID:       uuid.New().String(),
-    UserID:   "user123",
-    Title:    "System Alert",
-    Message:  "Your account has been updated",
-    Category: "system",
-    Priority: PriorityNormal,
-    Data: map[string]interface{}{
-        "account_id": "acc456",
-    },
-}
-
-ntfy.SendNotification(notification)
-```
-
-## Notification Categories
-
-- `system` - System notifications
-- `security` - Security alerts
-- `alerts` - General alerts
-- `updates` - Update notifications
-- `onboarding` - Welcome/onboarding messages
-- `marketing` - Marketing messages
-
-## Priority Levels
-
-- `low` - Non-urgent notifications
-- `normal` - Standard notifications
-- `high` - Important notifications
-- `urgent` - Critical notifications (bypasses quiet hours)
-
-## ntfy.sh Integration
-
-The service includes full integration with ntfy.sh for push notifications:
-
-### Setup
-
-1. **User Configuration**: Users set their ntfy.sh topic in preferences
-2. **Automatic Sending**: Notifications are automatically sent to ntfy.sh
-3. **Priority Mapping**: Our priority levels are mapped to ntfy.sh priorities
-4. **Rich Notifications**: Support for titles, tags, and custom data
-
-### User Setup
-
-Users need to subscribe to their topic:
-
-```bash
-# Install ntfy client
-# macOS: brew install ntfy
-# Linux: See https://ntfy.sh/docs/install/
-
-# Subscribe to your topic
-ntfy subscribe my-app-notifications
-
-# Or use the web interface
-# https://ntfy.sh/my-app-notifications
-```
-
-### Mobile Apps
-
-- **iOS**: ntfy app from App Store
-- **Android**: ntfy app from Google Play
-- Subscribe to the same topic for notifications
-
-### Features
-
-- **Cross-platform**: Works on desktop, mobile, and web
-- **Real-time**: Instant push notifications
-- **Rich content**: Titles, messages, priorities, tags
-- **Custom data**: Additional JSON data in headers
-- **Privacy**: No account required, topic-based subscriptions
-
-## Channel Integration
-
-The service is designed to be extended with actual channel implementations:
-
-- **ntfy.sh**: ✅ Fully implemented
-- **Email**: Integrate with SendGrid, AWS SES, etc.
-- **Push**: Firebase Cloud Messaging, Apple Push Notifications
-- **SMS**: Twilio, AWS SNS
-- **Webhooks**: Custom HTTP endpoints
-- **Slack**: Slack Webhook API
-- **Discord**: Discord Webhook API
-
-## Scaling
-
-- **Horizontal**: Multiple service instances join the same queue group
-- **Vertical**: Increase worker goroutines per instance
-- **Channel-specific**: Scale different channels independently
-
-## Monitoring
-
-Track notification delivery through:
-- NATS acknowledgments
-- KV storage queries
-- Service logs
-- Custom metrics
-
-## Configuration
-
-### Environment Variables
-
-```bash
-# ntfy.sh server (optional, defaults to https://ntfy.sh)
-NTFY_SERVER=https://ntfy.sh
-
-# Custom ntfy.sh instance (if self-hosted)
-NTFY_SERVER=https://ntfy.yourdomain.com
-```
-
-### Custom ntfy.sh Server
-
-If you want to use your own ntfy.sh instance:
-
-```go
-// Use custom server
-ntfy, err := NewNtfyWithConfig(ctx, nc, logger, "https://ntfy.yourdomain.com")
-if err != nil {
-    log.Fatal(err)
-}
-```
-
-## Security
-
-- User isolation through user_id filtering
-- Channel-specific credentials
-- Rate limiting per user/channel
-- Audit trail via acknowledgments
-- ntfy.sh topics are user-specific and private 
+Run `go test ./ntfy/... ./web` from `server` and `gleam test` from `jst_lustre`. The notification tests use a local HTTP stand-in for ntfy.sh.

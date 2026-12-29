@@ -56,6 +56,7 @@ import view/page/chat_room
 import view/page/debug as page_debug
 import view/page/hnefatafl
 import view/page/index
+import view/page/profile_notifications as alerts
 import view/page/url_index
 import view/page/url_list
 
@@ -133,6 +134,7 @@ type Model {
     notification_sending: Bool,
     // Profile page state
     profile_user: RemoteData(user.UserFull, HttpError),
+    profile_notifications: alerts.Model,
     profile_form_username: String,
     profile_form_email: String,
     profile_form_new_password: String,
@@ -247,6 +249,7 @@ pub type Msg {
 
   // Profile
   ProfileMeGot(String, Result(user.UserFull, HttpError))
+  ProfileNotifications(String, alerts.Msg)
   ProfileFormUsernameUpdated(String)
   ProfileFormEmailUpdated(String)
   ProfileFormNewPasswordUpdated(String)
@@ -1049,6 +1052,25 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       }
     }
     // PROFILE
+    ProfileNotifications(subject, action) -> {
+      // Discard late replies after logout, account changes or navigation.
+      case session.subject(model.session), model.route {
+        Some(current), routes.Profile if current == subject -> {
+          let #(next, effects) =
+            alerts.update(
+              model.profile_notifications,
+              action,
+              model.base_uri,
+              subject,
+            )
+          #(
+            Model(..model, profile_notifications: next),
+            effect.map(effects, ProfileNotifications(subject, _)),
+          )
+        }
+        _, _ -> #(model, effect.none())
+      }
+    }
     ProfileMeGot(subject, result) -> {
       case model.route, session.subject(model.session), model.profile_user {
         routes.Profile, Some(id), Pending(_, _) if id == subject -> {
@@ -1558,6 +1580,7 @@ fn clear_profile(model: Model) -> Model {
   Model(
     ..model,
     profile_user: NotInitialized,
+    profile_notifications: alerts.Loading,
     profile_form_username: "",
     profile_form_email: "",
     profile_form_old_password: "",
@@ -1569,6 +1592,11 @@ fn clear_profile(model: Model) -> Model {
 }
 
 // Navigation and session restoration can finish in either order.
+fn can_manage_notifications(model: Model) -> Bool {
+  session.permission_any(model.session, ["profile.read"])
+  && session.permission_any(model.session, ["profile.edit"])
+}
+
 fn load_profile(model: Model) -> #(Model, Effect(Msg)) {
   case model.route {
     routes.Profile -> {
@@ -1579,7 +1607,14 @@ fn load_profile(model: Model) -> #(Model, Effect(Msg)) {
           model.base_uri,
           ProfileMeGot,
         )
-      #(Model(..model, profile_user: profile), fetch)
+      let next = Model(..model, profile_user: profile)
+      case model.profile_user, session.subject(model.session), can_manage_notifications(model) {
+        NotInitialized, Some(id), True -> {
+          let #(next, settings) = update(next, ProfileNotifications(id, alerts.Load))
+          #(next, effect.batch([fetch, settings]))
+        }
+        _, _, _ -> #(next, fetch)
+      }
     }
     _ -> #(model, effect.none())
   }
@@ -1918,6 +1953,10 @@ fn view_profile(model: Model) -> List(Element(Msg)) {
       },
       case session.permission_any(model.session, ["profile.password"]) {
         True -> view_password_fields(model)
+        False -> element.none()
+      },
+      case can_manage_notifications(model) {
+        True -> element.map(alerts.view(model.profile_notifications), ProfileNotifications(profile.id, _))
         False -> element.none()
       },
     ]
@@ -4393,6 +4432,7 @@ fn init(_) -> #(Model, Effect(Msg)) {
       notification_sending: False,
       // profile state
       profile_user: NotInitialized,
+      profile_notifications: alerts.Loading,
       profile_form_username: "",
       profile_form_email: "",
       profile_form_new_password: "",

@@ -15,6 +15,64 @@ pub type NotificationResponse {
   NotificationResponse(status: String, message: String, id: String)
 }
 
+/// One account's saved ntfy.sh destination and opt-in.
+pub type Preferences {
+  Preferences(topic: String, enabled: Bool)
+}
+
+fn preferences_path(id: String) -> String {
+  "/api/users/" <> id <> "/notifications"
+}
+
+fn preferences_decoder() -> Decoder(Preferences) {
+  use topic <- decode.field("topic", decode.string)
+  use enabled <- decode.field("enabled", decode.bool)
+  decode.success(Preferences(topic, enabled))
+}
+
+/// Fetch the signed-in user's stable topic, or replace their preferences.
+pub fn preferences(
+  base_uri: Uri,
+  id: String,
+  change: option.Option(Preferences),
+  msg: fn(Result(Preferences, http.HttpError)) -> msg,
+) -> Effect(msg) {
+  let req =
+    request.new()
+    |> request.set_path(preferences_path(id))
+    |> add_base_uri(base_uri)
+  let req = case change {
+    None -> req
+    Some(prefs) -> {
+      let body =
+        json.object([
+          #("topic", json.string(prefs.topic)),
+          #("enabled", json.bool(prefs.enabled)),
+        ])
+      req
+      |> request.set_method(gleam_http.Put)
+      |> request.set_header("Content-Type", "application/json")
+      |> request.set_body(json.to_string(body))
+    }
+  }
+  http.send(req, http.expect_json(preferences_decoder(), msg))
+}
+
+/// The service chooses the recipient and the test message.
+pub fn send_test(
+  base_uri: Uri,
+  id: String,
+  msg: fn(Result(String, http.HttpError)) -> msg,
+) -> Effect(msg) {
+  request.new()
+  |> request.set_method(gleam_http.Post)
+  |> request.set_path(preferences_path(id) <> "/test")
+  |> request.set_header("Content-Type", "application/json")
+  |> request.set_body("{}")
+  |> add_base_uri(base_uri)
+  |> http.send(http.expect_text(msg))
+}
+
 pub fn create_notification_request(message: String) -> NotificationRequest {
   NotificationRequest(message: message)
 }

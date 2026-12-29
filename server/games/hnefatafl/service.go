@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 
 	"jst_dev/server/games/hnefatafl/api"
 	"jst_dev/server/games/hnefatafl/rules"
+	ntfy "jst_dev/server/ntfy/api"
 	tracing "jst_dev/server/phos/api"
 )
 
@@ -286,6 +288,11 @@ func (s *Service) execute(ctx context.Context, op string, req api.Request) (api.
 		if e.Kind == "" {
 			return api.Response{Error: reason}, nil
 		}
+		// A guest seat can opt in on its first signed-in command, including
+		// in an existing match. Another login cannot redirect its alerts.
+		if r.notifyUsers[e.Player] == "" {
+			e.NotifyUserID = req.UserID
+		}
 		sequence, err := s.append(ctx, req.ID, e)
 		var apiErr *jetstream.APIError
 		if errors.As(err, &apiErr) && apiErr.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence {
@@ -312,7 +319,45 @@ func (s *Service) execute(ctx context.Context, op string, req api.Request) (api.
 		if err := s.nc.Publish(api.Updates(req.ID), update); err != nil {
 			log.Printf("hnefatafl update: %v", err)
 		}
+		if err := s.notifyTurn(req.ID, r, e, sequence); err != nil {
+			log.Printf("hnefatafl turn notification: %v", err)
+		}
 		return api.Response{}, nil
 	}
 	return api.Response{Error: "stale move"}, nil
+}
+
+// Only the winning append can start a turn. Apply it locally so joins and
+// side swaps use the same seat and turn rules as a reconnecting player.
+func (s *Service) notifyTurn(id string, r room, e event, sequence uint64) error {
+	if e.Kind != joined && e.Kind != moved && e.Kind != restarted {
+		return nil
+	}
+	if err := r.replay(e, sequence); err != nil {
+		return err
+	}
+	frame := r.history[len(r.history)-1]
+	if frame.End != "" {
+		return nil
+	}
+	player := r.opponent
+	if r.role(r.creation.Player, r.round()) == frame.Turn {
+		player = r.creation.Player
+	}
+	userID := r.notifyUsers[player]
+	if userID == "" {
+		return nil
+	}
+	data, err := json.Marshal(ntfy.Notification{
+		ID: fmt.Sprintf("hnefatafl-%d", sequence), UserID: userID,
+		Title: "Hnefatafl", Category: "game",
+		Message:   fmt.Sprintf("It’s your turn as the %s in game %s.", frame.Turn, id),
+		Click:     "https://jst.dev/games/hnefatafl/" + id,
+		CreatedAt: time.Now(),
+	})
+	if err != nil {
+		return err
+	}
+	// Best effort. Gameplay never waits for a network call to ntfy.sh.
+	return s.nc.Publish(ntfy.SubjectUserNotification, data)
 }

@@ -40,11 +40,12 @@ type Update struct {
 	Delivered bool         `json:"delivered,omitempty"`
 }
 
-// Request contains only server-derived credential hashes. The HTTP client never
-// chooses Principal. ExpectedMove is required for move requests, including zero.
+// Request uses a server-derived seat hash for authorization. The optional
+// signed-in user ID is only for notifications and grants no game access.
 type Request struct {
 	ID           string
 	Principal    string
+	UserID       string `json:",omitempty"`
 	Side         rules.Side
 	InviteHash   string
 	WatchHash    string

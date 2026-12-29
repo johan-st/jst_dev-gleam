@@ -8,6 +8,14 @@ The piece slides immediately when you choose a legal destination. Orange squares
 
 **✓ Saved** means the server stored the move. **✓✓ Delivered to opponent** means the other player's browser also received the position. It can acknowledge a move while the player is reviewing history. Spectators cannot confirm delivery. Receipts are live indicators and aren't stored in the replay.
 
+## Turn notifications
+
+Sign in and open **Profile → Notifications**. Subscribe to the displayed topic on ntfy.sh in the ntfy app, then enable notifications and send a test. Keep the topic secret. [Public topics](https://docs.ntfy.sh/publish/#picking-a-topic) are accessible to anyone who knows their name.
+
+The first signed-in action that changes a seat's game links that seat to the account for alerts. This includes creating or joining a room and making a move in a game started as a guest. A rematch keeps the same accounts and swaps their sides. Open the alert in the browser that holds your seat. The room link carries no invitation or session token.
+
+The game publishes an alert for the defender when the second player joins or a rematch begins, and for the next player after each non-final move. Only a committed change can trigger an alert. The [notification service](../../ntfy/README.md) checks the current topic and opt-in each time. Delivery is best effort and independent of browser receipts.
+
 ## Rematches
 
 At the end of a game, either player can select **Offer rematch**. The other player can accept or decline, and the sender can cancel. If both players offer at once, the game starts immediately. Players swap sides each game. Defenders move first. The room and spectator link stay the same.

@@ -117,12 +117,14 @@ export function string_to_dynamic(value) {
  * Copies text to the clipboard using the browser's clipboard API.
  *
  * @param {string} text - The text to copy to clipboard.
+ * @param {(copied: boolean) => void} [done] - Optional completion callback.
  */
-export function clipboard_copy(text) {
+export function clipboard_copy(text, done) {
     if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).catch(err => {
-            console.error('Failed to copy to clipboard:', err);
-        });
+        navigator.clipboard.writeText(text).then(
+            () => done?.(true),
+            () => done?.(false),
+        );
         return;
     }
     // Fallback for non-secure contexts or unsupported clipboard API
@@ -135,7 +137,10 @@ export function clipboard_copy(text) {
     ta.focus();
     ta.select();
     try {
-        document.execCommand('copy');
+        const copied = document.execCommand('copy');
+        done?.(copied);
+    } catch {
+        done?.(false);
     } finally {
         document.body.removeChild(ta);
     }

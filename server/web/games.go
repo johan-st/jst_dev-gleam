@@ -190,7 +190,7 @@ func gamePost(nc *nats.Conn, op string, check authorize) http.HandlerFunc {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
-		req := api.Request{ID: r.PathValue("id"), Principal: digest(session)}
+		req := api.Request{ID: r.PathValue("id"), Principal: digest(session), UserID: userIDFromRequest(r)}
 		result, err := callGame(r.WithContext(ctx), nc, op, session, &req, input, check)
 		if errors.Is(err, rights.ErrDenied) {
 			w.WriteHeader(http.StatusForbidden)
