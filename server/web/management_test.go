@@ -474,12 +474,23 @@ func TestAccessReview(t *testing.T) {
 		t.Skip("set JST_ACCESS_REVIEW to the local frontend build directory")
 	}
 	site, _, _ := accessSite(t)
-	// Acknowledge local chat notifications without contacting an external service.
-	if _, err := site.nc.Subscribe(ntfy.SubjectNotification, func(m *nats.Msg) {
-		_ = m.Respond([]byte("local"))
-	}); err != nil {
+	// Keep site and personal notification delivery on loopback.
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
+	defer sink.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	notifier, err := ntfy.NewWithConfig(ctx, site.nc, jst_log.NewLogger("local-ntfy", jst_log.DefaultSubjects()), sink.URL, "")
+	if err != nil {
 		t.Fatal(err)
 	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- notifier.Run(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-stopped; err != nil {
+			t.Error(err)
+		}
+	}()
 	for _, name := range []string{"jst_lustre.min.css", "jst_lustre.min.mjs"} {
 		file := filepath.Join(assets, name)
 		if _, err := os.Stat(file); err != nil {

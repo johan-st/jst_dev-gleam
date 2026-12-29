@@ -13,8 +13,9 @@ const (
 
 // Preferences holds one account's ntfy.sh destination and opt-in.
 type Preferences struct {
-	Topic   string `json:"topic"`
-	Enabled bool   `json:"enabled"`
+	Revision uint64 `json:"revision"`
+	Topic    string `json:"topic"`
+	Enabled  bool   `json:"enabled"`
 }
 
 // PreferencesRequest reads the account's preferences unless Set is supplied.

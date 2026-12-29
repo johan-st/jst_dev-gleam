@@ -64,11 +64,7 @@ func handleProfileNotifications(nc *nats.Conn, check authorize) http.HandlerFunc
 			http.Error(w, "invalid notification request", http.StatusInternalServerError)
 			return
 		}
-		action := rights.ProfileRead
-		if r.Method != http.MethodGet {
-			action = rights.ProfileEdit
-		}
-		if !check.require(w, r, userID, data, action) {
+		if !check.require(w, r, userID, data, rights.ProfileRead, rights.ProfileEdit) {
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
@@ -83,7 +79,11 @@ func handleProfileNotifications(nc *nats.Conn, check authorize) http.HandlerFunc
 			case "400":
 				http.Error(w, "invalid ntfy topic", http.StatusBadRequest)
 			case "409":
-				http.Error(w, "notifications are disabled", http.StatusConflict)
+				if r.Method == http.MethodPut {
+					http.Error(w, "settings changed", http.StatusConflict)
+				} else {
+					http.Error(w, "notifications are disabled", http.StatusConflict)
+				}
 			default:
 				http.Error(w, "notification service error", http.StatusBadGateway)
 			}

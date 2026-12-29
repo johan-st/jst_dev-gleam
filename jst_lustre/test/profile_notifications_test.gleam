@@ -17,7 +17,7 @@ fn render(model: alerts.Model) -> String {
 }
 
 pub fn opt_in_and_test_notification_test() {
-  let initial = Preferences("jst-random", False)
+  let initial = Preferences("jst-random", False, 1)
   let off = step(alerts.Loading, alerts.Loaded(Ok(initial)))
   render(off) |> string.contains("jst-random") |> should.be_true
   render(off) |> string.contains("Enable notifications") |> should.be_true
@@ -26,7 +26,7 @@ pub fn opt_in_and_test_notification_test() {
 
   let saving = step(off, alerts.Save(True))
   step(saving, alerts.Test) |> should.equal(saving)
-  let enabled = Preferences(initial.topic, True)
+  let enabled = Preferences(initial.topic, True, 1)
   let on = step(saving, alerts.Saved(Ok(enabled)))
   render(on) |> string.contains("Send test") |> should.be_true
   let sending = step(on, alerts.Test)
@@ -44,7 +44,7 @@ pub fn opt_in_and_test_notification_test() {
 }
 
 pub fn unsaved_topic_cannot_receive_tests_test() {
-  let saved = Preferences("existing", True)
+  let saved = Preferences("existing", True, 1)
   let edited =
     step(alerts.Loading, alerts.Loaded(Ok(saved)))
     |> step(alerts.Edit("not valid"))
@@ -58,7 +58,7 @@ pub fn unsaved_topic_cannot_receive_tests_test() {
   let changed =
     step(failed, alerts.Edit("new-topic"))
     |> step(alerts.Save(True))
-    |> step(alerts.Saved(Ok(Preferences("new-topic", True))))
+    |> step(alerts.Saved(Ok(Preferences("new-topic", True, 1))))
   let assert alerts.Ready(_, "new-topic", alerts.Testing) =
     step(changed, alerts.Test)
   render(changed) |> string.contains("existing") |> should.be_false

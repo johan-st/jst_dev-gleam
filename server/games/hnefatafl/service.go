@@ -30,7 +30,7 @@ type Service struct {
 // earlier positions needed for game recovery and repetition detection.
 func New(ctx context.Context, nc *nats.Conn) (*Service, error) {
 	rooms, err := projection.Open(ctx, nc, projection.Model[room, event]{
-		Stream: "GAMES_HNEFATAFL", Prefix: subject, Schema: 1,
+		Stream: "GAMES_HNEFATAFL", Prefix: subject, Schema: 2,
 		JournalBytes: 128 << 20, CacheBytes: 8 << 20, CheckpointEvery: 12,
 		Size: roomBytes, Apply: apply,
 	})

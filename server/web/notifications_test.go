@@ -100,6 +100,10 @@ func notificationSite(t *testing.T) (*httptest.Server, <-chan publication, strin
 
 func (b browser) notifications(t *testing.T, id, method, body string, want int) api.Preferences {
 	t.Helper()
+	if method == "PUT" && want == 200 {
+		current := b.notifications(t, id, "GET", "", 200)
+		body = fmt.Sprintf("{\"revision\":%d,%s", current.Revision, body[1:])
+	}
 	path := b.server.URL + "/api/users/" + id + "/notifications"
 	if method == "POST" {
 		path += "/test"
@@ -177,6 +181,14 @@ func TestProfileNotifications(t *testing.T) {
 	a.notifications(t, alice, "PUT", `{"topic":"reject","enabled":true}`, 200)
 	a.notifications(t, alice, "POST", "{}", 502)
 	a.notifications(t, alice, "PUT", `{"topic":"off","enabled":false}`, 200)
+	stale, err := json.Marshal(prefs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.notifications(t, alice, "PUT", string(stale), 409)
+	if a.notifications(t, alice, "GET", "", 200).Enabled {
+		t.Fatal("stale tab reversed opt-out")
+	}
 	a.notifications(t, alice, "POST", "{}", 409)
 	if len(sent) != 0 {
 		t.Fatal("disabled notifications must not be published")

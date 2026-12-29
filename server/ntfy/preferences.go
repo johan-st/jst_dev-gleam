@@ -38,6 +38,10 @@ func (n *Ntfy) handlePreferences(ctx context.Context, req micro.Request) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	prefs, err := n.preferences(ctx, input)
+	if errors.Is(err, jetstream.ErrKeyExists) {
+		_ = req.Error("409", "preferences changed", nil)
+		return
+	}
 	if err != nil {
 		n.l.Error("failed to access notification preferences: %v", err)
 		_ = req.Error("500", "notification preferences unavailable", nil)
@@ -54,7 +58,7 @@ func (n *Ntfy) preferences(ctx context.Context, input api.PreferencesRequest) (a
 		if err != nil {
 			return api.Preferences{}, err
 		}
-		_, err = n.topics.Put(ctx, input.UserID, data)
+		input.Set.Revision, err = n.topics.Update(ctx, input.UserID, data, input.Set.Revision)
 		return *input.Set, err
 	}
 	prefs, err := n.lookup(ctx, input.UserID)
@@ -69,7 +73,7 @@ func (n *Ntfy) preferences(ctx context.Context, input api.PreferencesRequest) (a
 	if err != nil {
 		return api.Preferences{}, err
 	}
-	_, err = n.topics.Create(ctx, input.UserID, data)
+	prefs.Revision, err = n.topics.Create(ctx, input.UserID, data)
 	if errors.Is(err, jetstream.ErrKeyExists) {
 		return n.lookup(ctx, input.UserID)
 	}
@@ -84,5 +88,6 @@ func (n *Ntfy) lookup(ctx context.Context, userID string) (api.Preferences, erro
 	}
 	var prefs api.Preferences
 	err = json.Unmarshal(entry.Value(), &prefs)
+	prefs.Revision = entry.Revision()
 	return prefs, err
 }

@@ -60,6 +60,7 @@ pub fn update(
     Ready(saved, draft, Saving), Saved(result) -> {
       let next = case result {
         Ok(prefs) -> Ready(prefs, prefs.topic, Success("Settings saved."))
+        Error(http.OtherError(409, _)) -> Unavailable
         Error(http.OtherError(400, _)) ->
           Ready(
             saved,
@@ -114,7 +115,7 @@ pub fn update(
         notification.preferences(
           base_uri,
           id,
-          Some(Preferences(topic, enabled)),
+          Some(Preferences(topic, enabled, saved.revision)),
           Saved,
         ),
       )
@@ -129,24 +130,20 @@ pub fn update(
 
 /// Render the destination, subscription instructions and delivery controls.
 pub fn view(model: Model) -> Element(Msg) {
-  ui.card("notifications", [
-    html.div([attr.class("flex items-center gap-3 mb-4")], [
-      html.h3([attr.class("text-lg text-pink-400 font-light")], [
-        html.text("Notifications"),
-      ]),
-      case model {
-        Ready(Preferences(_, True), _, _) -> ui.status_badge("On", ui.ColorTeal)
-        Ready(_, _, _) -> ui.status_badge("Off", ui.ColorNeutral)
-        _ -> element.none()
-      },
-    ]),
+  ui.card_with_title("notifications", "Notifications", [
+    case model {
+      Ready(Preferences(_, True, _), _, _) ->
+        ui.status_badge("On", ui.ColorTeal)
+      Ready(_, _, _) -> ui.status_badge("Off", ui.ColorNeutral)
+      _ -> element.none()
+    },
     case model {
       Loading -> ui.loading_state("Loading notifications", None, ui.ColorTeal)
       Unavailable ->
         ui.error_state(
           ui.ErrorGeneric,
-          "Could not load notifications",
-          "Try loading your settings again.",
+          "Notification settings need refreshing",
+          "Reload your latest settings before making changes.",
           Some(Load),
         )
       Ready(saved, draft, status) -> form(saved, draft, status)
@@ -235,10 +232,8 @@ fn form(saved: Preferences, draft: String, status: Status) -> Element(Msg) {
     ]),
     html.div([attr.attribute("role", "status"), attr.class("text-sm")], [
       case status {
-        Success(text) ->
-          html.span([attr.class("text-teal-400")], [html.text(text)])
-        Failure(text) ->
-          html.span([attr.class("text-red-400")], [html.text(text)])
+        Success(text) -> ui.notice(text, ui.ColorTeal, False, None)
+        Failure(text) -> ui.notice(text, ui.ColorRed, False, None)
         Saving -> html.text("Saving…")
         _ -> element.none()
       },

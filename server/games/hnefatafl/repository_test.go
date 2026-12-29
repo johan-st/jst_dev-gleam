@@ -20,8 +20,8 @@ func TestRoomRecoveryAtEveryCut(t *testing.T) {
 	}
 	events := []event{
 		{Kind: created, Player: "host", Side: rules.Defenders, InviteHash: "invite", WatchHash: "watch", Frame: &initial.Frame},
-		{Kind: joined, Player: "guest", Previous: 1},
-		{Kind: moved, Player: "host", Previous: 3, Frame: &next.Frame, CommandID: "cmd"},
+		{Kind: joined, Player: "guest", NotifyUserID: "guest-user", Previous: 1},
+		{Kind: moved, Player: "host", NotifyUserID: "host-user", Previous: 3, Frame: &next.Frame, CommandID: "cmd"},
 	}
 	run := func(cut int) projection.Item[room] {
 		item := projection.Item[room]{Key: "AAAAAAAA"}
@@ -54,6 +54,9 @@ func TestRoomRecoveryAtEveryCut(t *testing.T) {
 	want := run(-1)
 	for cut := 0; cut <= len(events); cut++ {
 		got := run(cut)
+		if got.State.NotifyUsers["host"] != "host-user" || got.State.NotifyUsers["guest"] != "guest-user" {
+			t.Fatalf("lost notification binding after cut %d", cut)
+		}
 		if !reflect.DeepEqual(want, got) {
 			t.Fatalf("different room after cut %d", cut)
 		}

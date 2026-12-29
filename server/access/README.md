@@ -115,7 +115,7 @@ only in the response that created it. The public redemption form submits to
 | `hnefatafl.watch` | Redeem a spectator invitation. Viewing the board also requires live access. |
 | `phos.view` | Open the dashboard and read protected Phos endpoints and streams. |
 | `profile.read` | Read your own profile. |
-| `profile.edit` | Change your own username or email. |
+| `profile.edit` | Change your own username or email. Combined with profile.read, view and change your personal notification topic and send tests. |
 | `profile.password` | Change your own password with the current password. A mixed update also requires edit. |
 | `roles.manage` | Define and remove unused custom templates within the caller's delegation rights. |
 | `urls.create` | Create a link owned by your account. |

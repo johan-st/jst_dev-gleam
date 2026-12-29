@@ -17,7 +17,7 @@ pub type NotificationResponse {
 
 /// One account's saved ntfy.sh destination and opt-in.
 pub type Preferences {
-  Preferences(topic: String, enabled: Bool)
+  Preferences(topic: String, enabled: Bool, revision: Int)
 }
 
 fn preferences_path(id: String) -> String {
@@ -27,7 +27,8 @@ fn preferences_path(id: String) -> String {
 fn preferences_decoder() -> Decoder(Preferences) {
   use topic <- decode.field("topic", decode.string)
   use enabled <- decode.field("enabled", decode.bool)
-  decode.success(Preferences(topic, enabled))
+  use revision <- decode.field("revision", decode.int)
+  decode.success(Preferences(topic, enabled, revision))
 }
 
 /// Fetch the signed-in user's stable topic, or replace their preferences.
@@ -47,6 +48,7 @@ pub fn preferences(
       let body =
         json.object([
           #("topic", json.string(prefs.topic)),
+          #("revision", json.int(prefs.revision)),
           #("enabled", json.bool(prefs.enabled)),
         ])
       req

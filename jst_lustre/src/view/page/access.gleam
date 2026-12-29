@@ -1118,10 +1118,10 @@ fn scope(key: String) -> String {
     "hnefatafl.watch" ->
       "Redeem a spectator invitation. Viewing the board also requires hnefatafl.live."
     "phos.view" -> "Open the Phos dashboard and follow live traces in Debug."
-    "profile.edit" -> "Change your own username or email address."
+    "profile.edit" -> "Change your username or email. With profile read access, manage notification topics and send tests."
     "profile.password" ->
       "Change your own password using your current password."
-    "profile.read" -> "Read your own account details on the profile page."
+    "profile.read" -> "Read your account details. Notification settings also require profile edit access."
     "roles.manage" ->
       "Create role templates and remove unused custom roles within your delegation rights."
     "urls.create" -> "Create a short link owned by your account."
