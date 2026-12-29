@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go/micro"
 
 	"jst_dev/server/jst_log"
+	"jst_dev/server/talk"
 	"jst_dev/server/who/api"
 )
 
@@ -38,7 +39,7 @@ type Who struct {
 type Conf struct {
 	Pepper    string
 	JwtSecret []byte
-	NatsConn  *nats.Conn
+	Storage   *talk.Storage
 	Logger    *jst_log.Logger
 }
 
@@ -66,7 +67,7 @@ func New(ctx context.Context, c *Conf) (*Who, error) {
 
 	l.Debug("creating user repo from who")
 	// Initialize user repository
-	userRepo, err := NewUserRepo(ctx, c.NatsConn, c.Logger)
+	userRepo, err := NewUserRepo(ctx, c.Storage, c.Logger)
 	if err != nil {
 		l.Error("failed to create user repo: %v", err)
 		return nil, fmt.Errorf("failed to create user repo: %w", err)
@@ -76,7 +77,7 @@ func New(ctx context.Context, c *Conf) (*Who, error) {
 	who = &Who{
 		userRepo: userRepo,
 		l:        c.Logger,
-		nc:       c.NatsConn,
+		nc:       c.Storage.JS.Conn(),
 		ctx:      ctx,
 		hasher:   hasher,
 		secret:   c.JwtSecret,

@@ -1638,19 +1638,17 @@ func handleConvoRoom(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 func handleConvoMessage(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 	type Req struct {
 		Message string `json:"message"`
-		User    string `json:"user"`
 	}
 
 	logger := l.WithBreadcrumb("convo_message")
 	logger.Debug("ready")
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var (
-			req      Req
-			user     whoApi.User
-			convoMsg convoApi.Message
-		)
-		logger.Debug("called")
+		user, ok := r.Context().Value(who.ContextKey).(whoApi.User)
+		if !ok || user.ID == "" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
 
 		roomId := r.PathValue("room_id")
 		if roomId == "" {
@@ -1659,44 +1657,25 @@ func handleConvoMessage(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 		}
 		logger.Debug("room id: %s", roomId)
 
+		var req Req
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			logger.Error("failed to decode request: %v", err)
 			http.Error(w, "invalid request body", http.StatusBadRequest)
 			return
 		}
-		logger.Debug("message: %v", req)
-
 		if req.Message == "" {
 			http.Error(w, "message is required", http.StatusBadRequest)
 			return
 		}
-		// user, ok := r.Context().Value(who.UserKey).(whoApi.User)
-		// if !ok {
-		// 	http.Error(w, "user not found", http.StatusUnauthorized)
-		// 	return
-		// }
-		if user.ID == "" {
-			// http.Error(w, "user id is required", http.StatusBadRequest)
-			user.ID = "no_user"
-			return
-		}
-
-		convoMsg = convoApi.Message{
-			User:        user.ID,
-			Content:     req.Message,
-			Room:        roomId,
-			TimestampMs: (int)(time.Now().UnixMilli()),
-		}
-
-		logger.Debug("convo msg: %v", convoMsg)
-		err := convoApi.MessagePub(nc, convoMsg)
+		err := convoApi.MessagePub(r.Context(), nc, convoApi.Message{
+			User: user.ID, Content: req.Message, Room: roomId,
+		})
 		if err != nil {
 			logger.Error("failed to publish message: %v", err)
-			http.Error(w, "internal server error", http.StatusInternalServerError)
+			http.Error(w, "message storage unconfirmed", http.StatusServiceUnavailable)
 			return
 		}
 		respJson(w, "message sent", http.StatusOK)
-		logger.Debug("message sent: %v", convoMsg)
 	})
 }
 

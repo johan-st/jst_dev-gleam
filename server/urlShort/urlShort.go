@@ -8,13 +8,14 @@ import (
 	"strings"
 	"time"
 
-	"jst_dev/server/core"
-	"jst_dev/server/jst_log"
-	"jst_dev/server/urlShort/api"
-
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/micro"
+
+	"jst_dev/server/core"
+	"jst_dev/server/jst_log"
+	"jst_dev/server/talk"
+	"jst_dev/server/urlShort/api"
 )
 
 const ShortUrlKey = "shorturl_url"
@@ -47,14 +48,14 @@ func repoValueToShortUrl(rv ShortUrlRepoValue) ShortUrl {
 }
 
 type Conf struct {
-	NatsConn *nats.Conn
-	Logger   *jst_log.Logger
+	Storage *talk.Storage
+	Logger  *jst_log.Logger
 }
 
 // New creates a new ShortUrlService instance with the provided configuration.
 func New(ctx context.Context, c *Conf) (*ShortUrlService, error) {
 	// Initialize short URL repository
-	shortUrlRepo, err := NewShortUrlRepo(ctx, c.NatsConn, c.Logger)
+	shortUrlRepo, err := NewShortUrlRepo(ctx, c.Storage, c.Logger)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create short URL repo: %w", err)
 	}
@@ -62,7 +63,7 @@ func New(ctx context.Context, c *Conf) (*ShortUrlService, error) {
 	service := &ShortUrlService{
 		shortUrlRepo: shortUrlRepo,
 		l:            c.Logger,
-		nc:           c.NatsConn,
+		nc:           c.Storage.JS.Conn(),
 		ctx:          ctx,
 	}
 

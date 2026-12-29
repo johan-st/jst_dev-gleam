@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 const (
@@ -19,8 +21,8 @@ const (
 	SubjRequestCreate = "request.create"
 	SubjRequestReply  = "request.reply"
 
-	// message
-	messageJetStreamSubject = "convo_message"
+	// MessageStream is the stream name and subject prefix for room messages.
+	MessageStream = "convo_message"
 )
 
 type Room struct {
@@ -47,7 +49,9 @@ type Message struct {
 	TimestampMs int    `json:"timestamp_ms"`
 }
 
-func MessagePub(nc *nats.Conn, message Message) error {
+// MessagePub waits for JetStream to confirm storage. Reusing the same message
+// ID on retry lets JetStream deduplicate within its duplicate window.
+func MessagePub(ctx context.Context, nc *nats.Conn, message Message) error {
 	if message.Room == "" {
 		return fmt.Errorf("room is required")
 	}
@@ -57,17 +61,33 @@ func MessagePub(nc *nats.Conn, message Message) error {
 	if message.Content == "" {
 		return fmt.Errorf("content is required")
 	}
-	uuid, err := uuid.NewRandom()
-	if err != nil {
-		return fmt.Errorf("failed to generate uuid: %w", err)
+	if message.Id == "" {
+		id, err := uuid.NewRandom()
+		if err != nil {
+			return fmt.Errorf("failed to generate uuid: %w", err)
+		}
+		message.Id = id.String()
 	}
-	message.Id = uuid.String()
 	message.TimestampMs = (int)(time.Now().UnixMilli())
 	messageBytes, err := json.Marshal(message)
 	if err != nil {
 		return err
 	}
-	return nc.Publish(messageJetStreamSubject+"."+message.Room, messageBytes)
+	js, err := jetstream.New(nc)
+	if err != nil {
+		return fmt.Errorf("initialize chat publisher: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ack, err := js.Publish(ctx, MessageStream+"."+message.Room, messageBytes,
+		jetstream.WithExpectStream(MessageStream), jetstream.WithMsgID(message.Id))
+	if err != nil {
+		return fmt.Errorf("publish chat message %s: %w", message.Id, err)
+	}
+	if ack.Stream != MessageStream || ack.Sequence == 0 {
+		return fmt.Errorf("invalid JetStream acknowledgement for chat message %s", message.Id)
+	}
+	return nil
 }
 
 // ROOM

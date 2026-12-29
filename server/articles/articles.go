@@ -6,11 +6,11 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"jst_dev/server/core"
 	"jst_dev/server/jst_log"
+	"jst_dev/server/talk"
 )
 
 // --- ARTICLE ---
@@ -47,10 +47,10 @@ func (A Article) FromBytes(value []byte) (Article, error) {
 
 // --- REPO ---
 
-// Repo initializes and returns an ArticleRepo backed by a JetStream key-value store.
+// NewRepo initializes and returns an article repository backed by JetStream KV.
 // Returns an error if the key-value store cannot be set up.
-func NewRepo(ctx context.Context, nc *nats.Conn, l *jst_log.Logger) (core.Repo[Article], error) {
-	kv, err := setup(ctx, nc)
+func NewRepo(ctx context.Context, store *talk.Storage, l *jst_log.Logger) (core.Repo[Article], error) {
+	kv, err := setup(ctx, store)
 	if err != nil {
 		return nil, fmt.Errorf("repo setup: %w", err)
 	}
@@ -68,25 +68,15 @@ func NewRepo(ctx context.Context, nc *nats.Conn, l *jst_log.Logger) (core.Repo[A
 // setup initializes and returns a JetStream key-value store bucket named "article" for storing articles in JSON format.
 // The bucket is configured with a 5MB maximum value size, 64 history entries, and file storage.
 // Returns the created key-value store or an error if initialization fails.
-func setup(ctx context.Context, nc *nats.Conn) (jetstream.KeyValue, error) {
-	js, err := jetstream.New(nc)
-	if err != nil {
-		return nil, fmt.Errorf("jetstream new: %w", err)
-	}
-	kv, err := js.CreateOrUpdateKeyValue(ctx, jetstream.KeyValueConfig{
+func setup(ctx context.Context, store *talk.Storage) (jetstream.KeyValue, error) {
+	kv, err := store.EnsureBucket(ctx, jetstream.KeyValueConfig{
 		Bucket:       "article",
 		Description:  "articles in json format",
 		MaxValueSize: 1024 * 1024 * 5,  // 5 MB
 		MaxBytes:     1024 * 1024 * 50, // 50 MB,
 		History:      64,
-		// TTL: 24 * time.Hour,
-		Storage: jetstream.FileStorage,
-		// Replicas: 1,
-		// Placement: &jetstream.Placement{},
-		// RePublish: &jetstream.RePublish{},
-		// Mirror: &jetstream.StreamSource{},
-		// Sources: []*jetstream.StreamSource{},
-		Compression: true,
+		Storage:      jetstream.FileStorage,
+		Compression:  true,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("kv create: %w", err)

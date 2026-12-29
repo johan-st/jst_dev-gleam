@@ -90,17 +90,8 @@ func run(
 		}
 	} else {
 		l.Info("connecting to nats..")
-		// nc, err = nats.Connect(
-		// 	"tls://connect.ngs.global",
-		// 	// nats.UserCredentials(".creds"),
-		// 	nats.Name(os.Getenv("FLY_APP_NAME")+"-"+os.Getenv("PRIMARY_REGION")),
-		// )
-		// if err != nil {
-		nc, err = nats.Connect("tls://connect.ngs.global",
-			nats.UserJWTAndSeed(
-				conf.NatsJWT,
-				conf.NatsNKEY,
-			),
+		nc, err = nats.Connect(conf.NATS.URL,
+			conf.NATS.Auth,
 			nats.Name(conf.AppName+"-"+conf.Region),
 			// Add connection event handlers
 			nats.DisconnectHandler(func(nc *nats.Conn) {
@@ -122,8 +113,6 @@ func run(
 			nats.PingInterval(2*time.Second),
 			nats.MaxPingsOutstanding(2),
 		)
-
-		// }
 	}
 	if err != nil {
 		// Panic on initial connection failure - server cannot function without NATS
@@ -138,6 +127,10 @@ func run(
 	}
 
 	l.Info("Successfully connected to NATS cluster")
+	store, err := talk.NewStorage(nc, conf.NATS.Replicas)
+	if err != nil {
+		return fmt.Errorf("initialize JetStream: %w", err)
+	}
 
 	// - logger (connect)
 	lRoot.Connect(nc)
@@ -170,7 +163,7 @@ func run(
 	l.Debug("starting who")
 	whoConf := &who.Conf{
 		Logger:    lRoot.WithBreadcrumb("who"),
-		NatsConn:  nc,
+		Storage:   store,
 		JwtSecret: []byte(conf.WebJwtSecret),
 		Pepper:    conf.Pepper,
 	}
@@ -183,8 +176,8 @@ func run(
 	// - short url
 	l.Debug("starting short url service")
 	shortUrlConf := &urlShort.Conf{
-		Logger:   lRoot.WithBreadcrumb("urlshort"),
-		NatsConn: nc,
+		Logger:  lRoot.WithBreadcrumb("urlshort"),
+		Storage: store,
 	}
 	shortUrlSvc, err := urlShort.New(ctx, shortUrlConf)
 	if err != nil {
@@ -194,23 +187,23 @@ func run(
 
 	// - articles
 	l.Debug("starting articles")
-	articleRepo, err := articles.NewRepo(ctx, nc, lRoot.WithBreadcrumb("articles"))
+	articleRepo, err := articles.NewRepo(ctx, store, lRoot.WithBreadcrumb("articles"))
 	if err != nil {
 		return fmt.Errorf("new articles: %w", err)
 	}
 
 	// - convo
 	l.Debug("starting convo")
-	convoSvc, err := convo.New(&convo.Conf{
-		Logger:   lRoot.WithBreadcrumb("convo"),
-		NatsConn: nc,
+	convoSvc, err := convo.New(ctx, &convo.Conf{
+		Logger:  lRoot.WithBreadcrumb("convo"),
+		Storage: store,
 	})
 	if err != nil {
 		return fmt.Errorf("new convo: %w", err)
 	}
 	core.Run(ctx, cleanShutdown, convoSvc)
 
-	games, err := hnefatafl.New(ctx, nc)
+	games, err := hnefatafl.New(ctx, store)
 	if err != nil {
 		return fmt.Errorf("start hnefatafl: %w", err)
 	}
@@ -270,7 +263,7 @@ func run(
 						appName: conf.AppName,
 					}
 					// convo_message.0442bf5b-10c8-482f-9d0b-769c3f2e3f3a
-					if err := convoApi.MessagePub(nc, convoApi.Message{
+					if err := convoApi.MessagePub(ctx, nc, convoApi.Message{
 						User:        "test",
 						Content:     "now: " + msg.time.Format("2006-01-02 15:04:05") + "\nin " + msg.region + "\nby " + msg.appName,
 						Room:        "0442bf5b-10c8-482f-9d0b-769c3f2e3f3a",

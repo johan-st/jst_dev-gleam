@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	ns "github.com/nats-io/nats-server/v2/server"
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/micro"
 
+	"jst_dev/server/internal/testnats"
 	"jst_dev/server/jst_log"
+	"jst_dev/server/talk"
 	"jst_dev/server/who"
 	"jst_dev/server/who/api"
 )
@@ -47,25 +47,7 @@ func TestLocalOrigins(t *testing.T) {
 }
 
 func TestLoginHTTP(t *testing.T) {
-	s, err := ns.NewServer(&ns.Options{
-		DontListen: true, JetStream: true, StoreDir: t.TempDir(), NoSigs: true, NoLog: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	go s.Start()
-	defer func() {
-		s.Shutdown()
-		s.WaitForShutdown()
-	}()
-	if !s.ReadyForConnections(5 * time.Second) {
-		t.Fatal("NATS did not start")
-	}
-	nc, err := nats.Connect(nats.DefaultURL, nats.InProcessServer(s))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer nc.Close()
+	s, nc := testnats.Start(t)
 	logs, err := nc.SubscribeSync("log.test.>")
 	if err != nil {
 		t.Fatal(err)
@@ -75,8 +57,12 @@ func TestLoginHTTP(t *testing.T) {
 	const secret = "test-only-signing-key"
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	store, err := talk.NewStorage(nc, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
 	service, err := who.New(ctx, &who.Conf{
-		Logger: l, NatsConn: nc, JwtSecret: []byte(secret),
+		Logger: l, Storage: store, JwtSecret: []byte(secret),
 		Pepper: base64.StdEncoding.EncodeToString(make([]byte, 32)),
 	})
 	if err != nil {
@@ -90,13 +76,7 @@ func TestLoginHTTP(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for !s.GlobalAccount().SubscriptionInterest("svc.who.auth.login") {
-		if time.Now().After(deadline) {
-			t.Fatal("who service not ready")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testnats.WaitForSubject(t, s, "svc.who.auth.login")
 	request := func(subject string, data any, wantCode string) {
 		t.Helper()
 		body, err := json.Marshal(data)
@@ -135,7 +115,7 @@ func TestLoginHTTP(t *testing.T) {
 	create := api.UserCreateRequest{Username: "test", Email: "test@example.com", Password: "sample-one"}
 	request("create", create, "")
 	// A second worker joining the same KV must see the account immediately.
-	reader, err := who.NewUserRepo(ctx, nc, l)
+	reader, err := who.NewUserRepo(ctx, store, l)
 	if err != nil {
 		t.Fatal(err)
 	}

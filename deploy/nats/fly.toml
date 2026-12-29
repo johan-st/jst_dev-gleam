@@ -1,0 +1,52 @@
+# Separate app. Deploy only from deploy/nats, never against jst-dev.
+app = "jst-dev-nats"
+primary_region = "arn"
+kill_signal = "SIGTERM"
+kill_timeout = "60s"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[deploy]
+  strategy = "rolling"
+  max_unavailable = 1
+
+# Each group owns one Machine and one volume. Arguments are its two peers.
+[processes]
+  n1 = "n2 n3"
+  n2 = "n1 n3"
+  n3 = "n1 n2"
+
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 1
+  memory = "1gb"
+
+[[mounts]]
+  processes = ["n1"]
+  source = "jetstream_n1"
+  destination = "/data"
+  initial_size = "10GB"
+
+[[mounts]]
+  processes = ["n2"]
+  source = "jetstream_n2"
+  destination = "/data"
+  initial_size = "10GB"
+
+[[mounts]]
+  processes = ["n3"]
+  source = "jetstream_n3"
+  destination = "/data"
+  initial_size = "10GB"
+
+[[restart]]
+  policy = "always"
+
+# No Fly Proxy services or public listeners. Clients use the private network.
+[checks.client]
+  type = "tcp"
+  port = 4222
+  interval = "15s"
+  timeout = "3s"
+  grace_period = "45s"

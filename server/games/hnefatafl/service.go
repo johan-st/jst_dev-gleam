@@ -15,6 +15,7 @@ import (
 
 	"jst_dev/server/games/hnefatafl/api"
 	"jst_dev/server/games/hnefatafl/rules"
+	"jst_dev/server/talk"
 )
 
 // Service owns the private event stream and the NATS command handlers.
@@ -26,12 +27,8 @@ type Service struct {
 
 // New opens durable storage. Refuse new writes at capacity instead of evicting
 // earlier positions needed for game recovery and repetition detection.
-func New(ctx context.Context, nc *nats.Conn) (*Service, error) {
-	js, err := jetstream.New(nc)
-	if err != nil {
-		return nil, err
-	}
-	stream, err := js.CreateOrUpdateStream(ctx, jetstream.StreamConfig{
+func New(ctx context.Context, store *talk.Storage) (*Service, error) {
+	stream, err := store.EnsureStream(ctx, jetstream.StreamConfig{
 		Name:      "GAMES_HNEFATAFL",
 		Subjects:  []string{subject + "*"},
 		Storage:   jetstream.FileStorage,
@@ -42,7 +39,7 @@ func New(ctx context.Context, nc *nats.Conn) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Service{nc: nc, js: js, stream: stream}, nil
+	return &Service{nc: store.JS.Conn(), js: store.JS, stream: stream}, nil
 }
 
 // Name implements core.Service.

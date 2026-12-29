@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"jst_dev/server/core"
 	"jst_dev/server/jst_log"
+	"jst_dev/server/talk"
 	"jst_dev/server/who/api"
 )
 
@@ -51,10 +51,10 @@ type userRepo struct {
 
 // NewUserRepo initializes and returns a UserRepo backed by a JetStream key-value store.
 // Returns an error if the key-value store cannot be set up.
-func NewUserRepo(ctx context.Context, nc *nats.Conn, l *jst_log.Logger) (*userRepo, error) {
+func NewUserRepo(ctx context.Context, store *talk.Storage, l *jst_log.Logger) (*userRepo, error) {
 	l = l.WithBreadcrumb("new")
 	l.Debug("creating user repo kv")
-	kv, err := setupUserKV(ctx, nc)
+	kv, err := setupUserKV(ctx, store)
 	if err != nil {
 		return nil, fmt.Errorf("repo setup: %w", err)
 	}
@@ -180,12 +180,8 @@ func (ur *userRepo) GetByUsername(username string) (UserRepoValue, error) {
 // setupUserKV initializes and returns a JetStream key-value store bucket named "who_users" for storing users in JSON format.
 // The bucket is configured with a 1MB maximum value size, 64 history entries, and file storage.
 // Returns the created key-value store or an error if initialization fails.
-func setupUserKV(ctx context.Context, nc *nats.Conn) (jetstream.KeyValue, error) {
-	js, err := jetstream.New(nc)
-	if err != nil {
-		return nil, fmt.Errorf("jetstream new: %w", err)
-	}
-	kv, err := js.CreateOrUpdateKeyValue(ctx, jetstream.KeyValueConfig{
+func setupUserKV(ctx context.Context, store *talk.Storage) (jetstream.KeyValue, error) {
+	kv, err := store.EnsureBucket(ctx, jetstream.KeyValueConfig{
 		Bucket:       "who_users",
 		Description:  "who users by id",
 		MaxValueSize: 1024 * 1024 * 1,  // 1 MB

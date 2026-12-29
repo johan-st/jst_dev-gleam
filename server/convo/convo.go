@@ -17,6 +17,7 @@ import (
 	"jst_dev/server/convo/api"
 	"jst_dev/server/core"
 	"jst_dev/server/jst_log"
+	"jst_dev/server/talk"
 	whoApi "jst_dev/server/who/api"
 )
 
@@ -32,8 +33,8 @@ func (c *Convo) Name() string {
 }
 
 type Conf struct {
-	Logger   *jst_log.Logger
-	NatsConn *nats.Conn
+	Logger  *jst_log.Logger
+	Storage *talk.Storage
 }
 
 // Helper functions to convert between old and new data types
@@ -48,56 +49,36 @@ func repoValueToRoom(rv RoomRepoValue) api.Room {
 	return rv.Room
 }
 
-func New(c *Conf) (core.Service, error) {
+// New opens both stores before the HTTP server can accept chat messages.
+func New(ctx context.Context, c *Conf) (core.Service, error) {
 	if c.Logger == nil {
 		return nil, fmt.Errorf("logger can not be nil")
 	}
-	if c.NatsConn == nil {
-		return nil, fmt.Errorf("nats conn can not be nil")
+	if c.Storage == nil {
+		return nil, fmt.Errorf("storage cannot be nil")
 	}
-
-	return &Convo{
-		nc: c.NatsConn,
-		l:  c.Logger,
-	}, nil
-}
-
-func (c *Convo) Run(ctx context.Context) error {
-	// Initialize service (set up routes, endpoints, connections, etc.)
-	if c.nc.Status() != nats.CONNECTED {
-		return fmt.Errorf("nats connection not connected: %s", c.nc.Status())
-	}
-	if ctx == nil {
-		return fmt.Errorf("context is nil")
-	}
-	c.ctx = ctx
-
-	// Initialize room repository
-	roomRepo, err := newRoomRepo(ctx, c.nc, c.l)
+	roomRepo, err := newRoomRepo(ctx, c.Storage, c.Logger)
 	if err != nil {
-		return fmt.Errorf("failed to create room repo: %w", err)
-	}
-	c.roomRepo = roomRepo
-
-	// Initialize JetStream for message streams
-	js, err := jetstream.New(c.nc)
-	if err != nil {
-		return fmt.Errorf("failed to get JetStream context: %w", err)
+		return nil, fmt.Errorf("failed to create room repo: %w", err)
 	}
 
 	// Create/Update stream for conversation messages per room: convo_message.<room>
 	streamConf := jetstream.StreamConfig{
-		Name:        "convo_message",
+		Name:        api.MessageStream,
 		Description: "conversation messages per room",
-		Subjects:    []string{"convo_message.*"},
+		Subjects:    []string{api.MessageStream + ".*"},
 		Storage:     jetstream.FileStorage,
 		MaxAge:      7 * 24 * time.Hour,
 		MaxBytes:    1024 * 1024 * 50, // 50 MB
 	}
-	if _, err := js.CreateOrUpdateStream(ctx, streamConf); err != nil {
-		return fmt.Errorf("create/update stream %s: %w", streamConf.Name, err)
+	if _, err := c.Storage.EnsureStream(ctx, streamConf); err != nil {
+		return nil, fmt.Errorf("create/update stream %s: %w", streamConf.Name, err)
 	}
+	return &Convo{roomRepo: roomRepo, nc: c.Storage.JS.Conn(), l: c.Logger}, nil
+}
 
+func (c *Convo) Run(ctx context.Context) error {
+	c.ctx = ctx
 	svcMetadata := map[string]string{}
 	svcMetadata["location"] = "unknown"
 	svcMetadata["environment"] = "development"

@@ -2,15 +2,68 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"log"
+	"strings"
 	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
 
 	"jst_dev/server/talk"
 )
 
+const synadiaURL = "tls://connect.ngs.global"
+
+type natsConfig struct {
+	URL      string
+	Auth     nats.Option
+	Replicas int
+}
+
+// Keep Synadia credentials independent of the standalone server's user seed.
+// Staging the new seed alone must never switch the running app.
+func loadNATSConfig(getenv func(string) string, embedded bool) (natsConfig, error) {
+	cfg := natsConfig{Replicas: 1}
+	if embedded {
+		return cfg, nil
+	}
+	cfg.URL = strings.TrimSpace(getenv("NATS_URL"))
+	if cfg.URL == "" {
+		cfg.URL = synadiaURL
+	}
+	if seed := getenv("NATS_USER_SEED"); cfg.URL != synadiaURL && seed != "" {
+		key, err := nkeys.FromSeed([]byte(seed))
+		if err != nil {
+			return natsConfig{}, fmt.Errorf("invalid NATS_USER_SEED")
+		}
+		pub, err := key.PublicKey()
+		if err != nil || !nkeys.IsValidPublicUserKey(pub) {
+			return natsConfig{}, fmt.Errorf("NATS_USER_SEED must be a user key")
+		}
+		cfg.Auth = nats.Nkey(pub, key.Sign)
+		cfg.Replicas = 3
+	} else {
+		jwt, seed := getenv("NATS_JWT"), getenv("NATS_NKEY")
+		if jwt == "" || seed == "" {
+			return natsConfig{}, fmt.Errorf("NATS_JWT and NATS_NKEY are required for JWT authentication")
+		}
+		cfg.Auth = nats.UserJWTAndSeed(jwt, seed)
+	}
+	switch getenv("NATS_REPLICAS") {
+	case "":
+	case "1":
+		cfg.Replicas = 1
+	case "3":
+		cfg.Replicas = 3
+	default:
+		return natsConfig{}, fmt.Errorf("NATS_REPLICAS must be 1 or 3")
+	}
+	return cfg, nil
+}
+
 type GlobalConfig struct {
-	NatsJWT      string
-	NatsNKEY     string
+	NATS         natsConfig
 	WebJwtSecret string
 	Pepper       string
 	WebPort      string
@@ -48,14 +101,9 @@ func loadConf(getenv func(string) string) (*GlobalConfig, error) {
 	flag.BoolVar(&debugMode, "debug", false, "enable debug mode")
 	flag.Parse()
 
-	envNatsJwt := getenv("NATS_JWT")
-	if envNatsJwt == "" {
-		log.Fatalf("missing env-var: NATS_JWT")
-	}
-
-	envNatsNkey := getenv("NATS_NKEY")
-	if envNatsNkey == "" {
-		log.Fatalf("missing env-var: NKEY")
+	natsCfg, err := loadNATSConfig(getenv, natsEmbedded)
+	if err != nil {
+		return nil, err
 	}
 
 	envJwtSecret := getenv("JWT_SECRET")
@@ -92,8 +140,7 @@ func loadConf(getenv func(string) string) (*GlobalConfig, error) {
 	// envNtfyToken := getenv("NTFY_TOKEN")
 
 	conf := &GlobalConfig{
-		NatsJWT:      envNatsJwt,
-		NatsNKEY:     envNatsNkey,
+		NATS:         natsCfg,
 		WebJwtSecret: envJwtSecret,
 		Pepper:       envPepper,
 		WebPort:      envPort,

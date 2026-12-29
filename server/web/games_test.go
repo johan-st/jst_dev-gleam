@@ -20,6 +20,7 @@ import (
 	"jst_dev/server/games/hnefatafl"
 	"jst_dev/server/games/hnefatafl/api"
 	"jst_dev/server/games/hnefatafl/rules"
+	"jst_dev/server/talk"
 )
 
 func testGameServer(t *testing.T, dir string) *httptest.Server {
@@ -55,8 +56,12 @@ func gameServerWithLimit(t *testing.T, dir string, maxSubs int) (*httptest.Serve
 			}
 		}
 	})
+	store, err := talk.NewStorage(nc, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for range 2 {
-		svc, err := hnefatafl.New(ctx, nc)
+		svc, err := hnefatafl.New(ctx, store)
 		if err != nil {
 			t.Fatal(err)
 		}

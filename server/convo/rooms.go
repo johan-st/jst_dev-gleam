@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"jst_dev/server/convo/api"
 	"jst_dev/server/core"
 	"jst_dev/server/jst_log"
+	"jst_dev/server/talk"
 )
 
 // --- ROOM VALUE ---
@@ -41,8 +41,8 @@ func (r RoomRepoValue) FromBytes(value []byte) (RoomRepoValue, error) {
 
 // newRoomRepo initializes and returns a RoomRepo backed by a JetStream key-value store.
 // Returns an error if the key-value store cannot be set up.
-func newRoomRepo(ctx context.Context, nc *nats.Conn, l *jst_log.Logger) (core.Repo[RoomRepoValue], error) {
-	kv, err := setupRoomKV(ctx, nc)
+func newRoomRepo(ctx context.Context, store *talk.Storage, l *jst_log.Logger) (core.Repo[RoomRepoValue], error) {
+	kv, err := setupRoomKV(ctx, store)
 	if err != nil {
 		return nil, fmt.Errorf("repo setup: %w", err)
 	}
@@ -60,12 +60,8 @@ func newRoomRepo(ctx context.Context, nc *nats.Conn, l *jst_log.Logger) (core.Re
 // setupRoomKV initializes and returns a JetStream key-value store bucket named "convo_room" for storing rooms in JSON format.
 // The bucket is configured with a 16KB maximum value size, 32 history entries, and file storage.
 // Returns the created key-value store or an error if initialization fails.
-func setupRoomKV(ctx context.Context, nc *nats.Conn) (jetstream.KeyValue, error) {
-	js, err := jetstream.New(nc)
-	if err != nil {
-		return nil, fmt.Errorf("jetstream new: %w", err)
-	}
-	kv, err := js.CreateOrUpdateKeyValue(ctx, jetstream.KeyValueConfig{
+func setupRoomKV(ctx context.Context, store *talk.Storage) (jetstream.KeyValue, error) {
+	kv, err := store.EnsureBucket(ctx, jetstream.KeyValueConfig{
 		Bucket:       "convo_room",
 		Description:  "conversation rooms by id",
 		MaxValueSize: 1024 * 16,        // 16 KB per value

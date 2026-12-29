@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"jst_dev/server/core"
 	"jst_dev/server/jst_log"
+	"jst_dev/server/talk"
 )
 
 type GrantsEngine struct {
@@ -66,15 +66,16 @@ const (
 	DomainArticle Domain = "article"
 )
 
-func NewGrantsEngine(ctx context.Context, nc *nats.Conn, l *jst_log.Logger) (*GrantsEngine, error) {
+// NewGrantsEngine opens the grants bucket with the application storage policy.
+func NewGrantsEngine(ctx context.Context, store *talk.Storage, l *jst_log.Logger) (*GrantsEngine, error) {
 	if l == nil {
 		return nil, fmt.Errorf("logger can not be nil")
 	}
-	if nc == nil {
-		return nil, fmt.Errorf("nats conn can not be nil")
+	if store == nil {
+		return nil, fmt.Errorf("storage cannot be nil")
 	}
 
-	kv, err := setupGrantsKV(ctx, nc)
+	kv, err := setupGrantsKV(ctx, store)
 	if err != nil {
 		return nil, fmt.Errorf("setup grants kv: %w", err)
 	}
@@ -92,13 +93,10 @@ func NewGrantsEngine(ctx context.Context, nc *nats.Conn, l *jst_log.Logger) (*Gr
 	return &ge, nil
 }
 
-func setupGrantsKV(ctx context.Context, nc *nats.Conn) (jetstream.KeyValue, error) {
-	js, err := jetstream.New(nc)
-	if err != nil {
-		return nil, fmt.Errorf("jetstream new: %w", err)
-	}
-	kv, err := js.CreateOrUpdateKeyValue(ctx, jetstream.KeyValueConfig{
+func setupGrantsKV(ctx context.Context, store *talk.Storage) (jetstream.KeyValue, error) {
+	kv, err := store.EnsureBucket(ctx, jetstream.KeyValueConfig{
 		Bucket:       "grants",
+		Storage:      jetstream.FileStorage,
 		Description:  "grants in json format",
 		MaxValueSize: 1024 * 5,         // 5 KB
 		MaxBytes:     1024 * 1024 * 50, // 50 MB,
