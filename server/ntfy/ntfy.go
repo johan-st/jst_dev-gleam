@@ -64,6 +64,7 @@ func NewWithConfig(ctx context.Context, nc *nats.Conn, l *jst_log.Logger, ntfySe
 	}
 	topics, err := js.CreateOrUpdateKeyValue(ctx, jetstream.KeyValueConfig{
 		Bucket:      "ntfy",
+		MaxBytes:    8 << 20,
 		Description: "Private notification preferences by user ID",
 		Storage:     jetstream.FileStorage,
 		History:     1,

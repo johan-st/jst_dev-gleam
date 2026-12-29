@@ -19,6 +19,21 @@ import (
 	"jst_dev/server/ntfy/api"
 )
 
+func TestPreferencesStorageLimit(t *testing.T) {
+	nc := setup(t, "http://localhost")
+	js, err := nc.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := js.StreamInfo("KV_ntfy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Config.MaxBytes != 8<<20 {
+		t.Fatalf("notification storage limit = %d, want 8 MiB", info.Config.MaxBytes)
+	}
+}
+
 func TestNtfy(t *testing.T) {
 	var sent atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
