@@ -266,3 +266,17 @@ pub fn replay_picker_uses_the_requested_round_before_the_socket_replies_test() {
   game.selected_round(reviewing, replay) |> should.equal(1)
   game.selected_round(send(reviewing, game.Live), replay) |> should.equal(3)
 }
+
+pub fn changed_session_clears_the_board_before_rechecking_test() {
+  let opened = game.init("ABCD2345", None) |> send(snapshot(start))
+  let next = game.clear_session(game.Model(..opened, links_open: True, online: True))
+  next.auth |> should.equal(session.Pending)
+  next.id |> should.equal(opened.id)
+  next.room |> should.equal(None)
+  next.online |> should.be_false
+  next.links_open |> should.be_false
+  game.can_open(next) |> should.be_false
+  game.allowed(next, "move") |> should.be_false
+  let invitation = game.init("ABCD2345", Some("join=secret"))
+  game.clear_session(invitation).invited |> should.be_true
+}

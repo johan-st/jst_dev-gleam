@@ -204,6 +204,18 @@ pub fn init(id: String, fragment: Option(String)) -> Model {
   )
 }
 
+/// Drop the prior seat and board while the browser checks a changed session.
+/// Retain the current route so the verified session can reconnect.
+pub fn clear_session(model: Model) -> Model {
+  Model(
+    ..init(model.id, None),
+    auth: session.Pending,
+    invited: model.invited,
+    watch_link: model.watch_link,
+    last_room: "",
+  )
+}
+
 /// Signed-in controls reflect the session's Scion hints. Guest sessions have a
 /// separate, game-only grant. The gateway checks both on every command.
 pub fn allowed(model: Model, action: String) -> Bool {

@@ -657,7 +657,15 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           login_loading: False,
           profile_menu_open: False,
         ))
-      #(next, effect.batch([effect.map(chat.stop(), ChatMsg), request]))
+      // Starting a pending game closes the old socket without reconnecting.
+      #(
+        next,
+        effect.batch([
+          effect.map(chat.stop(), ChatMsg),
+          effect.map(game.start(next.game), GameMsg),
+          request,
+        ]),
+      )
     }
     AuthLogoutResponse(Ok(_)) -> session_changed(model, session.Unauthenticated)
     AuthLogoutResponse(Error(_)) -> set_session(model, session.Unauthenticated)
@@ -1655,7 +1663,7 @@ fn clear_user_forms(model: Model) -> Model {
       short_url_save: Ready,
       notification_form_message: "",
       delete_confirmation: None,
-      game: game.Model(..model.game, links_open: False),
+      game: game.clear_session(model.game),
     ),
   )
 }
