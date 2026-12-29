@@ -1462,6 +1462,7 @@ func handleShortUrlRedirect(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 		traceCtx := tracing.Detach(r.Context())
 		go func() {
 			accessReq := shortUrlApi.ShortUrlAccessRequest{
+				ID:        shortUrl.ID,
 				ShortCode: shortCode,
 			}
 			accessReqBytes, err := json.Marshal(accessReq)

@@ -64,7 +64,7 @@ func accessSite(t *testing.T) (*httpServer, Management, string) {
 		cancel()
 		t.Fatal(err)
 	}
-	urls, err := urlShort.New(ctx, &urlShort.Conf{NatsConn: nc, Logger: logger})
+	urls, err := urlShort.New(ctx, &urlShort.Conf{NatsConn: nc, Logger: logger, Store: "kv"})
 	if err != nil {
 		cancel()
 		t.Fatal(err)

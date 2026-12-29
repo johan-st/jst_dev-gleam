@@ -3,6 +3,7 @@ package urlShort
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/nats-io/nats.go"
@@ -64,7 +65,11 @@ func setupShortUrlKV(ctx context.Context, nc *nats.Conn) (jetstream.KeyValue, er
 	if err != nil {
 		return nil, fmt.Errorf("jetstream new: %w", err)
 	}
-	kv, err := js.CreateOrUpdateKeyValue(ctx, jetstream.KeyValueConfig{
+	kv, err := js.KeyValue(ctx, "url_short")
+	if !errors.Is(err, jetstream.ErrBucketNotFound) {
+		return kv, err
+	}
+	kv, err = js.CreateKeyValue(ctx, jetstream.KeyValueConfig{
 		Bucket:       "url_short",
 		Description:  "short url mappings",
 		MaxValueSize: 1 * 1024,         // 1 KB

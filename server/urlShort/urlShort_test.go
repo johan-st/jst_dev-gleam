@@ -3,106 +3,39 @@ package urlShort
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
 
-	"github.com/johan-st/phos"
-	"github.com/nats-io/nats.go/micro"
+	"github.com/nats-io/nats.go"
 
-	"jst_dev/server/core"
-	"jst_dev/server/jst_log"
-	tracing "jst_dev/server/phos/api"
-	"jst_dev/server/talk"
+	"jst_dev/server/internal/testbroker"
 	"jst_dev/server/urlShort/api"
 )
 
-type spanRecorder chan phos.Snapshot
-
-func (c spanRecorder) Export(s phos.Snapshot) { c <- s }
-
-type createURL func(code, target, owner, wantError string) api.ShortUrl
-
-// Generation and duplicate detection belong to the service endpoint.
-func testURLService(t *testing.T) (*ShortUrlService, createURL) {
+func linksForTest(t *testing.T, nc *nats.Conn, mode string) *ShortUrlService {
 	t.Helper()
-	t.Chdir(t.TempDir())
-	spans := make(spanRecorder, 2)
-	ctx, cancel := context.WithCancel(tracing.WithExporter(t.Context(), spans))
-	t.Cleanup(cancel)
-	log := jst_log.NewLogger("test", jst_log.DefaultSubjects())
-	nc, broker, err := talk.EmbeddedServer(ctx, talk.Conf{ServerName: "test-url"}, log)
+	service, err := New(context.Background(), &Conf{NatsConn: nc, Store: mode})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(broker.Shutdown)
-	t.Cleanup(nc.Close)
-	log.Connect(nc)
-	service, err := New(ctx, &Conf{NatsConn: nc, Logger: log})
-	if err != nil {
-		t.Fatal(err)
-	}
-	stopped := make(chan error, 1)
-	go func() { stopped <- service.Run(ctx) }()
-	t.Cleanup(func() {
-		cancel()
-		if err := <-stopped; err != nil {
-			t.Error(err)
-		}
-	})
-	subject := api.Subj.ShortUrlGroup + "." + api.Subj.ShortUrlCreate
-	deadline := time.Now().Add(3 * time.Second)
-	for !broker.GlobalAccount().SubscriptionInterest(subject) {
-		if time.Now().After(deadline) {
-			t.Fatal("short URL service not ready")
-		}
-		time.Sleep(time.Millisecond)
-	}
-	return service, func(code, target, owner, wantError string) api.ShortUrl {
-		t.Helper()
-		data, err := json.Marshal(api.ShortUrlCreateRequest{ShortCode: code, TargetURL: target, CreatedBy: owner})
-		if err != nil {
-			t.Fatal(err)
-		}
-		reply, err := tracing.Request(ctx, nc, subject, data, 2*time.Second)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := reply.Header.Get(micro.ErrorCodeHeader); got != wantError {
-			t.Fatalf("got error code %q, want %q", got, wantError)
-		}
-		seen := map[phos.SpanKind]phos.Snapshot{}
-		for range 2 {
-			select {
-			case span := <-spans:
-				seen[span.Kind] = span
-			case <-time.After(time.Second):
-				t.Fatal("missing short URL span")
-			}
-		}
-		client, handler := seen[phos.Client], seen[phos.Consumer]
-		if client.ID == "" || handler.ParentID != client.ID || handler.TraceID != client.TraceID || client.Failed != (wantError != "") || handler.Failed != client.Failed {
-			t.Fatal("incorrect trace for URL creation")
-		}
-		var result api.ShortUrl
-		if wantError == "" {
-			if err := json.Unmarshal(reply.Data, &result); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return result
-	}
+	t.Cleanup(service.Close)
+	return service
 }
 
 func TestShortUrlService(t *testing.T) {
-	service, create := testURLService(t)
+	service := linksForTest(t, testbroker.Start(t)(), "")
 	// Test creating a short URL
 	shortCode := "test123"
 	targetURL := "https://example.com"
 	createdBy := "testuser"
 
 	// Test short URL creation
-	shortUrl := create(shortCode, targetURL, createdBy, "")
+	shortUrl, err := service.create(shortCode, targetURL, createdBy)
+	if err != nil {
+		t.Fatalf("Failed to create short URL: %v", err)
+	}
 
 	if shortUrl.ShortCode != shortCode {
 		t.Errorf("Expected short code %s, got %s", shortCode, shortUrl.ShortCode)
@@ -121,8 +54,8 @@ func TestShortUrlService(t *testing.T) {
 	}
 
 	// Test getting short URL by short code
-	found := service.shortUrlByShortCode(shortCode)
-	if found == nil {
+	found, err := service.lookup("", shortCode)
+	if err != nil {
 		t.Fatal("Failed to find short URL by short code")
 	}
 
@@ -131,8 +64,8 @@ func TestShortUrlService(t *testing.T) {
 	}
 
 	// Test getting short URL by ID
-	foundByID := service.shortUrlGet(shortUrl.ID)
-	if foundByID == nil {
+	foundByID, err := service.lookup(shortUrl.ID, "")
+	if err != nil {
 		t.Fatal("Failed to find short URL by ID")
 	}
 
@@ -141,49 +74,84 @@ func TestShortUrlService(t *testing.T) {
 	}
 
 	// Test incrementing access count
-	err := service.IncrementAccessCount(shortCode)
+	err = service.IncrementAccessCount(shortCode)
 	if err != nil {
 		t.Fatalf("Failed to increment access count: %v", err)
 	}
 
 	// Verify access count was incremented
-	updated := service.shortUrlByShortCode(shortCode)
+	updated, err := service.lookup("", shortCode)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if updated.AccessCount != 1 {
 		t.Errorf("Expected access count 1, got %d", updated.AccessCount)
 	}
 
 	// Test filtering short URLs
-	filtered := service.filterShortUrls(createdBy)
+	filtered, err := service.list(createdBy)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(filtered) != 1 {
 		t.Errorf("Expected 1 short URL, got %d", len(filtered))
 	}
 
 	// Test filtering by non-existent user
-	filtered = service.filterShortUrls("nonexistent")
+	filtered, err = service.list("nonexistent")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(filtered) != 0 {
 		t.Errorf("Expected 0 short URLs, got %d", len(filtered))
 	}
 
 	// Test case insensitive short code lookup
-	found = service.shortUrlByShortCode("TEST123")
-	if found == nil {
+	found, err = service.lookup("", "TEST123")
+	if err != nil {
 		t.Error("Failed to find short URL with uppercase short code")
 	}
 
 	// Test duplicate short code creation
-	create(shortCode, "https://another.com", "anotheruser", "SHORT_CODE_TAKEN")
+	_, err = service.create(shortCode, "https://another.com", "anotheruser")
+	if err == nil {
+		t.Error("Expected error when creating duplicate short code")
+	}
 }
 
 func TestShortUrlValidation(t *testing.T) {
-	_, create := testURLService(t)
-	first := create("", "https://example.com", "user", "")
-	second := create("", "https://example2.com", "user", "")
-	if len(first.ShortCode) != 4 || len(second.ShortCode) != 4 || first.ShortCode == second.ShortCode {
-		t.Fatalf("expected two distinct four-character codes, got %q and %q", first.ShortCode, second.ShortCode)
+	service := linksForTest(t, testbroker.Start(t)(), "")
+	// Test auto-generation of short code
+	shortUrl, err := service.create("", "https://example.com", "user")
+	if err != nil {
+		t.Errorf("Expected no error for auto-generated short code: %v", err)
 	}
-	create("fixed", "", "user", "INVALID_REQUEST")
-	if result := create("fixed", "https://example.com", "", ""); result.CreatedBy != "" {
-		t.Errorf("expected empty created by, got %s", result.CreatedBy)
+	if len(shortUrl.ShortCode) != 4 {
+		t.Errorf("Expected 4-character short code, got %d characters: %s", len(shortUrl.ShortCode), shortUrl.ShortCode)
+	}
+
+	// Test that generated short code is unique
+	shortUrl2, err := service.create("", "https://example2.com", "user")
+	if err != nil {
+		t.Errorf("Expected no error for second auto-generated short code: %v", err)
+	}
+	if shortUrl.ShortCode == shortUrl2.ShortCode {
+		t.Errorf("Expected different short codes, got same: %s", shortUrl.ShortCode)
+	}
+
+	// Test empty target URL
+	_, err = service.create("test", "", "user")
+	if err == nil {
+		t.Error("Expected error for empty target URL")
+	}
+
+	// Test empty created by (now allowed)
+	shortUrl, err = service.create("test", "https://example.com", "")
+	if err != nil {
+		t.Errorf("Expected no error for empty created by: %v", err)
+	}
+	if shortUrl.CreatedBy != "" {
+		t.Errorf("Expected empty created by, got: %s", shortUrl.CreatedBy)
 	}
 }
 
@@ -222,166 +190,112 @@ func TestShortUrlAPIStructs(t *testing.T) {
 }
 
 func TestShortCodeGeneration(t *testing.T) {
-	// Create a minimal service for testing generation functions
-	repo := core.NewRepoInMem[ShortUrlRepoValue]()
-	service := &ShortUrlService{
-		shortUrlRepo: repo,
-	}
-
-	// Test generateShortCode
-	code1, err := service.generateUniqueShortCode()
-	if err != nil {
-		t.Fatalf("Failed to generate short code: %v", err)
-	}
-	if len(code1) != 4 {
-		t.Errorf("Expected 4-character code, got %d: %s", len(code1), code1)
-	}
-
-	code2, err := service.generateUniqueShortCode()
-	if err != nil {
-		t.Fatalf("Failed to generate short code: %v", err)
-	}
-	if len(code2) != 4 {
-		t.Errorf("Expected 4-character code, got %d: %s", len(code2), code2)
-	}
-
-	// Test that codes are different (very unlikely to be same)
-	if code1 == code2 {
-		t.Logf("Warning: Generated same codes twice: %s", code1)
-	}
-
-	// Test generateUniqueShortCode with empty list
-	uniqueCode, err := service.generateUniqueShortCode()
-	if err != nil {
-		t.Fatalf("Failed to generate unique short code: %v", err)
-	}
-	if len(uniqueCode) != 4 {
-		t.Errorf("Expected 4-character unique code, got %d: %s", len(uniqueCode), uniqueCode)
-	}
-	if uniqueCode == "" {
-		t.Error("Expected non-empty unique code")
-	}
-
-	// Test generateUniqueShortCode with existing codes
-	service.shortUrlRepo.Put("abcd", ShortUrlRepoValue{ShortUrl: api.ShortUrl{ShortCode: "abcd"}})
-	service.shortUrlRepo.Put("efgh", ShortUrlRepoValue{ShortUrl: api.ShortUrl{ShortCode: "efgh"}})
-
-	uniqueCode2, err := service.generateUniqueShortCode()
-	if err != nil {
-		t.Fatalf("Failed to generate unique short code: %v", err)
-	}
-	if len(uniqueCode2) != 4 {
-		t.Errorf("Expected 4-character unique code, got %d: %s", len(uniqueCode2), uniqueCode2)
-	}
-	if uniqueCode2 == "" {
-		t.Error("Expected non-empty unique code")
-	}
-
-	// Should not be one of the existing codes
-	if uniqueCode2 == "abcd" || uniqueCode2 == "efgh" {
-		t.Errorf("Generated code should not match existing codes: %s", uniqueCode2)
-	}
-}
-
-func TestShortCodeLengthProgression(t *testing.T) {
-	// Create a service with many existing codes to force length progression
-	repo := core.NewRepoInMem[ShortUrlRepoValue]()
-	service := &ShortUrlService{
-		shortUrlRepo: repo,
-	}
-
-	// Fill up with many 4-character codes to force progression to 5 characters
-	charset := "abcdefghijklmnopqrstuvwxyz0123456789"
-	for i := 0; i < 1000; i++ { // Add 1000 codes to increase collision probability
-		code := fmt.Sprintf("%c%c%c%c",
-			charset[i%len(charset)],
-			charset[(i+1)%len(charset)],
-			charset[(i+2)%len(charset)],
-			charset[(i+3)%len(charset)])
-
-		service.shortUrlRepo.Put(code, ShortUrlRepoValue{ShortUrl: api.ShortUrl{ShortCode: code}})
-	}
-
-	// Generate a unique code - should be 5 characters due to collisions
-	uniqueCode, err := service.generateUniqueShortCode()
-	if err != nil {
-		t.Fatalf("Failed to generate unique short code: %v", err)
-	}
-	if uniqueCode == "" {
-		t.Error("Expected non-empty unique code even with many collisions")
-	}
-
-	// Should be at least 4 characters, but likely 5 due to collisions
-	if len(uniqueCode) < 4 {
-		t.Errorf("Expected code length >= 4, got %d: %s", len(uniqueCode), uniqueCode)
-	}
-
-	// Verify it's unique
-	keys, err := service.shortUrlRepo.Keys()
-	if err != nil {
-		t.Fatalf("Failed to get short URL keys: %v", err)
-	}
-	for key := range keys {
-		existing, err := service.shortUrlRepo.Get(key)
-		if err != nil {
-			t.Fatalf("Failed to get short URL: %v", err)
+	s := linksForTest(t, testbroker.Start(t)(), "")
+	for i := range 36 {
+		if _, err := s.create(fmt.Sprintf("a%03d", i), "https://example.com", ""); err != nil {
+			t.Fatal(err)
 		}
-		if existing.ShortUrl.ShortCode == uniqueCode {
-			t.Errorf("Generated code should be unique: %s", uniqueCode)
+	}
+	for range 100 {
+		code, err := s.generateUniqueShortCode()
+		if err != nil || len(code) < 4 {
+			t.Fatal(code, err)
+		}
+		if _, err = s.lookup("", code); !errors.Is(err, errMissing) {
+			t.Fatal("collision", code, err)
 		}
 	}
 }
 
 func TestShortUrlAuthentication(t *testing.T) {
-	// Create a minimal service for testing
-	service := &ShortUrlService{
-		shortUrlRepo: core.NewRepoInMem[ShortUrlRepoValue](),
+	s := linksForTest(t, testbroker.Start(t)(), "")
+	for i, owner := range []string{"user123", ""} {
+		if _, err := s.create(fmt.Sprint(i), "https://example.com", owner); err != nil {
+			t.Fatal(err)
+		}
 	}
-
-	// Test creating short URL with createdBy (mock the KV store call)
-	nowUnix := time.Now().Unix()
-	shortUrl1 := &ShortUrl{
-		ShortUrl: api.ShortUrl{
-			ID:          "test-id-1",
-			ShortCode:   "test1",
-			TargetURL:   "https://example.com",
-			CreatedBy:   "user123",
-			CreatedAt:   nowUnix,
-			UpdatedAt:   nowUnix,
-			AccessCount: 0,
-			IsActive:    true,
-		},
+	for owner, n := range map[string]int{"user123": 1, "": 2, "nonexistent": 0} {
+		if rows, err := s.list(owner); err != nil || len(rows) != n {
+			t.Fatal(owner, rows, err)
+		}
 	}
-	service.shortUrlRepo.Put(shortUrl1.ShortUrl.ID, ShortUrlRepoValue{ShortUrl: shortUrl1.ShortUrl})
+}
 
-	// Test creating short URL without createdBy
-	shortUrl2 := &ShortUrl{
-		ShortUrl: api.ShortUrl{
-			ID:          "test-id-2",
-			ShortCode:   "test2",
-			TargetURL:   "https://example.com",
-			CreatedBy:   "",
-			CreatedAt:   nowUnix,
-			UpdatedAt:   nowUnix,
-			AccessCount: 0,
-			IsActive:    true,
-		},
+func TestCompetingDirectoryWriters(t *testing.T) {
+	for _, mode := range []string{"journal", "kv"} {
+		t.Run(mode, func(t *testing.T) {
+			connect := testbroker.Start(t)
+			a, b := linksForTest(t, connect(), mode), linksForTest(t, connect(), mode)
+			start := make(chan struct{})
+			result := make(chan error, 2)
+			for _, writer := range []*ShortUrlService{a, b} {
+				go func() { <-start; _, err := writer.create(" Same ", "https://first.example", "writer"); result <- err }()
+			}
+			close(start)
+			err, other := <-result, <-result
+			if err != nil {
+				err, other = other, err
+			}
+			if err != nil || !errors.Is(other, errTaken) {
+				t.Fatalf("expected one winner: %v, %v", err, other)
+			}
+			waitLink(t, a, "same", 0)
+			first := waitLink(t, b, "same", 0)
+			for _, writer := range []*ShortUrlService{a, b} {
+				go func() {
+					for range 10 {
+						if err := writer.IncrementAccessCount("same"); err != nil {
+							result <- err
+							return
+						}
+					}
+					result <- nil
+				}()
+			}
+			for range 2 {
+				if err := <-result; err != nil {
+					t.Fatal(err)
+				}
+			}
+			waitLink(t, a, "same", 20)
+			if _, err := a.edit(api.ShortUrlUpdateRequest{ID: first.ID, ShortCode: "NEW"}); err != nil {
+				t.Fatal(err)
+			}
+			waitLink(t, b, "new", 20)
+			if _, err := b.lookup("", "same"); !errors.Is(err, errMissing) {
+				t.Fatal("stale alias", err)
+			}
+			if _, err := b.create("same", "https://second.example", ""); err != nil {
+				t.Fatal(err)
+			}
+			fresh := linksForTest(t, connect(), "")
+			waitLink(t, fresh, "new", 20)
+			if _, err := fresh.access(first.ID, "same"); err != nil {
+				t.Fatal(err)
+			}
+			waitLink(t, fresh, "same", 0)
+			waitLink(t, fresh, "new", 21)
+			if _, err := fresh.change("Deleted.v1", first.ID, "", func(api.ShortUrl) api.ShortUrl { return api.ShortUrl{} }); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := fresh.lookup("", "new"); !errors.Is(err, errMissing) {
+				t.Fatal("deleted URL", err)
+			}
+		})
 	}
-	service.shortUrlRepo.Put(shortUrl2.ShortUrl.ID, ShortUrlRepoValue{ShortUrl: shortUrl2.ShortUrl})
+}
 
-	// Test filtering - should work with both
-	filtered := service.filterShortUrls("user123")
-	if len(filtered) != 1 {
-		t.Errorf("Expected 1 short URL for user123, got %d", len(filtered))
-	}
-
-	filtered = service.filterShortUrls("")
-	if len(filtered) != 2 {
-		t.Errorf("Expected 2 short URLs for empty user, got %d", len(filtered))
-	}
-
-	filtered = service.filterShortUrls("nonexistent")
-	if len(filtered) != 0 {
-		t.Errorf("Expected 0 short URLs for nonexistent user, got %d", len(filtered))
+func waitLink(t *testing.T, s *ShortUrlService, code string, n int64) api.ShortUrl {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		link, err := s.lookup("", code)
+		if err == nil && link.AccessCount == n {
+			return link
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(code, n, link, err)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }

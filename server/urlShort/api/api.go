@@ -1,5 +1,17 @@
 package api
 
+import (
+	"context"
+
+	"jst_dev/server/projection"
+)
+
+// Directory provides the gateway with committed links and deletion markers.
+type Directory interface {
+	Resolve(code string) (ShortUrl, error)
+	Watch(context.Context) ([]projection.Item[ShortUrl], <-chan projection.Item[ShortUrl], error)
+}
+
 // the NATS subject used by this package
 var Subj = struct {
 	// short urls
@@ -73,6 +85,7 @@ type ShortUrlListResponse struct {
 }
 
 type ShortUrlAccessRequest struct {
+	ID        string `json:"id,omitempty"` // Bind a delayed increment to the resolved link.
 	ShortCode string `json:"shortCode"`
 }
 

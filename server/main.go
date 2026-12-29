@@ -203,6 +203,7 @@ func run(
 	// - short url
 	l.Debug("starting short url service")
 	shortUrlConf := &urlShort.Conf{
+		Store:    "kv",
 		Logger:   lRoot.WithBreadcrumb("urlshort"),
 		NatsConn: nc,
 	}

@@ -111,7 +111,11 @@ func setup(ctx context.Context, nc *nats.Conn) (jetstream.KeyValue, error) {
 	if err != nil {
 		return nil, fmt.Errorf("jetstream new: %w", err)
 	}
-	kv, err := js.CreateOrUpdateKeyValue(ctx, jetstream.KeyValueConfig{
+	kv, err := js.KeyValue(ctx, "article")
+	if !errors.Is(err, jetstream.ErrBucketNotFound) {
+		return kv, err
+	}
+	kv, err = js.CreateKeyValue(ctx, jetstream.KeyValueConfig{
 		Bucket:       "article",
 		Description:  "articles in json format",
 		MaxValueSize: 1024 * 1024 * 5,  // 5 MB
