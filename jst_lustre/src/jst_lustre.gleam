@@ -115,6 +115,7 @@ type Model {
     route: Route,
     game: game.Model,
     session: Session,
+    session_generation: Int,
     djot_demo_content: String,
     edit_view_mode: EditViewMode,
     profile_menu_open: Bool,
@@ -206,8 +207,8 @@ pub type Msg {
   AuthLoginResponse(result: Result(session.Session, HttpError))
   AuthLogoutClicked
   AuthLogoutResponse(result: Result(String, HttpError))
-  AuthCheckClicked
-  AuthCheckResponse(result: Result(session.Session, HttpError))
+  SessionChanged
+  AuthCheckResponse(generation: Int, result: Result(session.Session, HttpError))
   AuthRefreshTimerFired
   AuthRefreshResponse(result: Result(session.Session, HttpError))
   DjotDemoContentUpdated(content: String)
@@ -620,7 +621,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     }
     // AUTH
     AuthLoginResponse(Ok(sess)) ->
-      set_session(
+      session_changed(
         Model(
           ..model,
           login_form_open: False,
@@ -636,24 +637,35 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         Model(..model, login_failed: True, login_loading: False),
         session.Unauthenticated,
       )
-    AuthLogoutClicked -> {
-      let #(next, stop_chat) =
-        navigate_chat(Model(..model, session: session.Pending), True)
-      #(
-        clear_user_forms(next),
-        effect.batch([
-          stop_chat,
-          session.auth_logout(AuthLogoutResponse, model.base_uri),
-        ]),
-      )
+    AuthLogoutClicked | SessionChanged -> {
+      // Discard the old user's data before waiting for the cookie check.
+      let generation = model.session_generation + 1
+      let request = case msg {
+        AuthLogoutClicked ->
+          session.auth_logout(AuthLogoutResponse, model.base_uri)
+        _ ->
+          session.auth_check(AuthCheckResponse(generation, _), model.base_uri)
+      }
+      let next =
+        clear_user_forms(Model(
+          ..model,
+          session: session.Pending,
+          session_generation: generation,
+          login_form_open: False,
+          login_username: "",
+          login_password: "",
+          login_loading: False,
+          profile_menu_open: False,
+        ))
+      #(next, effect.batch([effect.map(chat.stop(), ChatMsg), request]))
     }
-    AuthLogoutResponse(_) -> set_session(model, session.Unauthenticated)
-    AuthCheckClicked -> #(
-      model,
-      session.auth_check(AuthCheckResponse, model.base_uri),
-    )
-    AuthCheckResponse(Ok(sess)) -> set_session(model, sess)
-    AuthCheckResponse(Error(_)) -> set_session(model, session.Unauthenticated)
+    AuthLogoutResponse(Ok(_)) -> session_changed(model, session.Unauthenticated)
+    AuthLogoutResponse(Error(_)) -> set_session(model, session.Unauthenticated)
+    AuthCheckResponse(generation, result) ->
+      case generation == model.session_generation && model.session == session.Pending {
+        True -> set_session(model, result.unwrap(result, session.Unauthenticated))
+        False -> #(model, effect.none())
+      }
     AuthRefreshTimerFired -> {
       case model.session {
         session.Authenticated(_) -> #(
@@ -1636,6 +1648,7 @@ fn clear_user_forms(model: Model) -> Model {
     Model(
       ..model,
       access: access.clear(model.access),
+      chat: chat.init(""),
       article_edits: dict.new(),
       short_url_form_target_url: "",
       short_url_form_short_code: "",
@@ -1666,6 +1679,11 @@ fn navigate_chat(model: Model, changed_identity: Bool) -> #(Model, Effect(Msg)) 
       #(Model(..model, chat: next), effect.map(chat.start(id), ChatMsg))
     }
   }
+}
+
+fn session_changed(model: Model, auth: Session) -> #(Model, Effect(Msg)) {
+  let #(next, effects) = set_session(model, auth)
+  #(next, effect.batch([effects, session.notify_change()]))
 }
 
 fn set_session(model: Model, auth: Session) -> #(Model, Effect(Msg)) {
@@ -4409,6 +4427,7 @@ fn init(_) -> #(Model, Effect(Msg)) {
       route:,
       game: game.Model(..game_page(uri), auth: session.Pending),
       session: session.Pending,
+      session_generation: 0,
       short_url_form_short_code: "",
       short_url_form_target_url: "",
       short_url_save: Ready,
@@ -4495,7 +4514,8 @@ fn init(_) -> #(Model, Effect(Msg)) {
       modem.init(UserNavigatedTo),
       navigation,
       site_socket,
-      session.auth_check(AuthCheckResponse, model.base_uri),
+      session.watch_changes(SessionChanged),
+      session.auth_check(AuthCheckResponse(model.session_generation, _), model.base_uri),
       window_events.setup(WindowUnfocused),
     ]),
   )
