@@ -46,6 +46,22 @@ pub fn subject(session: Session) -> Option(String) {
 
 // EFFECTS ---------------------------------------------------------------------
 
+@external(javascript, "./app.ffi.mjs", "watch_session")
+fn watch_session(changed: fn() -> Nil) -> Nil
+
+@external(javascript, "./app.ffi.mjs", "notify_session")
+fn notify_session() -> Nil
+
+/// Invalidate private views after another tab changes the session cookie.
+pub fn watch_changes(changed: msg) -> Effect(msg) {
+  effect.from(fn(dispatch) { watch_session(fn() { dispatch(changed) }) })
+}
+
+/// Announce explicit login and logout only. Checks and refreshes stay local.
+pub fn notify_change() -> Effect(msg) {
+  effect.from(fn(_) { notify_session() })
+}
+
 pub fn login(
   msg,
   username: String,

@@ -16,10 +16,16 @@ notification subscriber.
 2. Open `http://localhost:18409/chat` in a separate session. Sign in as
    `johan-st` with the local fixture password `local-sample-only`.
 3. Check that the request is visible and the first message stays hidden until
-   you join. Type in both windows, send a reply and reload. Close the chat
-   and check that both windows disable sending.
+   you join. Type in both windows, send a reply and reload.
+4. Leave an unsent draft in the responder tab. Open
+   `http://localhost:18409/admin/users?tab=roles` in another tab and sign out.
+   The responder should lose the messages, draft and composer without a reload.
+   The guest on `127.0.0.1` should stay connected.
+5. Sign back in on Roles. Check that the responder sees the saved messages
+   with an empty composer. Sign out from chat and verify that Roles asks for
+   sign-in immediately. Sign back in, close the chat and check both windows.
 
-From `server` run `go test ./convo ./web ./access -run 'Test(Chat|CommittedRoom|OperationGrants|OfflineUpgrade)'`.
+From `server` run `go test ./convo ./web ./access -run 'Test(Chat|CommittedRoom|OperationGrants|OfflineUpgrade|PrivateAccessStream|RealtimeSubscriptionsSharedWithGame)'`.
 From `jst_lustre` run `gleam test`.
 
 ## Data and delivery

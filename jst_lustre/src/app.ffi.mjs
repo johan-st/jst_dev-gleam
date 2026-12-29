@@ -30,6 +30,24 @@ export function pressed_link(event) {
     return target.pathname + target.search
 }
 
+// The HttpOnly session cookie is shared across tabs. Send only a wake-up,
+// never a user ID, token or set of permissions.
+let sessionChannel
+export function watch_session(changed) {
+    if (typeof BroadcastChannel !== "undefined") {
+        sessionChannel?.close()
+        sessionChannel = new BroadcastChannel("jst.dev.session")
+        sessionChannel.onmessage = () => changed()
+    }
+    window.addEventListener("pageshow", event => {
+        if (event.persisted) changed()
+    })
+}
+
+export function notify_session() {
+    sessionChannel?.postMessage(null)
+}
+
 // A private feed lives only while Users & roles is open. The browser
 // reconnects on transport interruption and receives a fresh projection.
 let directory
