@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -218,9 +219,70 @@ func (m Management) directory(r *http.Request, p *managementPage) error {
 	return ctx.Err()
 }
 
+// Share only invalidation signals. Each stream still reads its own Scion-filtered directory.
+type directoryChanges struct {
+	mu        sync.Mutex
+	listeners map[chan struct{}]struct{}
+	subs      []*nats.Subscription
+}
+
+func (d *directoryChanges) notify(*nats.Msg) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for ch := range d.listeners {
+		select {
+		case ch <- struct{}{}:
+		default: // A pending refresh already covers this change.
+		}
+	}
+}
+
+// stop releases the broker subscriptions with the last listener, under d.mu.
+func (d *directoryChanges) stop() {
+	for _, sub := range d.subs {
+		_ = sub.Unsubscribe()
+	}
+	d.subs = nil
+}
+
+func (d *directoryChanges) listen(nc *nats.Conn) (<-chan struct{}, func(), error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.listeners) == 0 {
+		js, err := nc.JetStream()
+		if err != nil {
+			return nil, nil, err
+		}
+		d.listeners = make(map[chan struct{}]struct{})
+		// A Core subscription to $KV sees attempted writes before the CAS
+		// commits. Only committed changes are safe to use as refresh signals.
+		for _, source := range []struct{ bucket, key string }{{"jst_access", "authority"}, {"who_users", "*"}} {
+			sub, err := js.Subscribe("$KV."+source.bucket+"."+source.key, d.notify,
+				nats.BindStream("KV_"+source.bucket), nats.OrderedConsumer(), nats.DeliverNew(), nats.HeadersOnly())
+			if err != nil {
+				d.stop()
+				return nil, nil, err
+			}
+			d.subs = append(d.subs, sub)
+		}
+	}
+	ch := make(chan struct{}, 1)
+	d.listeners[ch] = struct{}{}
+	ch <- struct{}{} // Open with a fresh snapshot after subscribing.
+	return ch, func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		delete(d.listeners, ch)
+		if len(d.listeners) == 0 {
+			d.stop()
+		}
+	}, nil
+}
+
 // The site socket is public. This private stream sends only the same filtered
 // view as a normal directory read. KV messages are invalidations, never data.
 func (m Management) live(nc *nats.Conn) http.HandlerFunc {
+	var changes directoryChanges
 	return func(w http.ResponseWriter, r *http.Request) {
 		privateAccess(w)
 		actor := userIDFromRequest(r)
@@ -235,29 +297,18 @@ func (m Management) live(nc *nats.Conn) http.HandlerFunc {
 		}
 		ctx, cancel := context.WithDeadline(r.Context(), time.Unix(expiry, 0))
 		defer cancel()
-		// Subscribe before reading. Coalesce bursts while a snapshot is in flight.
-		changed := make(chan struct{}, 1)
-		invalidate := func(*nats.Msg) {
-			select {
-			case changed <- struct{}{}:
-			default:
-			}
-		}
-		for _, subject := range []string{"$KV.jst_access.authority", "$KV.who_users.*"} {
-			sub, err := nc.Subscribe(subject, invalidate)
-			if err != nil {
-				accessError(w, err)
-				return
-			}
-			defer sub.Unsubscribe()
-		}
 		reconnects := nc.Stats().Reconnects
+		changed, leave, err := changes.listen(nc)
+		if err != nil {
+			accessError(w, err)
+			return
+		}
+		defer leave()
 		var previous []byte
 		keepalive := time.NewTicker(25 * time.Second)
 		defer keepalive.Stop()
 		ctl := http.NewResponseController(w)
 		w.Header().Set("Content-Type", "text/event-stream")
-		invalidate(nil)
 		for {
 			select {
 			case <-ctx.Done():

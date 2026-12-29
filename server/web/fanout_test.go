@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	"github.com/nats-io/nats.go"
 
@@ -111,8 +112,43 @@ func TestRealtimeSubscriptionsSharedWithGame(t *testing.T) {
 			seen[msg.Target] = true
 		}
 	}
+	// Keep all the public sockets open while a private room exceeds the broker limit.
+	request, _ := testBrowser(t, web)
+	cookie := request("POST", chatPath+"session", nil, "{}", 204).Result().Cookies()[0]
+	id := uuid.NewString()
+	request("POST", chatPath+"request", cookie, `{"name":"Sam","id":"`+id+`"}`, 200)
+	chatURL := "ws" + strings.TrimPrefix(srv.URL, "http") + chatPath + "live?room=" + id
+	var chats []*websocket.Conn
+	for range len(tabs) {
+		c, _, err := websocket.DefaultDialer.Dial(chatURL, http.Header{"Origin": {srv.URL}, "Cookie": {cookie.String()}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		var f chatFrame
+		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if err := c.ReadJSON(&f); err != nil || f.Kind != "ready" || !f.CanSend {
+			t.Fatalf("room not ready: %+v, %v", f, err)
+		}
+		chats = append(chats, c)
+	}
+	if err := chats[0].WriteJSON(chatCommand{Kind: "send", ID: uuid.NewString(), Text: "private"}); err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range chats {
+		var f chatFrame
+		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if i == 0 {
+			if err := c.ReadJSON(&f); err != nil || f.Kind != "ack" {
+				t.Fatalf("missing ack: %+v, %v", f, err)
+			}
+		}
+		if err := c.ReadJSON(&f); err != nil || f.Kind != "update" || len(f.Messages) != 1 || f.Messages[0].Text != "private" {
+			t.Fatalf("missing message: %+v, %v", f, err)
+		}
+	}
 	waitForSubscriptions(t, nc, base+3)
-	t.Logf("%d site tabs: %d baseline subscriptions, %d active", len(tabs), base, nc.NumSubscriptions())
+	t.Logf("%d site sockets and %d chat sockets: %d baseline subscriptions, %d active", len(tabs), len(chats), base, nc.NumSubscriptions())
 	if _, err := articles.PutString("post", "hello"); err != nil {
 		t.Fatal(err)
 	}

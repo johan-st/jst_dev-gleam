@@ -103,7 +103,8 @@ func TestChatConversation(t *testing.T) {
 		t.Fatal(f)
 	}
 	read(open(other, query), "denied")
-	if f := read(open(other, ""), "ready"); len(f.Rooms) != 0 {
+	unrelated := open(other, "")
+	if f := read(unrelated, "ready"); len(f.Rooms) != 0 {
 		t.Fatal("private room listed")
 	}
 	a := open(guest, query)
@@ -145,6 +146,14 @@ func TestChatConversation(t *testing.T) {
 	}
 	write(a, "send", "late")
 	read(a, "denied")
+
+	// The first update for this directory must be its own request. The other
+	// conversation's claim and closure must not generate even empty frames.
+	otherID := uuid.NewString()
+	request("POST", chatPath+"request", other, `{"name":"Pat","id":"`+otherID+`"}`, 200)
+	if f := read(unrelated, "update"); len(f.Rooms) != 1 || f.Rooms[0].ID != otherID {
+		t.Fatal(f)
+	}
 
 	// Losing read access also blocks a send through a previously authorized socket.
 	ctx, account := t.Context(), uuid.NewString()

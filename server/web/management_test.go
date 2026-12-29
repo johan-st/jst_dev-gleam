@@ -329,7 +329,7 @@ func TestAccessModel(t *testing.T) {
 func TestPrivateAccessStream(t *testing.T) {
 	site, _, _ := accessSite(t)
 	request, login := testBrowser(t, site)
-	admin, _ := login("johan-st")
+	admin, id := login("johan-st")
 	const path = "/admin/users/live?tab=roles"
 	request("GET", path, nil, "", http.StatusUnauthorized)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -341,6 +341,7 @@ func TestPrivateAccessStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.AddCookie(admin)
+	base := site.nc.NumSubscriptions()
 	response, err := s.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -350,8 +351,7 @@ func TestPrivateAccessStream(t *testing.T) {
 		response.Header.Get("Content-Type") != "text/event-stream" {
 		t.Fatal("expected a private stream")
 	}
-	scanner := bufio.NewScanner(response.Body)
-	next := func() managementPage {
+	next := func(scanner *bufio.Scanner) managementPage {
 		t.Helper()
 		for scanner.Scan() {
 			if data, ok := strings.CutPrefix(scanner.Text(), "data: "); ok {
@@ -365,13 +365,39 @@ func TestPrivateAccessStream(t *testing.T) {
 		t.Fatal("missing snapshot", scanner.Err())
 		return managementPage{}
 	}
-	if p := next(); p.Tab != "roles" || p.Revision != "1" || len(p.Roles) != 5 {
+	first := bufio.NewScanner(response.Body)
+	if p := next(first); p.Tab != "roles" || p.Revision != "1" || len(p.Roles) != 5 {
 		t.Fatal("missing initial roles")
 	}
-	request("POST", "/admin/users/data", admin, "op=role&revision=1&role=Live&act=profile.read", 200)
-	if p := next(); p.Revision != "2" || p.RoleCount != 6 || !slices.Contains(p.Available, "Live") {
-		t.Fatal("did not receive the new projection")
+	second, err := s.Client().Do(req.Clone(ctx))
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer second.Body.Close()
+	if second.StatusCode != 200 {
+		t.Fatal(second.Status)
+	}
+	other := bufio.NewScanner(second.Body)
+	if p := next(other); p.Revision != "1" || p.RoleCount != 5 {
+		t.Fatal("missing second initial snapshot")
+	}
+	if got := site.nc.NumSubscriptions() - base; got != 2 {
+		t.Errorf("two Users & roles tabs added %d NATS subscriptions, want two shared subscriptions", got)
+	}
+	request("POST", "/admin/users/data", admin, "op=role&revision=1&role=Live&act=profile.read", 200)
+	for _, tab := range []*bufio.Scanner{first, other} {
+		if p := next(tab); p.Revision != "2" || p.RoleCount != 6 || !slices.Contains(p.Available, "Live") {
+			t.Fatal("did not receive the new projection")
+		}
+	}
+	// The remaining tab must still see Who updates at the same Scion revision.
+	second.Body.Close()
+	request("PUT", "/api/users/"+id, admin, `{"username":"updated"}`, 200)
+	if p := next(first); p.Revision != "2" || len(p.People) != 1 || p.People[0].Username != "updated" {
+		t.Fatal("remaining tab missed profile update")
+	}
+	cancel()
+	waitForSubscriptions(t, site.nc, base)
 }
 
 func TestSPADocumentsAreIndependentOfSession(t *testing.T) {

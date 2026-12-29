@@ -25,6 +25,11 @@ then live changes. The last listener releases the subscription. A full output
 queue disconnects only the slow tab. Durable stream consumers are shared only
 within the same user, stream and filter.
 
+[Chat](../CHAT_REQUEST_FEATURE.md) shares one JetStream projection and one Core
+typing subscription per server. All open Users & roles tabs share two JetStream
+subscriptions. They receive a refresh signal only after a Who or Scion write
+commits. Each viewer receives a separate Scion-filtered view.
+
 ## Development Status
 
 ### Current Focus

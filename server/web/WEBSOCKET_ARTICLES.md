@@ -74,8 +74,8 @@ Server → Client
 ```
 
 Notes:
-- Server attempts pattern watch (`kv.Watch(pattern)`), falls back to `WatchAll()` if unsupported.
-- First `in_sync` indicates the watcher is caught up.
+- Each server shares one watcher per bucket and filters updates locally for each subscriber.
+- The server replays the matching snapshot in revision order, sends `in_sync`, then forwards live updates.
 - This path aligns with the frontend rule: update KV-derived state via WebSocket messages only.
 
 ### 4) Subscribe to JetStream (pull)
@@ -97,7 +97,7 @@ Server → Client (for each fetched message)
 Notes:
 - `filter` is required to form a concrete subject binding.
 - Implementation detail: `js_msg` is currently double-encoded (outer envelope contains a JSON-encoded inner envelope). Parse `data` once more to get the original payload.
-- A per-connection durable name is created; messages are acked after forwarding.
+- The bridge shares a consumer per user, stream and filter. The current public feed list grants no JetStream access.
 
 ## Server Events
 
@@ -108,9 +108,9 @@ Notes:
 
 ## Capabilities and Authorization
 
-The generic bridge allows public feeds only. It accepts `time.seconds` and
-`convo_message.*` plus the article, url_short and convo_room KV buckets.
-The Who and Scion buckets are private. The bridge accepts no write commands.
+The generic bridge allows `time.seconds` and the `article` and `url_short` KV buckets.
+It accepts no write commands. Who, Scion and chat data stay off the public bridge.
+[Chat](../../CHAT_REQUEST_FEATURE.md) uses `/api/chat/live` for authorized room views.
 
 Scion checks current action grants on article writes. Creating, editing,
 publishing and deleting have independent grants. Editing published content

@@ -249,6 +249,10 @@ func (s *chatSession) update(rows []api.State, initial bool) bool {
 			f.Messages = append(f.Messages, chatPost{strconv.FormatUint(p.Seq, 10), p.Text, p.Sender == s.user, p.At.UnixMilli()})
 		}
 	}
+	// Hidden metadata changes should generate no traffic for an unrelated directory.
+	if !initial && len(f.Rooms) == 0 {
+		return true
+	}
 	return s.write(f)
 }
 
