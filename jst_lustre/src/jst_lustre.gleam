@@ -1909,8 +1909,8 @@ fn view_profile(model: Model) -> List(Element(Msg)) {
           case session.permission_any(model.session, ["profile.read"]) {
             True ->
               ui.card_with_title("profile", "Profile Information", [
-                ui.help_text("Username Â· " <> profile.username),
-                ui.help_text("Email Â· " <> profile.email),
+                ui.help_text("Username · " <> profile.username),
+                ui.help_text("Email · " <> profile.email),
               ])
             False -> element.none()
           }
@@ -1952,7 +1952,7 @@ fn view_profile_fields(model: Model) -> Element(Msg) {
       html.div([attr.class("flex gap-3")], [
         ui.button_on_click(
           case model.profile_save {
-            Saving -> "Savingâ€¦"
+            Saving -> "Saving…"
             _ -> "Save Changes"
           },
           ui.ColorTeal,
@@ -2015,7 +2015,7 @@ fn view_password_fields(model: Model) -> Element(Msg) {
       html.div([attr.class("flex gap-3")], [
         ui.button_on_click(
           case model.password_save {
-            Saving -> "Changingâ€¦"
+            Saving -> "Changing…"
             _ -> "Change Password"
           },
           ui.ColorTeal,
@@ -2767,7 +2767,7 @@ fn view_compact_url_card(model: Model, url: ShortUrl) -> Element(Msg) {
               case model.copy_feedback == Some(url.short_code) {
                 True ->
                   html.span([attr.class("ml-2 text-green-400 text-xs")], [
-                    html.text("âœ“ Copied!"),
+                    html.text("✓ Copied!"),
                   ])
                 False -> element.none()
               },
@@ -2783,7 +2783,7 @@ fn view_compact_url_card(model: Model, url: ShortUrl) -> Element(Msg) {
               mouse.on_mouse_down_no_right(ShortUrlToggleExpanded(url.id)),
             ],
             [
-              html.span([attr.class("text-zinc-600")], [html.text("â†’ ")]),
+              html.span([attr.class("text-zinc-600")], [html.text("→ ")]),
               html.text(url.target_url),
             ],
           ),
@@ -2828,7 +2828,7 @@ fn view_compact_url_card(model: Model, url: ShortUrl) -> Element(Msg) {
             ),
             mouse.on_mouse_down_no_right(ShortUrlToggleExpanded(url.id)),
           ],
-          [html.div([attr.class("text-zinc-500 text-sm")], [html.text("â–¼")])],
+          [html.div([attr.class("text-zinc-500 text-sm")], [html.text("▼")])],
         ),
       ]),
     ],
@@ -2864,7 +2864,7 @@ fn view_expanded_url_card(model: Model, url: ShortUrl) -> Element(Msg) {
               case model.copy_feedback == Some(url.short_code) {
                 True ->
                   html.span([attr.class("ml-2 text-green-400 text-xs")], [
-                    html.text("âœ“ Copied!"),
+                    html.text("✓ Copied!"),
                   ])
                 False -> element.none()
               },
@@ -2877,7 +2877,7 @@ fn view_expanded_url_card(model: Model, url: ShortUrl) -> Element(Msg) {
               attr.title(url.target_url),
             ],
             [
-              html.span([attr.class("text-zinc-600")], [html.text("â†’ ")]),
+              html.span([attr.class("text-zinc-600")], [html.text("→ ")]),
               html.text(url.target_url),
             ],
           ),
@@ -2916,7 +2916,7 @@ fn view_expanded_url_card(model: Model, url: ShortUrl) -> Element(Msg) {
             ),
             mouse.on_mouse_down_no_right(ShortUrlToggleExpanded(url.id)),
           ],
-          [html.div([attr.class("text-zinc-500 text-sm")], [html.text("â–²")])],
+          [html.div([attr.class("text-zinc-500 text-sm")], [html.text("▲")])],
         ),
       ]),
       // Additional expanded content
@@ -3916,7 +3916,7 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
         ),
         ui.compact_select(
           "Game in this room",
-          [#("2", "Game 2 Â· Current"), #("1", "Game 1 Â· Replay")],
+          [#("2", "Game 2 · Current"), #("1", "Game 1 · Replay")],
           samples.round,
           fn(round) { SampleChanged(fn(s) { Samples(..s, round:) }) },
         ),
@@ -3937,7 +3937,7 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
             #(
               "Create articles",
               ui.checkbox(
-                "Act Â· Create articles",
+                "Act · Create articles",
                 "act",
                 "create",
                 True,
@@ -3945,7 +3945,7 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
                 fn(act) { SampleChanged(fn(s) { Samples(..s, act:) }) },
               ),
               ui.checkbox(
-                "Delegate Â· Create articles",
+                "Delegate · Create articles",
                 "delegate",
                 "create",
                 True,
@@ -3958,7 +3958,7 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
             #(
               "Publish articles",
               ui.checkbox(
-                "Act Â· Publish articles",
+                "Act · Publish articles",
                 "act",
                 "publish",
                 False,
@@ -3966,7 +3966,7 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
                 fn(_) { NoOp },
               ),
               ui.checkbox(
-                "Delegate Â· Publish articles",
+                "Delegate · Publish articles",
                 "delegate",
                 "publish",
                 False,
@@ -4010,10 +4010,10 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
       ui.card_with_title("action-summary", "Action summary", [
         ui.status_badge("articles.edit", ui.ColorNeutral),
         ui.choice_table(#("Person", "Act", "Delegate"), [
-          #("You", ui.status_badge("Yes", ui.ColorTeal), html.text("â€”")),
+          #("You", ui.status_badge("Yes", ui.ColorTeal), html.text("—")),
           #(
             "@example-long-username-for-small-screens",
-            html.text("â€”"),
+            html.text("—"),
             ui.status_badge("Yes", ui.ColorTeal),
           ),
         ]),

@@ -72,7 +72,7 @@ pub fn phos_panel(auth: Session) -> List(Element(msg)) {
                 "text-sm text-teal-300 underline-offset-4 hover:underline",
               ),
             ],
-            [html.text("Open in new tab â†—")],
+            [html.text("Open in new tab ↗")],
           ),
         ]),
         phos_frame(auth, None),

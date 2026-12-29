@@ -20,7 +20,7 @@ fn message(p: chat.Post) -> Element(chat.Msg) {
       ),
     ],
     [
-      ui.help_text(who <> " Â· " <> chat.clock(p.at)),
+      ui.help_text(who <> " · " <> chat.clock(p.at)),
       ui.notice(p.text, color, False, None),
     ],
   )
@@ -91,7 +91,7 @@ fn conversation(m: chat.Model, r: chat.Room) -> Element(chat.Msg) {
             )
         },
         case m.typing && r.status == "open" {
-          True -> ui.help_text("Typingâ€¦")
+          True -> ui.help_text("Typing…")
           False -> element.none()
         },
         case m.can_send {
