@@ -70,9 +70,15 @@ func TestRealtimeSubscriptionsSharedWithGame(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requests := []clientMsg{{Op: "sub", Target: "time.seconds"}, {Op: "sub", Target: "convo_message.*"}}
+	requests := []clientMsg{
+		{Op: "sub", Target: "time.seconds"},
+		// The public bridge must ignore legacy chat, private room events and typing.
+		{Op: "sub", Target: "convo_message.*"}, {Op: "kv_sub", Target: "convo_room"},
+		{Op: "sub", Target: "chat.*"}, {Op: "sub", Target: "chat.*.meta"}, {Op: "sub", Target: "chat.*.typing"},
+		{Op: "js_sub", Target: "CHAT", Data: json.RawMessage(`{"filter":"chat.>"}`)},
+	}
 	var articles nats.KeyValue
-	for _, bucket := range []string{"article", "url_short", "convo_room"} {
+	for _, bucket := range []string{"article", "url_short"} {
 		kv, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 		if err != nil {
 			t.Fatal(err)
@@ -96,7 +102,7 @@ func TestRealtimeSubscriptionsSharedWithGame(t *testing.T) {
 		tab := siteSocket(t, srv, requests...)
 		tabs = append(tabs, tab)
 		seen := map[string]bool{}
-		for range 3 {
+		for range 2 {
 			msg := readSite(t, tab)
 			var update serverKvMsg
 			if msg.Op != "kv_msg" || json.Unmarshal(msg.Data, &update) != nil || update.Op != "in_sync" || seen[msg.Target] {
@@ -105,7 +111,7 @@ func TestRealtimeSubscriptionsSharedWithGame(t *testing.T) {
 			seen[msg.Target] = true
 		}
 	}
-	waitForSubscriptions(t, nc, base+5)
+	waitForSubscriptions(t, nc, base+3)
 	t.Logf("%d site tabs: %d baseline subscriptions, %d active", len(tabs), base, nc.NumSubscriptions())
 	if _, err := articles.PutString("post", "hello"); err != nil {
 		t.Fatal(err)
@@ -157,7 +163,7 @@ func TestFilteredReplayAndUnsubscribe(t *testing.T) {
 	srv := httptest.NewServer(bridge)
 	t.Cleanup(srv.Close)
 	base := nc.NumSubscriptions()
-	a := siteSocket(t, srv, clientMsg{Op: "sub", Target: "convo_message.*"}, clientMsg{Op: "kv_sub", Target: "article"})
+	a := siteSocket(t, srv, clientMsg{Op: "sub", Target: "time.seconds"}, clientMsg{Op: "kv_sub", Target: "article"})
 	readKV(t, a, "article", "in_sync", "")
 	for _, key := range []string{"other.one", "my.one", "my.two", "my.one"} {
 		if _, err := kv.PutString(key, "value"); err != nil {
@@ -170,23 +176,20 @@ func TestFilteredReplayAndUnsubscribe(t *testing.T) {
 	}
 	readKV(t, a, "article", "delete", "my.two")
 
-	sub := clientMsg{Op: "sub", Target: "convo_message.mine"}
+	sub := clientMsg{Op: "sub", Target: "time.seconds"}
 	b := siteSocket(t, srv, sub, sub, clientMsg{Op: "sub", Target: "sync.game.hnefatafl.*"},
 		clientMsg{Op: "kv_sub", Target: "article", Filter: "my.*"})
 	readKV(t, b, "article", "put", "my.one")
 	readKV(t, b, "article", "delete", "my.two")
 	readKV(t, b, "article", "in_sync", "")
 	waitForSubscriptions(t, nc, base+2)
-	for _, subject := range []string{"convo_message.other", "convo_message.mine"} {
-		if err := nc.Publish(subject, []byte(strconv.Quote(subject))); err != nil {
-			t.Fatal(err)
-		}
-		if got := readSite(t, a); got.Target != "convo_message.*" {
-			t.Fatal("missing wildcard update")
-		}
+	if err := nc.Publish(sub.Target, []byte("42")); err != nil {
+		t.Fatal(err)
 	}
-	if got := readSite(t, b); got.Target != sub.Target || string(got.Data) != strconv.Quote(sub.Target) {
-		t.Fatal("missing filtered update")
+	for _, tab := range []*websocket.Conn{a, b} {
+		if got := readSite(t, tab); got.Target != sub.Target || string(got.Data) != "42" {
+			t.Fatal("missing shared update")
+		}
 	}
 	if err := b.WriteJSON(clientMsg{Op: "unsub", Target: sub.Target}); err != nil {
 		t.Fatal(err)
@@ -210,6 +213,23 @@ func queuedClient(t *testing.T, id string) *rtClient {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	return &rtClient{id: id, ctx: ctx, cancel: cancel, sendCh: make(chan []serverMsg, 1)}
+}
+
+// Exercise a wildcard grant without exposing a wildcard feed on public sockets.
+func TestFanoutSubjectFilter(t *testing.T) {
+	f := &feed{bridge: &realtime{}, listeners: make(map[*listener]struct{})}
+	all, mine := queuedClient(t, "a"), queuedClient(t, "b")
+	f.listeners[&listener{client: all, feed: f, pattern: "updates.*"}] = struct{}{}
+	f.listeners[&listener{client: mine, feed: f, pattern: "updates.mine"}] = struct{}{}
+	for _, subject := range []string{"updates.other", "updates.mine"} {
+		f.publishSubject(&nats.Msg{Subject: subject, Data: []byte(strconv.Quote(subject))})
+		if len(all.sendCh) != 1 || (<-all.sendCh)[0].Target != "updates.*" {
+			t.Fatal("missing wildcard update")
+		}
+	}
+	if mine.ctx.Err() != nil || len(mine.sendCh) != 1 || string((<-mine.sendCh)[0].Data) != strconv.Quote("updates.mine") {
+		t.Fatal("unexpected filtered update")
+	}
 }
 
 func TestFanoutLargeSnapshotAndSlowListener(t *testing.T) {

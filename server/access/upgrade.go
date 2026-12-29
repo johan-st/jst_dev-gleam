@@ -17,7 +17,14 @@ func (t *transaction) grantGameGuests(ctx context.Context, key ed25519.PrivateKe
 	return t.apply(t.issue(ctx, root, GameGuest, "guest-games", api.Role{Act: gameActions()}, key))
 }
 
-// Upgrade expands the original eight-action bootstrap using the offline root.
+func (t *transaction) grantChatGuests(ctx context.Context, key ed25519.PrivateKey) error {
+	if err := t.register(ChatGuest, "operator"); err != nil {
+		return err
+	}
+	return t.apply(t.issue(ctx, root, ChatGuest, "guest-chat", api.Role{Act: chatActions()}, key))
+}
+
+// Upgrade expands the eight- or twenty-action bootstrap using the offline root.
 // Preserve the original grant and any delegation chains. Never widen a role
 // already assigned to somebody else or promised in an invitation.
 func Upgrade(ctx context.Context, js jetstream.JetStream, key, rootSeed [32]byte, id string) error {
@@ -34,13 +41,25 @@ func Upgrade(ctx context.Context, js jetstream.JetStream, key, rootSeed [32]byte
 		t.Members[id] != (assignment{admin, initialGrant}) {
 		return api.ErrDenied
 	}
-	if _, ok := t.Authority.Subjects[GameGuest]; ok {
+	_, games := t.Authority.Subjects[GameGuest]
+	if _, ok := t.Authority.Subjects[ChatGuest]; ok {
+		if !slices.Equal(t.actions(ctx, ChatGuest), chatActions()) {
+			return api.ErrConflict
+		}
 		if !slices.Equal(t.actions(ctx, GameGuest), gameActions()) || !slices.Equal(t.actions(ctx, id), Catalog()) || !t.mayGrant(ctx, id, presets()[admin]) {
 			return api.ErrConflict
 		}
 		return nil
 	}
 	old := []string{api.Create, api.Delete, api.Edit, api.Publish, api.ViewPhos, api.ManageRoles, api.Invite, api.ManageUsers}
+	grant := "bootstrap-operations"
+	if games {
+		if !slices.Equal(t.actions(ctx, GameGuest), gameActions()) {
+			return api.ErrConflict
+		}
+		old = slices.DeleteFunc(Catalog(), func(p string) bool { return slices.Contains(chatActions(), p) || p == api.ChatRespond })
+		grant = "bootstrap-chat"
+	}
 	if !slices.Equal(t.Roles[admin].Act, old) || !slices.Equal(t.Roles[admin].Delegate, old) {
 		return api.ErrConflict
 	}
@@ -60,10 +79,15 @@ func Upgrade(ctx context.Context, js jetstream.JetStream, key, rootSeed [32]byte
 		t.Roles[name] = role
 	}
 	extra := slices.DeleteFunc(Catalog(), func(p string) bool { return slices.Contains(old, p) })
-	if err = t.apply(t.issue(ctx, root, id, "bootstrap-operations", api.Role{Act: extra, Delegate: extra}, signer)); err != nil {
+	if err = t.apply(t.issue(ctx, root, id, grant, api.Role{Act: extra, Delegate: extra}, signer)); err != nil {
 		return err
 	}
-	if err = t.grantGameGuests(ctx, signer); err != nil {
+	if !games {
+		if err = t.grantGameGuests(ctx, signer); err != nil {
+			return err
+		}
+	}
+	if err = t.grantChatGuests(ctx, signer); err != nil {
 		return err
 	}
 	if !slices.Equal(t.actions(ctx, id), Catalog()) || !t.mayGrant(ctx, id, updated[admin]) {

@@ -108,12 +108,10 @@ func publicFeeds() capabilities {
 	return capabilities{
 		Subjects: []string{
 			"time.seconds",
-			"convo_message.*",
 		},
 		Buckets: map[string][]string{
-			"article":    {">"},
-			"url_short":  {">"},
-			"convo_room": {">"},
+			"article":   {">"},
+			"url_short": {">"},
 		},
 		Commands: []string{},
 		Streams:  map[string][]string{},

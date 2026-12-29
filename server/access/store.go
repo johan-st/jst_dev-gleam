@@ -98,6 +98,9 @@ func Bootstrap(ctx context.Context, js jetstream.JetStream, key, rootSeed [32]by
 	if err = t.grantGameGuests(ctx, signer); err != nil {
 		return err
 	}
+	if err = t.grantChatGuests(ctx, signer); err != nil {
+		return err
+	}
 	if !t.mayGrant(ctx, id, t.Roles[admin]) || len(t.actions(ctx, id)) != len(Catalog()) {
 		return api.ErrDenied
 	}

@@ -51,6 +51,7 @@ func (s *Store) directory(ctx context.Context, actor string, actions bool) (api.
 	d.Delegations = t.delegations(ctx, actor, Catalog())
 	if actions {
 		d.GameGuests = t.actions(ctx, GameGuest)
+		d.ChatGuests = t.actions(ctx, ChatGuest)
 	}
 	d.Members = map[string]string{}
 	d.Custom = map[string]bool{}

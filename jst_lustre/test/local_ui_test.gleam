@@ -1,5 +1,4 @@
 import article
-import chat
 import gleam/dict
 import gleam/dynamic/decode
 import gleam/json
@@ -14,7 +13,6 @@ import session
 import sync
 import utils/short_url
 import view/page
-import view/page/chat_room
 import view/page/url_index
 import view/page/url_list
 
@@ -189,25 +187,4 @@ pub fn direct_editor_waits_for_data_and_preserves_input_test() {
   let assert page.PageArticleEdit(edited, _) = edit(put(changed))
   let assert Some(draft) = edited.draft
   article.draft_title(draft) |> should.equal("In progress")
-}
-
-pub fn room_view_only_displays_its_messages_test() {
-  let sub =
-    sync.sub_new(
-      "chat",
-      "convo_message.*",
-      chat.message_encoder,
-      chat.message_decoder(),
-      0,
-    )
-    |> sync.sub_set_data([
-      chat.ChatMessage("1", "here", "alice", "First room", 0),
-      chat.ChatMessage("2", "elsewhere", "bob", "Other room", 0),
-    ])
-  let html =
-    chat_room.view("here", sub, Some("alice"), "", fn(_) { Nil }, Nil)
-    |> element.fragment
-    |> element.to_string
-  string.contains(html, "First room") |> should.be_true
-  string.contains(html, "Other room") |> should.be_false
 }

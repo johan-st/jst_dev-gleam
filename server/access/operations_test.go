@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,6 +57,12 @@ func TestOperationGrants(t *testing.T) {
 	check(t, s.Authorize(ctx, guest, "room", []byte("session"), gameActions()...))
 	reject(s.Authorize(ctx, guest, "one", nil, api.Edit))
 	reject(s.Assign(ctx, id, 1, GameGuest, "Admin"))
+	reject(s.Authorize(ctx, guest, "room", nil, api.ChatRead))
+	guest.SubjectID = ChatGuest
+	check(t, s.Authorize(ctx, guest, "room", []byte("session"), chatActions()...))
+	reject(s.Authorize(ctx, guest, "room", nil, api.ChatRespond))
+	reject(s.Authorize(ctx, guest, "room", nil, api.GameLive))
+	reject(s.Assign(ctx, id, 1, ChatGuest, "Admin"))
 	reject((*Store)(nil).Authorize(ctx, p, "one", nil, api.Edit))
 	check(t, s.AddRole(ctx, id, 1, api.Role{Name: "Only delegate", Delegate: []string{api.Edit}}))
 	check(t, s.Assign(ctx, id, 2, other.SubjectID, "Only delegate"))
@@ -76,6 +83,11 @@ func TestOperationGrants(t *testing.T) {
 }
 
 func TestOfflineUpgrade(t *testing.T) {
+	t.Run("eight actions", func(t *testing.T) { testUpgrade(t, false) })
+	t.Run("twenty actions", func(t *testing.T) { testUpgrade(t, true) })
+}
+
+func testUpgrade(t *testing.T, games bool) {
 	ctx, js := t.Context(), broker(t)
 	id := uuid.NewString()
 	key, seed := [32]byte{1}, [32]byte{2}
@@ -86,6 +98,12 @@ func TestOfflineUpgrade(t *testing.T) {
 	at, err := s.clock()
 	check(t, err)
 	old := []string{api.Create, api.Delete, api.Edit, api.Publish, api.ViewPhos, api.ManageRoles, api.Invite, api.ManageUsers}
+	if games {
+		old = slices.DeleteFunc(Catalog(), func(action string) bool { return strings.HasPrefix(action, "chat.") })
+		if len(old) != 20 {
+			t.Fatal(old)
+		}
+	}
 	legacy := api.Role{Name: admin, Act: old, Delegate: old}
 	tx := &transaction{Store: s, at: at, state: state{
 		Roles:   map[string]api.Role{admin: legacy, "Member": {Name: "Member"}},
@@ -96,6 +114,9 @@ func TestOfflineUpgrade(t *testing.T) {
 	check(t, tx.apply(scion.Bootstrap(trust, "operator", id)))
 	check(t, tx.enroll(id))
 	check(t, tx.apply(tx.issue(ctx, root, id, initialGrant, legacy, signer)))
+	if games {
+		check(t, tx.grantGameGuests(ctx, signer))
+	}
 	check(t, tx.commit(ctx))
 	live, err := Open(ctx, js, key)
 	check(t, err)
@@ -117,7 +138,7 @@ func TestOfflineUpgrade(t *testing.T) {
 	d, err := live.ActionDirectory(ctx, id)
 	check(t, err)
 	if d.Revision != 3 || d.Admin != id || !slices.Equal(d.Actions, Catalog()) || !slices.Equal(d.Delegations, Catalog()) ||
-		!slices.Equal(d.GameGuests, gameActions()) || len(d.Roles["Member"].Act) != 0 || len(d.Effective[member].Act) != 0 {
+		!slices.Equal(d.GameGuests, gameActions()) || !slices.Equal(d.ChatGuests, chatActions()) || len(d.Roles["Member"].Act) != 0 || len(d.Effective[member].Act) != 0 {
 		t.Fatal("upgrade lost authority, widened another role, or wrote twice")
 	}
 }

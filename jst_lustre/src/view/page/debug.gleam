@@ -1,19 +1,17 @@
 import article.{type Article}
 import birl
-import chat.{type ChatMessage, type ChatRoom, type TimeMsg, TimeMsg}
+import chat.{type TimeMsg}
 import gleam/dict
 import gleam/int
-import gleam/io
 import gleam/list
-import gleam/option.{type Option, None, Some}
-import gleam/result
+import gleam/option
 import gleam/string
 import lustre/attribute as attr
 import lustre/element.{type Element}
 import lustre/element/html
 import lustre/event
 import session.{type Session}
-import sync.{type KV, type Subscription, type SyncState}
+import sync
 import utils/short_url.{type ShortUrl}
 import view/ui
 
@@ -89,8 +87,6 @@ pub fn view(
   kv_article: sync.KV(String, Article),
   kv_short_url: sync.KV(String, ShortUrl),
   sub_time: sync.Subscription(TimeMsg),
-  kv_chat_room: sync.KV(String, ChatRoom),
-  sub_chat_message: sync.Subscription(ChatMessage),
 ) -> List(Element(msg)) {
   let header =
     ui.flex_between(
@@ -116,30 +112,6 @@ pub fn view(
             ui.status_badge("URLs: Catching up", ui.ColorOrange)
           sync.InSync -> ui.status_badge("URLs: In sync", ui.ColorGreen)
           sync.KVError(_) -> ui.status_badge("URLs: Error", ui.ColorRed)
-        },
-        // Chat room KV status
-        case kv_chat_room.state {
-          sync.NotInitialized ->
-            ui.status_badge("Chat rooms: Not initialized", ui.ColorNeutral)
-          sync.Connecting ->
-            ui.status_badge("Chat rooms: Connecting", ui.ColorTeal)
-          sync.CatchingUp ->
-            ui.status_badge("Chat rooms: Catching up", ui.ColorOrange)
-          sync.InSync -> ui.status_badge("Chat rooms: In sync", ui.ColorGreen)
-          sync.KVError(_) -> ui.status_badge("Chat rooms: Error", ui.ColorRed)
-        },
-        // Chat message subscription status
-        case sub_chat_message.state {
-          sync.NotInitialized ->
-            ui.status_badge("Chat messages: Not initialized", ui.ColorNeutral)
-          sync.Connecting ->
-            ui.status_badge("Chat messages: Connecting", ui.ColorTeal)
-          sync.CatchingUp ->
-            ui.status_badge("Chat messages: Catching up", ui.ColorOrange)
-          sync.InSync ->
-            ui.status_badge("Chat messages: In sync", ui.ColorGreen)
-          sync.KVError(_) ->
-            ui.status_badge("Chat messages: Error", ui.ColorRed)
         },
         // Time subscription status
         case sub_time.state {
@@ -170,18 +142,6 @@ pub fn view(
         html.p([], [
           html.text(
             "URL Messages: " <> { kv_short_url.message_count |> int.to_string },
-          ),
-        ]),
-        html.p([], [
-          html.text(
-            "Chat room Messages: "
-            <> { kv_chat_room.message_count |> int.to_string },
-          ),
-        ]),
-        html.p([], [
-          html.text(
-            "Chat message Messages: "
-            <> { sub_chat_message.message_count |> int.to_string },
           ),
         ]),
         html.p([], [
@@ -232,64 +192,6 @@ pub fn view(
       ]),
     ])
 
-  let chat_room_stats =
-    ui.card_with_title("kv-chat-rooms", "Chat Rooms KV", [
-      html.div([], [
-        html.p([], [html.text("Bucket: " <> kv_chat_room.bucket)]),
-        html.p([], [
-          html.text(
-            "Items: " <> { kv_chat_room.data |> dict.size |> int.to_string },
-          ),
-        ]),
-        html.p([], [
-          html.text("Revision: " <> { kv_chat_room.revision |> int.to_string }),
-        ]),
-        html.p([], [
-          html.text(
-            "Messages: " <> { kv_chat_room.message_count |> int.to_string },
-          ),
-        ]),
-      ]),
-    ])
-
-  let chat_message_stats =
-    ui.card_with_title("sub-chat-messages", "Chat Messages Subscription", [
-      html.div([], [
-        html.p([], [html.text("Subject: " <> sub_chat_message.subject)]),
-        html.p([], [
-          html.text(
-            "Messages: " <> { sub_chat_message.message_count |> int.to_string },
-          ),
-        ]),
-        html.p([], [
-          html.text(
-            "latest id: "
-            <> {
-              sub_chat_message.data
-              |> list.first
-              |> result.map(fn(t) { t.id })
-              |> result.unwrap("-")
-            },
-          ),
-        ]),
-        html.p([], [
-          html.text(
-            "latest content: "
-            <> {
-              sub_chat_message.data
-              |> list.first
-              |> result.map(fn(t) { t.content })
-              |> result.unwrap("-")
-            },
-          ),
-        ]),
-        html.p([], [
-          html.text(
-            "Error: " <> { sub_chat_message.error |> option.unwrap("-") },
-          ),
-        ]),
-      ]),
-    ])
   let time_stats =
     ui.card_with_title("sub-time", "Time Subscription", [
       html.div([], [
@@ -324,8 +226,7 @@ pub fn view(
       total_stats,
       article_stats,
       url_stats,
-      chat_room_stats,
-      chat_message_stats,
+      ui.help_text("Chat connects only while a conversation or the chat list is open."),
       time_stats,
     ])
   [

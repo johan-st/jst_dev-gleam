@@ -17,8 +17,6 @@ import (
 
 	"jst_dev/server/access"
 	"jst_dev/server/articles"
-	"jst_dev/server/convo"
-	convoApi "jst_dev/server/convo/api"
 	"jst_dev/server/core"
 	"jst_dev/server/games/hnefatafl"
 	"jst_dev/server/jst_log"
@@ -221,17 +219,6 @@ func run(
 		return fmt.Errorf("new articles: %w", err)
 	}
 
-	// - convo
-	l.Debug("starting convo")
-	convoSvc, err := convo.New(&convo.Conf{
-		Logger:   lRoot.WithBreadcrumb("convo"),
-		NatsConn: nc,
-	})
-	if err != nil {
-		return fmt.Errorf("new convo: %w", err)
-	}
-	core.Run(ctx, cleanShutdown, convoSvc)
-
 	games, err := hnefatafl.New(ctx, nc)
 	if err != nil {
 		return fmt.Errorf("start hnefatafl: %w", err)
@@ -287,40 +274,6 @@ func run(
 					payload := fmt.Sprintf(`{"unixMilli": %d, "fly_app_name": "%s", "fly_region": "%s", "fly_primary_region": "%s"}`,
 						t.UnixMilli(), flyAppName, flyRegion, flyPrimaryRegion)
 					_ = nc.Publish("time.seconds", []byte(payload))
-				}
-			}
-		}()
-	}
-
-	// Synthetic chat messages must never reach the shared cloud account.
-	if conf.Region == "local" && conf.Flags.NatsEmbedded {
-		go func() {
-			ticker := time.NewTicker(5 * time.Second)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-					type Msg struct {
-						time    time.Time
-						region  string
-						appName string
-					}
-					msg := Msg{
-						time:    time.Now(),
-						region:  conf.Region,
-						appName: conf.AppName,
-					}
-					// convo_message.0442bf5b-10c8-482f-9d0b-769c3f2e3f3a
-					if err := convoApi.MessagePub(nc, convoApi.Message{
-						User:        "test",
-						Content:     "now: " + msg.time.Format("2006-01-02 15:04:05") + "\nin " + msg.region + "\nby " + msg.appName,
-						Room:        "0442bf5b-10c8-482f-9d0b-769c3f2e3f3a",
-						TimestampMs: (int)(time.Now().UnixMilli()),
-					}); err != nil {
-						l.Error("failed to publish test message: %v", err)
-					}
 				}
 			}
 		}()

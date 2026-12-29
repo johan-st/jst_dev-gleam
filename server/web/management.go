@@ -185,6 +185,9 @@ func (m Management) directory(r *http.Request, p *managementPage) error {
 	if len(d.GameGuests) > 0 {
 		p.Holders = append(p.Holders, holderRow{Name: "Guest game sessions", Act: d.GameGuests})
 	}
+	if len(d.ChatGuests) > 0 {
+		p.Holders = append(p.Holders, holderRow{Name: "Guest chat sessions", Act: d.ChatGuests})
+	}
 	for _, name := range slices.Sorted(maps.Keys(d.Roles)) {
 		role := d.Roles[name]
 		if grantable(role, d.Delegations) {

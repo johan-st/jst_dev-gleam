@@ -154,10 +154,7 @@ type Model {
     article_kv: sync.KV(String, article.Article),
     article_edits: Dict(String, Article),
     short_url_kv: sync.KV(String, short_url.ShortUrl),
-    chat_room_kv: sync.KV(String, chat.ChatRoom),
-    chat_message_subscription: sync.Subscription(chat.ChatMessage),
-    chat_user_name: Option(String),
-    chat_name_input: String,
+    chat: chat.Model,
     sub_time: sync.Subscription(chat.TimeMsg),
     short_url_form_short_code: String,
     short_url_form_target_url: String,
@@ -272,11 +269,7 @@ pub type Msg {
   DebugWsDoConnect
   DebugStatus(String)
 
-  // Chat Request
-  ChatRequestClicked
-  ChatRequestResponse(Result(String, HttpError))
-  ChatUserNameSet
-  ChatNameChanged(String)
+  ChatMsg(chat.Msg)
 
   // Sync
   WebSocketMsg(ws.WebSocketEvent)
@@ -435,6 +428,8 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     UserNavigatedTo(uri) -> {
       let #(next, effects) = update_navigation(model, uri)
       let #(next, site_socket) = ensure_site_socket(next)
+      let #(next, chat_socket) = navigate_chat(next, False)
+      let effects = effect.batch([effects, chat_socket])
       case model.route, next.route {
         routes.Hnefatafl(_), _ | _, routes.Hnefatafl(_) -> {
           let room = game.Model(..game_page(uri), auth: model.session)
@@ -638,10 +633,17 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         Model(..model, login_failed: True, login_loading: False),
         session.Unauthenticated,
       )
-    AuthLogoutClicked -> #(
-      clear_user_forms(Model(..model, session: session.Pending)),
-      session.auth_logout(AuthLogoutResponse, model.base_uri),
-    )
+    AuthLogoutClicked -> {
+      let #(next, stop_chat) =
+        navigate_chat(Model(..model, session: session.Pending), True)
+      #(
+        clear_user_forms(next),
+        effect.batch([
+          stop_chat,
+          session.auth_logout(AuthLogoutResponse, model.base_uri),
+        ]),
+      )
+    }
     AuthLogoutResponse(_) -> set_session(model, session.Unauthenticated)
     AuthCheckClicked -> #(
       model,
@@ -665,44 +667,21 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       }
     }
     AuthRefreshResponse(Error(_)) -> #(model, effect.none())
-    // CHAT REQUEST
-    ChatRequestClicked -> {
+    ChatMsg(chat.Requested(id, notified)) -> {
+      let warning = case notified {
+        True -> ""
+        False -> "Chat opened. The notification could not be confirmed."
+      }
+      let next = chat.Model(..chat.init(id), error: warning)
       #(
-        model,
-        effect.map(chat.request_chat(model.base_uri), fn(chat_msg) {
-          case chat_msg {
-            chat.ChatRequestCreated(room_id) -> ChatRequestResponse(Ok(room_id))
-            chat.ChatRequestFailed(_error) ->
-              ChatRequestResponse(Error(http.NetworkError))
-            chat.RequestChat -> ChatRequestResponse(Error(http.NetworkError))
-          }
-        }),
+        Model(..model, chat: next),
+        modem.push(routes.to_string(routes.ChatRoom(id)), None, None),
       )
     }
-    ChatRequestResponse(result) -> {
-      case result {
-        Ok(room_id) -> {
-          let chat_route = routes.ChatRoom(room_id)
-          let uri = routes.to_uri(chat_route)
-          #(model, modem.push(uri.to_string(uri), None, None))
-        }
-        Error(_err) -> {
-          #(
-            Model(..model, notice: SaveFailed("Failed to create chat request.")),
-            effect.none(),
-          )
-        }
-      }
+    ChatMsg(action) -> {
+      let #(next, effects) = chat.update(model.chat, action)
+      #(Model(..model, chat: next), effect.map(effects, ChatMsg))
     }
-    ChatNameChanged(name) -> #(
-      Model(..model, chat_name_input: name),
-      effect.none(),
-    )
-    ChatUserNameSet ->
-      case string.trim(model.chat_name_input) {
-        "" -> #(model, effect.none())
-        name -> #(Model(..model, chat_user_name: Some(name)), effect.none())
-      }
     // DJOT DEMO
     DjotDemoContentUpdated(content) -> {
       #(Model(..model, djot_demo_content: content), effect.none())
@@ -1362,12 +1341,6 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               let sub = model.sub_time |> sync.sub_ws_text_message(body)
               #(Model(..model, sub_time: sub), effect.none())
             }
-            Ok(sync.Envelope("sub_msg", "convo_message.*", body:)) -> {
-              let sub =
-                model.chat_message_subscription
-                |> sync.sub_ws_text_message(body)
-              #(Model(..model, chat_message_subscription: sub), effect.none())
-            }
             Ok(sync.Envelope("kv_msg", "article", body:)) -> {
               let #(kv, effect) =
                 model.article_kv |> sync.kv_ws_text_message(body)
@@ -1377,11 +1350,6 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               let #(kv, effect) =
                 model.short_url_kv |> sync.kv_ws_text_message(body)
               #(Model(..model, short_url_kv: kv), effect)
-            }
-            Ok(sync.Envelope("kv_msg", "convo_room", body:)) -> {
-              let #(kv, effect) =
-                model.chat_room_kv |> sync.kv_ws_text_message(body)
-              #(Model(..model, chat_room_kv: kv), effect)
             }
             Error(errors) -> {
               echo "Error parsing envelope"
@@ -1406,20 +1374,11 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               ..model.sub_time,
               state: sync.KVError("Invalid URL"),
             )
-          let kv_chat_room =
-            sync.KV(..model.chat_room_kv, state: sync.KVError("Invalid URL"))
-          let sub_chat_message =
-            sync.Subscription(
-              ..model.chat_message_subscription,
-              state: sync.KVError("Invalid URL"),
-            )
           #(
             Model(
               ..model,
               article_kv: kv_article,
               short_url_kv: kv_short_url,
-              chat_room_kv: kv_chat_room,
-              chat_message_subscription: sub_chat_message,
               sub_time: sub_time,
             ),
             effect.none(),
@@ -1441,23 +1400,11 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               ..model.sub_time,
               state: sync.KVError("Binary message not supported"),
             )
-          let kv_chat_room =
-            sync.KV(
-              ..model.chat_room_kv,
-              state: sync.KVError("Binary message not supported"),
-            )
-          let sub_chat_message =
-            sync.Subscription(
-              ..model.chat_message_subscription,
-              state: sync.KVError("Binary message not supported"),
-            )
           #(
             Model(
               ..model,
               article_kv: kv_article,
               short_url_kv: kv_short_url,
-              chat_room_kv: kv_chat_room,
-              chat_message_subscription: sub_chat_message,
               sub_time: sub_time,
             ),
             effect.none(),
@@ -1469,17 +1416,11 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             sync.kv_ws_close(model.short_url_kv, reason)
           let #(sub_time, effect_sub_time) =
             sync.sub_ws_close(model.sub_time, reason)
-          let #(kv_chat_room, effect_chat_room) =
-            sync.kv_ws_close(model.chat_room_kv, reason)
-          let #(sub_chat_message, effect_chat_message) =
-            sync.sub_ws_close(model.chat_message_subscription, reason)
           let model =
             Model(
               ..model,
               article_kv: kv_article,
               short_url_kv: kv_short_url,
-              chat_room_kv: kv_chat_room,
-              chat_message_subscription: sub_chat_message,
               sub_time: sub_time,
             )
           let effect =
@@ -1487,8 +1428,6 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               effect,
               effect_short_url,
               effect_sub_time,
-              effect_chat_room,
-              effect_chat_message,
             ])
           #(model, effect)
         }
@@ -1497,26 +1436,18 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           let #(kv_short_url, effect_short_url) =
             sync.kv_ws_open(model.short_url_kv, w)
           let #(sub_time, effect_sub_time) = sync.sub_ws_open(model.sub_time, w)
-          let #(kv_chat_room, effect_chat_room) =
-            sync.kv_ws_open(model.chat_room_kv, w)
-          let #(sub_chat_message, effect_chat_message) =
-            sync.sub_ws_open(model.chat_message_subscription, w)
           let model =
             Model(
               ..model,
               article_kv: kv_article,
               short_url_kv: kv_short_url,
               sub_time: sub_time,
-              chat_room_kv: kv_chat_room,
-              chat_message_subscription: sub_chat_message,
             )
           let effect =
             effect.batch([
               effect,
               effect_short_url,
               effect_sub_time,
-              effect_chat_room,
-              effect_chat_message,
             ])
           #(model, effect)
         }
@@ -1602,7 +1533,7 @@ fn fetch_articles_model(model_effect_touple) -> #(Model, Effect(Msg)) {
 }
 
 // Direct game links use their own socket. Defer the site's article, URL,
-// clock, and chat subscriptions until the first non-game page.
+// and clock subscriptions until the first non-game page.
 fn ensure_site_socket(model: Model) -> #(Model, Effect(Msg)) {
   case model.site_ws_started, model.route {
     True, _ | _, routes.Games | _, routes.Hnefatafl(_) -> #(
@@ -1674,8 +1605,6 @@ fn clear_user_forms(model: Model) -> Model {
       short_url_form_target_url: "",
       short_url_form_short_code: "",
       short_url_save: Ready,
-      chat_name_input: "",
-      chat_user_name: None,
       notification_form_message: "",
       delete_confirmation: None,
       game: game.Model(..model.game, links_open: False),
@@ -1683,17 +1612,37 @@ fn clear_user_forms(model: Model) -> Model {
   )
 }
 
-fn set_session(model: Model, auth: Session) -> #(Model, Effect(Msg)) {
-  let model = case
-    session.subject(model.session) == session.subject(auth)
-    && session.permissions(model.session) == session.permissions(auth)
-  {
-    True -> model
-    False ->
-      case model.session {
-        session.Pending -> clear_profile(model)
-        _ -> clear_user_forms(model)
+fn navigate_chat(model: Model, changed_identity: Bool) -> #(Model, Effect(Msg)) {
+  let target = case model.route {
+    routes.Chat -> Some("")
+    routes.ChatRoom(id) -> Some(id)
+    _ -> None
+  }
+  case target, model.session {
+    None, _ | _, session.Pending -> #(
+      Model(..model, chat: chat.init("")),
+      effect.map(chat.stop(), ChatMsg),
+    )
+    Some(id), _ -> {
+      let next = case !changed_identity && model.chat.room == id {
+        True -> model.chat
+        False -> chat.init(id)
       }
+      #(Model(..model, chat: next), effect.map(chat.start(id), ChatMsg))
+    }
+  }
+}
+
+fn set_session(model: Model, auth: Session) -> #(Model, Effect(Msg)) {
+  let identity_changed = session.subject(model.session) != session.subject(auth)
+    || session.permissions(model.session) != session.permissions(auth)
+  let start_chat = identity_changed || model.session == session.Pending
+  let model = case identity_changed {
+    False -> model
+    True -> case model.session {
+      session.Pending -> clear_profile(model)
+      _ -> clear_user_forms(model)
+    }
   }
   let refresh = case session.expiry(auth) {
     Some(expiry) ->
@@ -1707,7 +1656,11 @@ fn set_session(model: Model, auth: Session) -> #(Model, Effect(Msg)) {
   }
   let #(model, fetch) = load_profile(Model(..model, session: auth, game: room))
   let #(model, directory) = load_access(model)
-  #(model, effect.batch([refresh, fetch, directory, reconnect]))
+  let #(model, chat_socket) = case start_chat {
+    True -> navigate_chat(model, True)
+    False -> #(model, effect.none())
+  }
+  #(model, effect.batch([refresh, fetch, directory, reconnect, chat_socket]))
 }
 
 fn update_navigation(model: Model, uri: Uri) -> #(Model, Effect(Msg)) {
@@ -1847,16 +1800,9 @@ fn page_content(page: page.Page, model: Model) -> List(Element(Msg)) {
     page.PageDjotDemo(_) -> view_djot_demo(model.djot_demo_content)
     page.PageUiComponents -> view_ui_components(model.samples)
     page.PageChatIndex ->
-      chat_index.view(model.chat_room_kv, ChatRequestClicked)
-    page.PageChatRoom(room_id) ->
-      chat_room.view(
-        room_id,
-        model.chat_message_subscription,
-        model.chat_user_name,
-        model.chat_name_input,
-        ChatNameChanged,
-        ChatUserNameSet,
-      )
+      chat_index.view(model.chat) |> list.map(element.map(_, ChatMsg))
+    page.PageChatRoom(_) ->
+      chat_room.view(model.chat) |> list.map(element.map(_, ChatMsg))
     page.PageNotifications -> view_notifications(model)
     page.PageProfile(_) -> view_profile(model)
     page.PageDashboard(query) -> [page_debug.phos_frame(model.session, query)]
@@ -1866,8 +1812,6 @@ fn page_content(page: page.Page, model: Model) -> List(Element(Msg)) {
         model.article_kv,
         model.short_url_kv,
         model.sub_time,
-        model.chat_room_kv,
-        model.chat_message_subscription,
       )
     page.PageNotFound(uri) -> view_not_found(uri)
   }
@@ -1965,8 +1909,8 @@ fn view_profile(model: Model) -> List(Element(Msg)) {
           case session.permission_any(model.session, ["profile.read"]) {
             True ->
               ui.card_with_title("profile", "Profile Information", [
-                ui.help_text("Username · " <> profile.username),
-                ui.help_text("Email · " <> profile.email),
+                ui.help_text("Username Â· " <> profile.username),
+                ui.help_text("Email Â· " <> profile.email),
               ])
             False -> element.none()
           }
@@ -2008,7 +1952,7 @@ fn view_profile_fields(model: Model) -> Element(Msg) {
       html.div([attr.class("flex gap-3")], [
         ui.button_on_click(
           case model.profile_save {
-            Saving -> "Saving…"
+            Saving -> "Savingâ€¦"
             _ -> "Save Changes"
           },
           ui.ColorTeal,
@@ -2071,7 +2015,7 @@ fn view_password_fields(model: Model) -> Element(Msg) {
       html.div([attr.class("flex gap-3")], [
         ui.button_on_click(
           case model.password_save {
-            Saving -> "Changing…"
+            Saving -> "Changingâ€¦"
             _ -> "Change Password"
           },
           ui.ColorTeal,
@@ -2303,6 +2247,7 @@ fn view_header(model: Model) -> Element(Msg) {
                             },
                             case model.session {
                               session.Unauthenticated -> [
+                                view_header_link(routes.Chat, model.route, "Chat", top_nav_attributes_small),
                                 html.li([], [
                                   ui.button_menu(
                                     "Login",
@@ -2822,7 +2767,7 @@ fn view_compact_url_card(model: Model, url: ShortUrl) -> Element(Msg) {
               case model.copy_feedback == Some(url.short_code) {
                 True ->
                   html.span([attr.class("ml-2 text-green-400 text-xs")], [
-                    html.text("✓ Copied!"),
+                    html.text("âœ“ Copied!"),
                   ])
                 False -> element.none()
               },
@@ -2838,7 +2783,7 @@ fn view_compact_url_card(model: Model, url: ShortUrl) -> Element(Msg) {
               mouse.on_mouse_down_no_right(ShortUrlToggleExpanded(url.id)),
             ],
             [
-              html.span([attr.class("text-zinc-600")], [html.text("→ ")]),
+              html.span([attr.class("text-zinc-600")], [html.text("â†’ ")]),
               html.text(url.target_url),
             ],
           ),
@@ -2883,7 +2828,7 @@ fn view_compact_url_card(model: Model, url: ShortUrl) -> Element(Msg) {
             ),
             mouse.on_mouse_down_no_right(ShortUrlToggleExpanded(url.id)),
           ],
-          [html.div([attr.class("text-zinc-500 text-sm")], [html.text("▼")])],
+          [html.div([attr.class("text-zinc-500 text-sm")], [html.text("â–¼")])],
         ),
       ]),
     ],
@@ -2919,7 +2864,7 @@ fn view_expanded_url_card(model: Model, url: ShortUrl) -> Element(Msg) {
               case model.copy_feedback == Some(url.short_code) {
                 True ->
                   html.span([attr.class("ml-2 text-green-400 text-xs")], [
-                    html.text("✓ Copied!"),
+                    html.text("âœ“ Copied!"),
                   ])
                 False -> element.none()
               },
@@ -2932,7 +2877,7 @@ fn view_expanded_url_card(model: Model, url: ShortUrl) -> Element(Msg) {
               attr.title(url.target_url),
             ],
             [
-              html.span([attr.class("text-zinc-600")], [html.text("→ ")]),
+              html.span([attr.class("text-zinc-600")], [html.text("â†’ ")]),
               html.text(url.target_url),
             ],
           ),
@@ -2971,7 +2916,7 @@ fn view_expanded_url_card(model: Model, url: ShortUrl) -> Element(Msg) {
             ),
             mouse.on_mouse_down_no_right(ShortUrlToggleExpanded(url.id)),
           ],
-          [html.div([attr.class("text-zinc-500 text-sm")], [html.text("▲")])],
+          [html.div([attr.class("text-zinc-500 text-sm")], [html.text("â–²")])],
         ),
       ]),
       // Additional expanded content
@@ -3971,7 +3916,7 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
         ),
         ui.compact_select(
           "Game in this room",
-          [#("2", "Game 2 · Current"), #("1", "Game 1 · Replay")],
+          [#("2", "Game 2 Â· Current"), #("1", "Game 1 Â· Replay")],
           samples.round,
           fn(round) { SampleChanged(fn(s) { Samples(..s, round:) }) },
         ),
@@ -3992,7 +3937,7 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
             #(
               "Create articles",
               ui.checkbox(
-                "Act · Create articles",
+                "Act Â· Create articles",
                 "act",
                 "create",
                 True,
@@ -4000,7 +3945,7 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
                 fn(act) { SampleChanged(fn(s) { Samples(..s, act:) }) },
               ),
               ui.checkbox(
-                "Delegate · Create articles",
+                "Delegate Â· Create articles",
                 "delegate",
                 "create",
                 True,
@@ -4013,7 +3958,7 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
             #(
               "Publish articles",
               ui.checkbox(
-                "Act · Publish articles",
+                "Act Â· Publish articles",
                 "act",
                 "publish",
                 False,
@@ -4021,7 +3966,7 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
                 fn(_) { NoOp },
               ),
               ui.checkbox(
-                "Delegate · Publish articles",
+                "Delegate Â· Publish articles",
                 "delegate",
                 "publish",
                 False,
@@ -4065,10 +4010,10 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
       ui.card_with_title("action-summary", "Action summary", [
         ui.status_badge("articles.edit", ui.ColorNeutral),
         ui.choice_table(#("Person", "Act", "Delegate"), [
-          #("You", ui.status_badge("Yes", ui.ColorTeal), html.text("—")),
+          #("You", ui.status_badge("Yes", ui.ColorTeal), html.text("â€”")),
           #(
             "@example-long-username-for-small-screens",
-            html.text("—"),
+            html.text("â€”"),
             ui.status_badge("Yes", ui.ColorTeal),
           ),
         ]),
@@ -4492,25 +4437,7 @@ fn init(_) -> #(Model, Effect(Msg)) {
         decoder_value: short_url.decoder(),
         start_revision: 0,
       ),
-      chat_room_kv: sync.kv_new(
-        id: "chat_room_kv",
-        bucket: "convo_room",
-        filter: None,
-        encoder_key: json.string,
-        encoder_value: chat.room_encoder,
-        decoder_key: decode.string,
-        decoder_value: chat.room_decoder(),
-        start_revision: 0,
-      ),
-      chat_message_subscription: sync.sub_new(
-        id: "chat_message_subscription",
-        subject: "convo_message.*",
-        encoder_value: chat.message_encoder,
-        decoder_value: chat.message_decoder(),
-        start_revision: 0,
-      ),
-      chat_user_name: None,
-      chat_name_input: "",
+      chat: chat.init(""),
       sub_time: sync.sub_new(
         id: "sub_time",
         subject: "time.seconds",

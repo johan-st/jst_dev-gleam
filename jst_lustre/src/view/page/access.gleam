@@ -1069,6 +1069,11 @@ fn permission(key: String) -> String {
     "articles.edit" -> "Edit articles"
     "articles.delete" -> "Delete articles"
     "articles.publish" -> "Publish and unpublish"
+    "chat.close" -> "Close a chat"
+    "chat.read" -> "Read chats"
+    "chat.request" -> "Request a chat"
+    "chat.respond" -> "Answer chat requests"
+    "chat.send" -> "Send chat messages"
     "hnefatafl.create" -> "Create a Hnefatafl game"
     "hnefatafl.join" -> "Join a Hnefatafl game"
     "hnefatafl.live" -> "View a Hnefatafl board"
@@ -1097,6 +1102,11 @@ fn scope(key: String) -> String {
     "articles.publish" ->
       "Publish or unpublish an article. Changing the text also requires articles.edit."
     "articles.delete" -> "Delete a draft or a published article."
+    "chat.close" -> "End a conversation you belong to."
+    "chat.read" -> "Read your conversations and their live updates."
+    "chat.request" -> "Open a private chat request."
+    "chat.respond" -> "See open requests and join one as the responder."
+    "chat.send" -> "Send messages and typing indicators in your open chats."
     "hnefatafl.create" ->
       "Start a private game and choose a side. Viewing the board also requires hnefatafl.live."
     "hnefatafl.join" -> "Take an open seat with a valid player invitation."

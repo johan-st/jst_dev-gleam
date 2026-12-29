@@ -1,0 +1,382 @@
+package web
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"mime"
+	"net/http"
+	"slices"
+	"strconv"
+	"time"
+
+	"scion/opgrant"
+
+	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/micro"
+
+	"jst_dev/server/access"
+	rights "jst_dev/server/access/api"
+	"jst_dev/server/convo"
+	"jst_dev/server/convo/api"
+	"jst_dev/server/ntfy"
+	tracing "jst_dev/server/phos/api"
+)
+
+const chatCookie = "jst_chat"
+const chatPath = "/api/chat/"
+
+type chatBoundary struct {
+	Management
+	store *convo.Store
+	nc    *nats.Conn
+}
+
+func (m Management) chatRoutes(ctx context.Context, mux *http.ServeMux, nc *nats.Conn) error {
+	store, err := convo.Open(ctx, nc)
+	if err != nil {
+		return err
+	}
+	b := chatBoundary{m, store, nc}
+	mux.HandleFunc("POST "+chatPath+"session", b.post)
+	mux.HandleFunc("POST "+chatPath+"request", b.post)
+	mux.HandleFunc("GET "+chatPath+"live", b.live)
+	return nil
+}
+
+// Signed-in accounts never fall back to guest rights. A guest cookie is not
+// a username. Only its digest becomes a room member or enters a Scion command.
+func chatIdentity(r *http.Request) string {
+	if id := userIDFromRequest(r); id != "" {
+		return id
+	}
+	if c, err := r.Cookie(cookieAuth); err == nil && c.Value != "" {
+		return ""
+	}
+	if session := sessionValue(r, chatCookie); session != "" {
+		return "guest-" + digest(session)
+	}
+	return ""
+}
+
+type chatCommand struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id,omitempty"`
+	Text string `json:"text,omitempty"`
+}
+
+func (b chatBoundary) check(r *http.Request, room string, c chatCommand, actions ...string) error {
+	user := chatIdentity(r)
+	if user == "" {
+		return rights.ErrDenied
+	}
+	data, err := json.Marshal(struct {
+		User    string
+		Command chatCommand
+	}{user, c})
+	if err != nil {
+		return err
+	}
+	if userIDFromRequest(r) != "" {
+		return b.authorize(r, "chat-"+room, data, actions...)
+	}
+	guest := opgrant.Principal{SubjectID: access.ChatGuest, SessionExpiresAt: uint64(time.Now().Unix()) + opgrant.MaxAgeSeconds}
+	return b.Grants.Authorize(r.Context(), guest, "chat-"+room, data, actions...)
+}
+
+func (b chatBoundary) post(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if media != "application/json" || r.Header.Get("Sec-Fetch-Site") == "cross-site" || r.Header.Get("Origin") != "" && !upgrader.CheckOrigin(r) {
+		http.Error(w, "Invalid origin or content type", 403)
+		return
+	}
+	if r.URL.Path == chatPath+"session" {
+		if sessionValue(r, chatCookie) == "" {
+			var token [32]byte
+			if _, err := rand.Read(token[:]); err != nil {
+				http.Error(w, "Session unavailable", 503)
+				return
+			}
+			setGameCookie(w, r, chatCookie, base64.RawURLEncoding.EncodeToString(token[:]), chatPath)
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	var req struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&req) != nil {
+		http.Error(w, "Invalid request", 400)
+		return
+	}
+	if req.ID == "" {
+		req.ID = uuid.NewString()
+	}
+	if err := b.check(r, req.ID, chatCommand{Kind: "request", ID: req.ID, Text: req.Name}, rights.ChatRead, rights.ChatRequest); err != nil {
+		accessError(w, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	created, err := b.store.Request(ctx, req.ID, chatIdentity(r), req.Name)
+	if err != nil {
+		status := http.StatusServiceUnavailable
+		if errors.Is(err, api.ErrInvalid) {
+			status = http.StatusBadRequest
+		}
+		if errors.Is(err, api.ErrConflict) {
+			status = http.StatusConflict
+		}
+		http.Error(w, "Unable to open chat", status)
+		return
+	}
+	// A failed push must not orphan the request or create another room on retry.
+	notified := false
+	if created {
+		data, _ := json.Marshal(ntfy.Notification{ID: req.ID, UserID: guestNotificationID, Title: "New Chat Request",
+			Message: "New chat request: https://jst.dev/chat/" + req.ID, Category: "jst.dev", Priority: ntfy.PriorityHigh, NtfyTopic: "jst",
+			Data: map[string]any{"room_id": req.ID}, CreatedAt: time.Now()})
+		reply, err := tracing.Request(ctx, b.nc, ntfy.SubjectNotification, data, 4*time.Second)
+		notified = err == nil && reply.Header.Get(micro.ErrorHeader) == ""
+	}
+	respJson(w, map[string]any{"room_id": req.ID, "notified": notified}, http.StatusOK)
+}
+
+type chatRoom struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Status string `json:"status"`
+}
+
+type chatPost struct {
+	Seq  string `json:"seq"`
+	Text string `json:"text"`
+	Mine bool   `json:"mine"`
+	At   int64  `json:"at"`
+}
+
+type chatFrame struct {
+	Kind       string     `json:"kind"`
+	Rooms      []chatRoom `json:"rooms,omitempty"`
+	Messages   []chatPost `json:"messages,omitempty"`
+	Cutoff     int64      `json:"cutoff,omitempty"`
+	Reset      bool       `json:"reset,omitempty"`
+	CanRequest bool       `json:"can_request,omitempty"`
+	CanSend    bool       `json:"can_send,omitempty"`
+	CanClose   bool       `json:"can_close,omitempty"`
+	Error      string     `json:"error,omitempty"`
+	ID         string     `json:"id,omitempty"`
+}
+
+type chatSession struct {
+	chatBoundary
+	r          *http.Request
+	conn       *websocket.Conn
+	user, room string
+	actions    []string
+	after      uint64
+	visible    map[string]uint64
+}
+
+func (s *chatSession) can(action string) bool { return slices.Contains(s.actions, action) }
+
+func (s *chatSession) write(f chatFrame) bool {
+	_ = s.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	return s.conn.WriteJSON(f) == nil
+}
+
+func (s *chatSession) roomView(r api.State) (chatRoom, bool) {
+	v := chatRoom{ID: r.ID, Name: r.Name, Status: "open"}
+	switch {
+	case !r.Readable(s.user):
+		if !r.Waiting() || !s.can(rights.ChatRespond) {
+			return v, false
+		}
+		v.Status = "request"
+	case r.Closed:
+		v.Status = "closed"
+	case r.Waiting():
+		v.Status = "waiting"
+	}
+	return v, true
+}
+
+// Send only the selected room's suffix. A responder sees request metadata
+// before joining, never the requester's history or typing.
+func (s *chatSession) update(rows []api.State, initial bool) bool {
+	f := chatFrame{Kind: "ready", CanRequest: s.can(rights.ChatRequest)}
+	if !initial {
+		f.Kind = "update"
+	}
+	if s.room != "" && len(rows) == 0 {
+		return s.denied()
+	}
+	for _, r := range rows {
+		v, ok := s.roomView(r)
+		if !ok {
+			if s.room != "" {
+				return s.denied()
+			}
+			if s.visible[r.ID] != 0 {
+				delete(s.visible, r.ID)
+				return s.write(chatFrame{Kind: "remove", ID: r.ID})
+			}
+			continue
+		}
+		// A waiting responder should not learn when a private message arrives.
+		if s.room != "" && v.Status == "request" && s.visible[r.ID] == r.Version {
+			return true
+		}
+		s.visible[r.ID] = r.Version
+		f.Rooms = append(f.Rooms, v)
+		if s.room == "" || v.Status == "request" {
+			continue
+		}
+		f.CanSend = !r.Closed && s.can(rights.ChatSend)
+		f.CanClose = !r.Closed && r.Member(s.user) && s.can(rights.ChatClose)
+		now := time.Now()
+		f.Cutoff = now.Add(-api.Retention).UnixMilli()
+		posts, reset := r.Since(s.after, now)
+		f.Reset = reset
+		for _, p := range posts {
+			s.after = p.Seq
+			f.Messages = append(f.Messages, chatPost{strconv.FormatUint(p.Seq, 10), p.Text, p.Sender == s.user, p.At.UnixMilli()})
+		}
+	}
+	return s.write(f)
+}
+
+func (s *chatSession) denied() bool {
+	s.write(chatFrame{Kind: "denied", Error: "This chat is unavailable."})
+	return false
+}
+
+func (s *chatSession) command(c chatCommand) bool {
+	ctx, cancel := context.WithTimeout(s.r.Context(), 5*time.Second)
+	defer cancel()
+	action := map[string]string{"respond": rights.ChatRespond, "close": rights.ChatClose, "send": rights.ChatSend, "typing": rights.ChatSend}[c.Kind]
+	if s.room == "" || action == "" {
+		return s.denied()
+	}
+	if err := s.check(s.r.WithContext(ctx), s.room, c, rights.ChatRead, action); err != nil {
+		return s.denied()
+	}
+	var err error
+	switch c.Kind {
+	case "respond":
+		err = s.store.Respond(ctx, s.room, s.user)
+	case "close":
+		err = s.store.Close(ctx, s.room, s.user)
+	case "send":
+		err = s.store.Post(ctx, s.room, api.Message{ID: c.ID, Sender: s.user, Text: c.Text})
+	case "typing":
+		return s.store.Typing(ctx, s.room, s.user) == nil
+	}
+	if err != nil {
+		if errors.Is(err, api.ErrDenied) {
+			return s.denied()
+		}
+		return s.write(chatFrame{Kind: "error", ID: c.ID, Error: "Unable to save. Check the conversation and retry."})
+	}
+	return s.write(chatFrame{Kind: "ack", ID: c.ID})
+}
+
+func (b chatBoundary) live(w http.ResponseWriter, r *http.Request) {
+	conn, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	id := r.URL.Query().Get("room")
+	after, _ := strconv.ParseUint(r.URL.Query().Get("after"), 10, 64)
+	s := chatSession{chatBoundary: b, r: r, conn: conn, user: chatIdentity(r), room: id, after: after}
+	s.visible = map[string]uint64{}
+	subject := userIDFromRequest(r)
+	if subject == "" {
+		subject = access.ChatGuest
+	}
+	s.actions, err = b.Grants.Permissions(r.Context(), subject)
+	if err != nil || s.user == "" || !s.can(rights.ChatRead) {
+		s.denied()
+		return
+	}
+	actions := []string{rights.ChatRead}
+	if s.can(rights.ChatRespond) {
+		actions = append(actions, rights.ChatRespond)
+	}
+	check := func(ctx context.Context) error {
+		return b.check(r.WithContext(ctx), id, chatCommand{Kind: "watch"}, actions...)
+	}
+	if check(r.Context()) != nil {
+		s.denied()
+		return
+	}
+	ctx, cancel := streamContext(r, check)
+	defer cancel()
+	s.r = r.WithContext(ctx)
+	rows, changes, err := b.store.Watch(ctx, id)
+	if err != nil || !s.update(rows, true) {
+		return
+	}
+	var pulses <-chan string
+	if id != "" {
+		pulses = b.store.ListenTyping(ctx, id)
+	}
+	commands := make(chan chatCommand)
+	conn.SetReadLimit(16 << 10)
+	go func() {
+		defer cancel()
+		for {
+			var cmd chatCommand
+			if conn.ReadJSON(&cmd) != nil {
+				return
+			}
+			select {
+			case commands <- cmd:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	ticker := time.NewTicker(20 * time.Second)
+	defer ticker.Stop()
+	var lastTyping time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if !s.write(chatFrame{Kind: "ping", Cutoff: time.Now().Add(-api.Retention).UnixMilli()}) {
+				return
+			}
+		case state, ok := <-changes:
+			if !ok || !s.update([]api.State{state}, false) {
+				return
+			}
+		case sender := <-pulses:
+			if sender == s.user {
+				continue
+			}
+			state, err := b.store.Read(ctx, id)
+			if err == nil && !state.Closed && state.Readable(s.user) && state.Readable(sender) && !s.write(chatFrame{Kind: "typing"}) {
+				return
+			}
+		case c := <-commands:
+			if c.Kind == "typing" {
+				if time.Since(lastTyping) < time.Second {
+					continue
+				}
+				lastTyping = time.Now()
+			}
+			if !s.command(c) {
+				return
+			}
+		}
+	}
+}

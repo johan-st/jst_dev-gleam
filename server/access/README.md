@@ -14,7 +14,7 @@ On first setup, include `github.com/johan-st/scion` in `GOPRIVATE`.
 5. Assign **No role** to the new user. Their next protected request is denied.
    A previously issued invitation also stops working.
 
-The review runs a temporary in-process JetStream server, Who, short links, Hnefatafl and the actual web handlers.
+The review runs a temporary in-process JetStream server, Who, short links, Hnefatafl, [chat](../../CHAT_REQUEST_FEATURE.md) and the actual web handlers.
 It keeps no production credentials or data. It has no Phos upstream. Stop with Ctrl+C
 or let it exit after two hours. Each run starts with only the local administrator.
 For a quick repeatable check from `server`, run `go test ./access ./web -run 'Test(OperationGrants|OfflineUpgrade|ServiceBoundaries|UserManagement|SingleUse)'`.
@@ -29,11 +29,11 @@ Creating an invitation requires `users.invite`. Defining templates requires `rol
 
 | Preset | Actions | Delegation |
 | --- | --- | --- |
-| Admin | All 20 actions | All 20 actions |
+| Admin | All 25 actions | All 25 actions |
 | Editor | Member plus create, edit, publish and delete articles | None |
 | Author | Member plus create and edit drafts | None |
 | Observer | Member plus view Phos | None |
-| Member | Own profile and links, all Hnefatafl actions | None |
+| Member | Own profile and links, all Hnefatafl actions, request, read, send and close chats | None |
 
 These are the presets for a new realm. A custom role contains exactly the actions
 and delegations you select. It does not inherit Member. Selecting **No role**
@@ -44,7 +44,7 @@ claim a seat without an invitation or play out of turn.
 Creating a new role and assigning it explicitly prevents silent changes to existing
 assignments. Unused custom roles can be removed. No one can edit their own role or
 the bootstrap assignment through the website. Scion checks the grant chain again
-on the next operation. Phos and Hnefatafl streams recheck every 10 seconds and
+on the next operation. Phos, chat and Hnefatafl streams recheck every 10 seconds and
 close at account session expiry. UI hints refresh
 on session refresh or reload. The JWT and older Who permissions are never authoritative.
 
@@ -102,6 +102,11 @@ only in the response that created it. The public redemption form submits to
 | `articles.edit` | Change draft content. Changing published content also requires `articles.publish`. |
 | `articles.publish` | Publish or unpublish without changing content. |
 | `articles.delete` | Delete a draft or published article. |
+| `chat.close` | End an open chat you belong to. |
+| `chat.read` | Read your rooms and open a live chat connection. Required for all chat commands. |
+| `chat.request` | Request a private chat. |
+| `chat.respond` | See a waiting request and claim its single responder seat. Only a member sees the private messages. |
+| `chat.send` | Send messages and typing pulses in an open room. |
 | `hnefatafl.create` | Create a game using the browser's game session. |
 | `hnefatafl.join` | Claim a seat with a player invitation. |
 | `hnefatafl.live` | Open the board or replay and acknowledge opposing moves. Each acknowledgement is checked. |
@@ -121,10 +126,11 @@ only in the response that created it. The public redemption form submits to
 
 ## Public and guest access
 
-- Login, session refresh, logout and game cookie creation establish or end identity.
+- Login, session refresh, logout and chat or game cookie creation establish or end identity.
 - Signed-out [Hnefatafl](../web/games.go) sessions use a root-issued guest grant containing only the six game actions. Each command binds the game session hash. The Actions tab lists guest access separately. Signed-in accounts always use their own grants. Removing an account's game rights does not ban that person from playing signed out.
 - The public link API still accepts anonymous creation, always with an empty owner. Only the server can set an account owner. Ownerless links cannot be edited or deleted via an account. List, get and redirect stay public.
-- Article and revision reads, chat requests and notifications allow guests. The [WebSocket bridge](../web/socket.go) exposes only public article, link and room feeds and chat message subscriptions. Drafts remain public. Who and Scion storage stay private.
+- Signed-out [chat sessions](../web/chat.go) get a separate Scion guest grant for requesting, reading, sending and closing their conversations. The browser's random session identifies its membership. Only a person with `chat.respond` can answer a request.
+- Article and revision reads and notifications allow guests. The [WebSocket bridge](../web/socket.go) carries public article, link and clock updates. Chat uses a separate socket. Drafts remain public. Who and Scion storage stay private.
 
 Invitations are bearer links bound to an email string. Share them privately through a
 trusted channel. The app does not send mail or independently verify mailbox ownership.
@@ -150,11 +156,11 @@ The operator command verifies the ID and expected username before initializing
 does not transfer their grant. Scion root may only delegate. The root-signed Admin
 grant explicitly contains both lists.
 
-For an existing eight-action realm, back up the bucket first and run the same
+For an existing eight- or twenty-action realm, back up the bucket first and run the same
 operator command with `-upgrade` before switching web instances. This requires
 the original root, matching Who ID and protected admin assignment. The new
-grant adds the missing actions and delegation for that ID, installs the guest
-grant and updates unused presets in one conditional write. A repeat is a no-op.
+grant adds the missing actions and delegation for that ID, installs missing guest
+grants and updates unused presets in one conditional write. A repeat is a no-op.
 Assigned or promised presets retain their previous permissions. Review those
 roles explicitly. If a second Admin or a pending Admin invitation exists the
 upgrade stops without writing. The web server never provisions missing rights.

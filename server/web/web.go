@@ -62,6 +62,11 @@ func New(ctx context.Context, nc *nats.Conn, jwtSecret string, l *jst_log.Logger
 	if err := gameRoutes(s.mux, nc, management.authorizeGame); err != nil {
 		return nil, err
 	}
+	if management.Grants != nil {
+		if err := management.chatRoutes(ctx, s.mux, nc); err != nil {
+			return nil, err
+		}
+	}
 	management.routes(s.mux, nc)
 	dashboardRoutes(s.mux, dashboard, management.authorize)
 	routes(s.mux, l.WithBreadcrumb("route"), s.articleRepo, nc, s.embedFs, jwtSecret, dev, bridge, management.permissions, management.authorize)

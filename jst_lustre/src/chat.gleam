@@ -1,204 +1,267 @@
-import gleam/dict
+//// One authorized view per route. Never retain another room's messages.
+
 import gleam/dynamic/decode.{type Decoder}
-import gleam/int
 import gleam/json.{type Json}
-import gleam/option.{type Option, None, Some}
-import gleam/uri.{type Uri}
+import gleam/list
+import gleam/string
 import lustre/effect.{type Effect}
-import sync
-import utils/http
+
+pub type Status {
+  Loading
+  Online
+  Offline
+  Denied
+}
+
+pub type Room {
+  Room(id: String, name: String, status: String)
+}
+
+pub type Post {
+  Post(seq: String, text: String, mine: Bool, at: Int)
+}
 
 pub type Model {
   Model(
-    rooms: sync.KV(String, ChatRoom),
-    messages: sync.Subscription(ChatMessage),
-    active_room_id: Option(String),
+    room: String,
+    status: Status,
+    rooms: List(Room),
+    posts: List(Post),
+    can_request: Bool,
+    can_send: Bool,
+    can_close: Bool,
+    draft: String,
+    pending: String,
+    typing: Bool,
+    error: String,
+    confirming: Bool,
   )
 }
 
-/// Chat message model
-pub type ChatMessage {
-  ChatMessage(
-    id: String,
-    room_id: String,
-    user_id: String,
-    // username: String,
-    content: String,
-    timestamp_ms: Int,
-  )
+pub type Msg {
+  Frame(String)
+  Changed(String)
+  Submit
+  Respond
+  ConfirmClose
+  CancelClose
+  Close
+  Requested(String, Bool)
 }
 
-/// Chat room model
-pub type ChatRoom {
-  ChatRoom(id: String, users: List(String), public: Bool, name: String)
+@external(javascript, "./chat.ffi.mjs", "connect")
+fn connect(
+  id: String,
+  receive: fn(String) -> Nil,
+  created: fn(String, Bool) -> Nil,
+) -> Nil
+
+@external(javascript, "./chat.ffi.mjs", "leave")
+fn leave() -> Nil
+
+@external(javascript, "./chat.ffi.mjs", "command")
+fn command(kind: String, text: String) -> Nil
+
+/// Format broker time using the browser’s local clock.
+@external(javascript, "./chat.ffi.mjs", "clock")
+pub fn clock(ms: Int) -> String
+
+/// Initialize a fresh directory or a room with no data from the previous identity.
+pub fn init(room: String) -> Model {
+  Model(room, Loading, [], [], False, False, False, "", "", False, "", False)
 }
 
-/// Chat message for API requests
-pub type ChatMessageRequest {
-  ChatMessageRequest(id: String, room: String, user: String, content: String)
+/// Open exactly one chat socket, only while a chat view is mounted.
+pub fn start(room: String) -> Effect(Msg) {
+  effect.from(fn(dispatch) {
+    connect(room, fn(raw) { dispatch(Frame(raw)) }, fn(id, ok) {
+      dispatch(Requested(id, ok))
+    })
+  })
 }
 
-/// Chat room creation request
-pub type ChatRoomRequest {
-  ChatRoomRequest(users: List(String), public: Bool, name: String)
+/// Cancel reconnects and any pending callbacks when leaving chat.
+pub fn stop() -> Effect(Msg) {
+  effect.from(fn(_) { leave() })
 }
 
-// JSON DECODERS
-
-pub fn chat_message_decoder() -> Decoder(ChatMessage) {
+fn room_decoder() -> Decoder(Room) {
   use id <- decode.field("id", decode.string)
-  use room_id <- decode.field("room", decode.string)
-  use user_id <- decode.field("user", decode.string)
-  // use username <- decode.field("username", decode.string)
-  use content <- decode.field("content", decode.string)
-  use timestamp <- decode.field("timestamp_ms", decode.string)
+  use name <- decode.field("name", decode.string)
+  use status <- decode.field("status", decode.string)
+  decode.success(Room(id, name, status))
+}
 
-  case timestamp |> int.parse {
-    Ok(ts) -> {
-      decode.success(ChatMessage(
-        id:,
-        room_id:,
-        user_id:,
-        // username:,
-        content:,
-        timestamp_ms: ts,
-      ))
+fn post_decoder() -> Decoder(Post) {
+  use seq <- decode.field("seq", decode.string)
+  use text <- decode.field("text", decode.string)
+  use mine <- decode.field("mine", decode.bool)
+  use at <- decode.field("at", decode.int)
+  decode.success(Post(seq, text, mine, at))
+}
+
+fn reduce(m: Model) -> Decoder(Model) {
+  use kind <- decode.field("kind", decode.string)
+  use cutoff <- decode.optional_field("cutoff", 0, decode.int)
+  let m = case cutoff > 0 {
+    True -> Model(..m, posts: list.filter(m.posts, fn(p) { p.at > cutoff }))
+    False -> m
+  }
+  case kind {
+    "ready" | "update" -> {
+      use rooms <- decode.optional_field(
+        "rooms",
+        [],
+        decode.list(room_decoder()),
+      )
+      use posts <- decode.optional_field(
+        "messages",
+        [],
+        decode.list(post_decoder()),
+      )
+      use reset <- decode.optional_field("reset", False, decode.bool)
+      use can_request <- decode.optional_field(
+        "can_request",
+        False,
+        decode.bool,
+      )
+      use can_send <- decode.optional_field("can_send", False, decode.bool)
+      use can_close <- decode.optional_field("can_close", False, decode.bool)
+      let previous = case kind {
+        "ready" -> []
+        _ -> m.rooms
+      }
+      let rooms =
+        list.fold(rooms, previous, fn(acc, r) {
+          [r, ..list.filter(acc, fn(old) { old.id != r.id })]
+        })
+      let old = case reset {
+        True -> []
+        False -> m.posts
+      }
+      let messages =
+        list.fold(posts, old, fn(acc, p) {
+          case list.any(acc, fn(old) { old.seq == p.seq }) {
+            True -> acc
+            False -> [p, ..acc]
+          }
+        })
+      let typing =
+        m.typing
+        && !list.any(posts, fn(p) { !p.mine })
+        && list.any(rooms, fn(r) { r.status == "open" })
+      decode.success(
+        Model(
+          ..m,
+          status: Online,
+          rooms:,
+          posts: list.take(messages, 50),
+          can_request:,
+          can_send:,
+          can_close:,
+          typing:,
+        ),
+      )
     }
-    Error(_) ->
-      decode.failure(ChatMessage("", "", "", "", 0), "invalid timestamp_ms")
+    "remove" -> {
+      use id <- decode.field("id", decode.string)
+      decode.success(
+        Model(..m, rooms: list.filter(m.rooms, fn(r) { r.id != id })),
+      )
+    }
+    "typing" -> decode.success(Model(..m, typing: True))
+    "idle" -> decode.success(Model(..m, typing: False))
+    "offline" ->
+      decode.success(Model(..m, status: Offline, pending: "", typing: False))
+    "denied" -> decode.success(Model(..init(m.room), status: Denied))
+    "error" -> {
+      use error <- decode.field("error", decode.string)
+      decode.success(Model(..m, error:, pending: ""))
+    }
+    "ack" -> {
+      let draft = case m.pending == m.draft {
+        True -> ""
+        False -> m.draft
+      }
+      decode.success(
+        Model(..m, pending: "", draft:, confirming: False, error: ""),
+      )
+    }
+    _ -> decode.success(m)
   }
 }
 
-pub fn chat_room_decoder() -> Decoder(ChatRoom) {
-  use id <- decode.field("id", decode.string)
-  use users <- decode.field("users", decode.list(decode.string))
-  use public <- decode.field("public", decode.bool)
-  use name <- decode.field("name", decode.string)
-  decode.success(ChatRoom(id:, users:, public:, name:))
-}
-
-// JSON ENCODERS
-
-pub fn chat_message_request_to_json(req: ChatMessageRequest) -> Json {
-  json.object([
-    #("id", json.string(req.id)),
-    #("room", json.string(req.room)),
-    #("user", json.string(req.user)),
-    #("content", json.string(req.content)),
-  ])
-}
-
-pub fn chat_room_request_to_json(req: ChatRoomRequest) -> Json {
-  json.object([
-    #("users", json.array(req.users, json.string)),
-    #("public", json.bool(req.public)),
-    #("name", json.string(req.name)),
-  ])
-}
-
-// HELPER FUNCTIONS
-
-pub fn init(
-  rooms: sync.KV(String, ChatRoom),
-  messages: sync.Subscription(ChatMessage),
-) -> Model {
-  Model(rooms:, messages:, active_room_id: None)
-}
-
-pub fn add_message(state: Model, message: ChatMessage) -> Model {
-  Model(..state, messages: sync.sub_set_data(state.messages, [message]))
-}
-
-pub fn add_room(state: Model, room: ChatRoom) -> Model {
-  Model(
-    ..state,
-    rooms: sync.kv_set_data(
-      state.rooms,
-      dict.insert(state.rooms.data, room.id, room),
-    ),
-  )
-}
-
-pub fn set_room_id(state: Model, room_id: String) -> Model {
-  Model(..state, active_room_id: Some(room_id))
-}
-
-// ENCODE/DECODE
-
-pub fn room_encoder(room: ChatRoom) -> Json {
-  json.object([
-    #("id", json.string(room.id)),
-    #("users", json.array(room.users, json.string)),
-    #("public", json.bool(room.public)),
-  ])
-}
-
-pub fn room_decoder() -> Decoder(ChatRoom) {
-  use id <- decode.field("id", decode.string)
-  use users <- decode.field("users", decode.list(decode.string))
-  use public <- decode.field("public", decode.bool)
-  use name <- decode.field("name", decode.string)
-  decode.success(ChatRoom(id:, users:, public:, name:))
-}
-
-pub fn message_encoder(message: ChatMessage) -> Json {
-  json.object([
-    #("id", json.string(message.id)),
-    #("room", json.string(message.room_id)),
-    #("user", json.string(message.user_id)),
-    // #("username", json.string(message.username)),
-    #("content", json.string(message.content)),
-    #("timestamp_ms", json.int(message.timestamp_ms)),
-  ])
-}
-
-pub fn message_decoder() -> Decoder(ChatMessage) {
-  use id <- decode.field("id", decode.string)
-  use room_id <- decode.field("room_id", decode.string)
-  use user_id <- decode.field("user_id", decode.string)
-  // use username <- decode.field("username", decode.string)
-  use content <- decode.field("content", decode.string)
-  use timestamp_ms <- decode.field("timestamp_ms", decode.int)
-  decode.success(ChatMessage(
-    id:,
-    room_id:,
-    user_id:,
-    // username:,
-    content:,
-    timestamp_ms:,
-  ))
-}
-
-// CHAT REQUEST LOGIC
-
-pub type ChatRequestMsg {
-  RequestChat
-  ChatRequestCreated(room_id: String)
-  ChatRequestFailed(String)
-}
-
-/// Send chat requests to this site's API, including its local development port.
-pub fn request_chat(base: Uri) -> Effect(ChatRequestMsg) {
-  let endpoint =
-    uri.Uri(..base, path: "/api/chat/request", query: None, fragment: None)
-  http.post(
-    uri.to_string(endpoint),
-    json.object([]),
-    http.expect_json(chat_request_response_decoder(), fn(result) {
-      case result {
-        Ok(room_id) -> ChatRequestCreated(room_id)
-        Error(_) -> ChatRequestFailed("Failed to create chat request")
+/// Reduce one server frame. A stale or malformed room frame cannot replace this view.
+pub fn receive(m: Model, raw: String) -> Model {
+  case json.parse(raw, reduce(m)) {
+    Ok(next) ->
+      case
+        next.room != "" && list.any(next.rooms, fn(r) { r.id != next.room })
+      {
+        True -> m
+        False -> next
       }
-    }),
-  )
+    Error(_) -> Model(..m, error: "Unable to read a chat update.")
+  }
 }
 
-pub fn chat_request_response_decoder() -> Decoder(String) {
-  use room_id <- decode.field("room_id", decode.string)
-  decode.success(room_id)
+/// Allow Enter and the shared submit button under identical conditions.
+pub fn can_submit(m: Model) -> Bool {
+  let text = string.trim(m.draft)
+  let allowed = case m.room {
+    "" -> m.can_request && string.byte_size(text) <= 120
+    _ -> m.can_send && string.byte_size(text) <= 4096
+  }
+  allowed && m.status == Online && m.pending == "" && text != ""
 }
 
-//  MOVE TO OTHER FILE
+fn send(kind: String, text: String) -> Effect(Msg) {
+  effect.from(fn(_) { command(kind, text) })
+}
+
+/// Keep the draft until the server confirms the commit.
+pub fn update(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
+  case msg {
+    Frame(raw) -> #(receive(m, raw), effect.none())
+    Changed(text) -> {
+      let pulse = case
+        m.can_send && m.status == Online && string.trim(text) != ""
+      {
+        True -> send("typing", "")
+        False -> effect.none()
+      }
+      #(Model(..m, draft: text, error: ""), pulse)
+    }
+    Submit ->
+      case can_submit(m) {
+        False -> #(m, effect.none())
+        True -> {
+          let kind = case m.room {
+            "" -> "request"
+            _ -> "send"
+          }
+          #(
+            Model(..m, pending: m.draft, error: ""),
+            send(kind, string.trim(m.draft)),
+          )
+        }
+      }
+    ConfirmClose -> #(Model(..m, confirming: True), effect.none())
+    CancelClose -> #(Model(..m, confirming: False), effect.none())
+    Close | Respond ->
+      case m.pending == "" && m.status == Online {
+        True -> {
+          let kind = case msg {
+            Close -> "close"
+            _ -> "respond"
+          }
+          #(Model(..m, pending: kind, error: ""), send(kind, ""))
+        }
+        False -> #(m, effect.none())
+      }
+    Requested(_, _) -> #(m, effect.none())
+  }
+}
 
 pub type TimeMsg {
   TimeMsg(unix_milli: Int, fly_app_name: String, fly_region: String)

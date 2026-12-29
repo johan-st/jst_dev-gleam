@@ -1,134 +1,69 @@
+// Package api defines the room records shared with the web boundary.
 package api
 
 import (
-	"encoding/json"
-	"fmt"
+	"errors"
+	"slices"
 	"time"
-
-	"github.com/google/uuid"
-	"github.com/nats-io/nats.go"
 )
 
 const (
-	SubjConvoGroup    = "svc.convo"
-	SubjRoomCreate    = "room.create"
-	SubjRoomDelete    = "room.delete"
-	SubjRoomJoin      = "room.join"
-	SubjRoomLeave     = "room.leave"
-	SubjRoomByUser    = "room.by_user"
-	SubjRequestCreate = "request.create"
-	SubjRequestReply  = "request.reply"
-
-	// message
-	messageJetStreamSubject = "convo_message"
+	Stream    = "CHAT"
+	Retention = 7 * 24 * time.Hour
+	Window    = 50
 )
 
+var (
+	ErrDenied   = errors.New("room unavailable")
+	ErrConflict = errors.New("room changed")
+	ErrInvalid  = errors.New("invalid chat command")
+)
+
+// Room is a complete .meta event. The requester comes first, then the responder.
 type Room struct {
-	Id     string   `json:"id"`
-	Name   string   `json:"name"`
-	Public bool     `json:"public"`
-	Users  []string `json:"users"`
+	Name    string   `json:"name"`
+	Members []string `json:"members"`
+	Public  bool     `json:"public"`
+	Closed  bool     `json:"closed"`
 }
 
-type Request struct {
-	Id          string `json:"id"`
-	From        string `json:"from"`
-	To          string `json:"to"`
-	Room        string `json:"room"`
-	Message     string `json:"message"`
-	TimestampMs int    `json:"timestamp_ms"`
-}
+// Member checks the room rule after Scion has authorized an action.
+func (r Room) Member(id string) bool { return id != "" && slices.Contains(r.Members, id) }
 
+// Waiting identifies private requests that a responder can still accept.
+func (r Room) Waiting() bool { return !r.Public && !r.Closed && len(r.Members) == 1 }
+
+// Readable allows members to read retained history after closing a room.
+func (r Room) Readable(id string) bool { return r.Member(id) || r.Public && id != "" }
+
+// Message stores only the immutable user content. JetStream supplies sequence and time.
 type Message struct {
-	Id          string `json:"id"`
-	User        string `json:"user_id"`
-	Room        string `json:"room_id"`
-	Content     string `json:"content"`
-	TimestampMs int    `json:"timestamp_ms"`
+	ID     string    `json:"id"`
+	Sender string    `json:"sender"`
+	Text   string    `json:"text"`
+	Seq    uint64    `json:"-"`
+	At     time.Time `json:"-"`
 }
 
-func MessagePub(nc *nats.Conn, message Message) error {
-	if message.Room == "" {
-		return fmt.Errorf("room is required")
+// State is one room's warm projection. Treat the slices as immutable.
+type State struct {
+	ID      string
+	Version uint64
+	Room
+	Posts []Message
+}
+
+// Since returns a room-local suffix. A missing cursor requires a fresh window.
+func (s State) Since(after uint64, now time.Time) ([]Message, bool) {
+	first := 0
+	for i, p := range s.Posts {
+		if !p.At.Add(Retention).After(now) {
+			first = i + 1
+			continue
+		}
+		if p.Seq == after {
+			return s.Posts[i+1:], false
+		}
 	}
-	if message.User == "" {
-		return fmt.Errorf("user is required")
-	}
-	if message.Content == "" {
-		return fmt.Errorf("content is required")
-	}
-	uuid, err := uuid.NewRandom()
-	if err != nil {
-		return fmt.Errorf("failed to generate uuid: %w", err)
-	}
-	message.Id = uuid.String()
-	message.TimestampMs = (int)(time.Now().UnixMilli())
-	messageBytes, err := json.Marshal(message)
-	if err != nil {
-		return err
-	}
-	return nc.Publish(messageJetStreamSubject+"."+message.Room, messageBytes)
-}
-
-// ROOM
-
-type RoomCreateRequest struct {
-	Name   string   `json:"name"`
-	Public bool     `json:"public"`
-	Users  []string `json:"users"`
-}
-
-type RoomCreateResponse struct {
-	ID string `json:"id"`
-}
-
-type RoomGetByUserRequest struct {
-	UserID string `json:"user_id"`
-}
-
-type RoomGetByUserResponse struct {
-	Rooms []Room `json:"rooms"`
-}
-
-// REQUEST
-// create
-
-type RequestCreateRequest struct {
-	RoomID  string `json:"room_id"`
-	UserID  string `json:"user_id"`
-	Message string `json:"message"`
-}
-
-type RequestCreateResponse struct {
-	ID string `json:"id"`
-}
-
-//reply
-
-type RequestStatus string
-
-const (
-	RequestStatusAccepted RequestStatus = "accepted"
-	RequestStatusRejected RequestStatus = "rejected"
-)
-
-type RequestAction string
-
-const (
-	RequestActionAccept RequestAction = "accept"
-	RequestActionReject RequestAction = "reject"
-)
-
-type RequestReplyRequest struct {
-	RequestID  string        `json:"request_id"`
-	UserIDFrom string        `json:"user_id_from"`
-	UserIDTo   string        `json:"user_id_to"`
-	RoomID     string        `json:"room_id"`
-	Message    string        `json:"message"`
-	Action     RequestAction `json:"action"` // "accept" or "reject"
-}
-
-type RequestReplyResponse struct {
-	ID     string        `json:"id"`
-	Status RequestStatus `json:"status"` // "accepted" or "rejected"
+	return s.Posts[first:], true
 }

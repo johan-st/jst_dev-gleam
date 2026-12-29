@@ -8,6 +8,11 @@ const (
 	Edit            = "articles.edit"
 	Publish         = "articles.publish"
 	Delete          = "articles.delete"
+	ChatClose       = "chat.close"
+	ChatRead        = "chat.read"
+	ChatRequest     = "chat.request"
+	ChatRespond     = "chat.respond"
+	ChatSend        = "chat.send"
 	GameCreate      = "hnefatafl.create"
 	GameJoin        = "hnefatafl.join"
 	GameLive        = "hnefatafl.live"
@@ -57,4 +62,5 @@ type Directory struct {
 	Invitations          map[string]Invitation
 	Actions, Delegations []string
 	GameGuests           []string
+	ChatGuests           []string
 }

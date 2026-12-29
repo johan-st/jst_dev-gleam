@@ -30,7 +30,7 @@ type authorize func(r *http.Request, resource string, command []byte, actions ..
 func (m Management) authorize(r *http.Request, resource string, command []byte, actions ...string) error {
 	id := userIDFromRequest(r)
 	exp, _ := r.Context().Value(sessionExpiryKey{}).(int64)
-	if id == "" || id == access.GameGuest || exp <= time.Now().Unix() || m.Users == nil || !m.Users.Active(r.Context(), id) {
+	if id == "" || id == access.GameGuest || id == access.ChatGuest || exp <= time.Now().Unix() || m.Users == nil || !m.Users.Active(r.Context(), id) {
 		return rights.ErrDenied
 	}
 	caller := opgrant.Principal{SubjectID: id, SessionExpiresAt: uint64(exp)}
@@ -53,7 +53,7 @@ func (m Management) permissions(ctx context.Context, id string) (whoAPI.Permissi
 	if m.Grants == nil {
 		return whoAPI.Permissions{}, nil
 	}
-	if m.Users == nil || id == access.GameGuest || !m.Users.Active(ctx, id) {
+	if m.Users == nil || id == access.GameGuest || id == access.ChatGuest || !m.Users.Active(ctx, id) {
 		return nil, rights.ErrDenied
 	}
 	actions, err := m.Grants.Permissions(ctx, id)
@@ -97,7 +97,7 @@ func articleActions(old, next articles.Article) []string {
 	return []string{rights.Edit, rights.Publish}
 }
 
-// Bound both long-lived feeds to session expiry and current acting authority.
+// Bound protected streams to session expiry and current acting authority.
 func streamContext(r *http.Request, check func(context.Context) error) (context.Context, context.CancelFunc) {
 	ctx := r.Context()
 	var cancel context.CancelFunc

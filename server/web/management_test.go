@@ -29,6 +29,7 @@ import (
 	"jst_dev/server/articles"
 	"jst_dev/server/games/hnefatafl"
 	"jst_dev/server/jst_log"
+	"jst_dev/server/ntfy"
 	"jst_dev/server/urlShort"
 	"jst_dev/server/who"
 	whoAPI "jst_dev/server/who/api"
@@ -207,11 +208,12 @@ func TestUserManagement(t *testing.T) {
 	var page managementPage
 	if json.Unmarshal(w.Body.Bytes(), &page) != nil || page.Tab != "actions" ||
 		!slices.Equal(page.Catalog, access.Catalog()) || len(page.Roles) != page.RoleCount ||
-		len(page.Holders) != 3 || !slices.Equal(page.Holders[0].Act, access.Catalog()) ||
+		len(page.Holders) != 4 || !slices.Equal(page.Holders[0].Act, access.Catalog()) ||
 		!slices.Equal(page.Holders[0].Delegate, access.Catalog()) || page.Holders[1].Name != "Guest game sessions" ||
-		!slices.Contains(page.Holders[1].Act, rights.GameLive) || page.Holders[2].Name != "writer" ||
-		!slices.Equal(page.Holders[2].Act, []string{rights.Create}) ||
-		!slices.Equal(page.Holders[2].Delegate, []string{rights.ViewPhos}) {
+		!slices.Contains(page.Holders[1].Act, rights.GameLive) || page.Holders[2].Name != "Guest chat sessions" ||
+		!slices.Contains(page.Holders[2].Act, rights.ChatSend) || slices.Contains(page.Holders[2].Act, rights.ChatRespond) ||
+		page.Holders[3].Name != "writer" || !slices.Equal(page.Holders[3].Act, []string{rights.Create}) ||
+		!slices.Equal(page.Holders[3].Delegate, []string{rights.ViewPhos}) {
 		t.Fatal("incomplete or incorrect action directory")
 	}
 	request("GET", "/admin/users?tab=roles", writer, "", http.StatusOK)
@@ -315,7 +317,8 @@ func TestAccessModel(t *testing.T) {
 	}
 	p = read("GET", staff, "", 200)
 	if p.Subject != id || p.CanManage || !p.CanInvite || p.Tab != "invites" || p.PeopleCount != 0 ||
-		len(p.People) != 0 || len(p.Invites) != 0 || len(p.Holders) != 2 || p.Holders[0].Name != "" || p.Holders[1].Name != "Guest game sessions" {
+		len(p.People) != 0 || len(p.Invites) != 0 || len(p.Holders) != 3 || p.Holders[0].Name != "" ||
+		p.Holders[1].Name != "Guest game sessions" || p.Holders[2].Name != "Guest chat sessions" {
 		t.Fatal("inviter can see other users or their invitations")
 	}
 	request("POST", path, staff, "op=role&role=Bad&revision=5&act=users.manage", 403)
@@ -445,6 +448,12 @@ func TestAccessReview(t *testing.T) {
 		t.Skip("set JST_ACCESS_REVIEW to the local frontend build directory")
 	}
 	site, _, _ := accessSite(t)
+	// Acknowledge local chat notifications without contacting an external service.
+	if _, err := site.nc.Subscribe(ntfy.SubjectNotification, func(m *nats.Msg) {
+		_ = m.Respond([]byte("local"))
+	}); err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range []string{"jst_lustre.min.css", "jst_lustre.min.mjs"} {
 		file := filepath.Join(assets, name)
 		if _, err := os.Stat(file); err != nil {
@@ -452,14 +461,18 @@ func TestAccessReview(t *testing.T) {
 		}
 		site.mux.HandleFunc("GET /static/"+name, func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, file) })
 	}
-	listener, err := net.Listen("tcp4", "127.0.0.1:18409")
+	port := os.Getenv("JST_REVIEW_PORT")
+	if port == "" {
+		port = "18409"
+	}
+	listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", port))
 	if err != nil {
 		t.Fatal(err)
 	}
 	app := &http.Server{Handler: site.handler, ReadHeaderTimeout: 4 * time.Second}
 	defer app.Close()
 	go app.Serve(listener)
-	t.Log("Review at http://127.0.0.1:18409/")
+	t.Logf("Review at http://%s/", listener.Addr())
 	for end := time.Now().Add(2 * time.Hour); time.Now().Before(end); {
 		if _, err := os.Stat(filepath.Join(assets, "done")); err == nil {
 			return

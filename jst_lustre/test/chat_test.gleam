@@ -1,0 +1,63 @@
+import chat
+import gleam/list
+import gleam/string
+import gleeunit/should
+import lustre/element
+import view/page/chat_room
+
+const ready = "{\"kind\":\"ready\",\"rooms\":[{\"id\":\"a\",\"status\":\"open\",\"name\":\"Guest\"}],\"can_send\":true,\"reset\":true}"
+
+const reply = "{\"kind\":\"update\",\"rooms\":[{\"id\":\"a\",\"status\":\"open\",\"name\":\"Guest\"}],\"can_send\":true,\"messages\":[{\"seq\":\"105\",\"mine\":false,\"text\":\"Hello\",\"at\":1}]}"
+
+pub fn room_ready_before_first_message_test() {
+  let m = chat.init("a") |> chat.receive(ready)
+  m.status |> should.equal(chat.Online)
+  let html = chat_room.view(m) |> element.fragment |> element.to_string
+  string.contains(html, "No messages yet") |> should.be_true
+  string.contains(html, "Send") |> should.be_true
+  m |> chat.can_submit |> should.be_false
+}
+
+pub fn retry_and_privacy_test() {
+  let m = chat.init("a") |> chat.receive(ready)
+  let #(m, _) = chat.update(m, chat.Changed("Hello"))
+  let #(m, _) = chat.update(m, chat.Submit)
+  m.draft |> should.equal("Hello")
+  m |> chat.can_submit |> should.be_false
+  let m = chat.receive(m, "{\"kind\":\"offline\"}")
+  m.draft |> should.equal("Hello")
+  let m = chat.receive(m, ready)
+  m |> chat.can_submit |> should.be_true
+  let #(m, _) = chat.update(m, chat.Submit)
+  let #(m, _) = chat.update(m, chat.Changed("Next"))
+  let m = chat.receive(m, "{\"kind\":\"ack\"}")
+  m.draft |> should.equal("Next")
+  let m = m |> chat.receive(reply) |> chat.receive("{\"kind\":\"denied\"}")
+  m.posts |> should.equal([])
+  m.rooms |> should.equal([])
+  m.draft |> should.equal("")
+  m.status |> should.equal(chat.Denied)
+}
+
+pub fn history_and_typing_test() {
+  let m = chat.init("a") |> chat.receive(ready)
+  let m = chat.receive(m, "{\"kind\":\"typing\"}")
+  m.typing |> should.be_true
+  let m = m |> chat.receive(reply) |> chat.receive(reply)
+  m.typing |> should.be_false
+  m.posts |> list.length |> should.equal(1)
+  let html = chat_room.view(m) |> element.fragment |> element.to_string
+  string.contains(html, "Hello") |> should.be_true
+  let other =
+    string.replace(reply, "\"a\"", "\"b\"") |> string.replace("105", "199")
+  chat.receive(m, other) |> should.equal(m)
+  chat.receive(m, "{\"kind\":\"ping\",\"cutoff\":1}").posts |> should.equal([])
+  let fresh = chat.receive(m, ready)
+  fresh.posts |> should.equal([])
+}
+
+pub fn claimed_request_disappears_test() {
+  let list = chat.init("") |> chat.receive(ready)
+  let list = chat.receive(list, "{\"kind\":\"remove\",\"id\":\"a\"}")
+  list.rooms |> should.equal([])
+}

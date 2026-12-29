@@ -1,306 +1,283 @@
-// convo is the service that manages the conversation.
+// Package convo projects one committed chat stream and relays transient typing.
 package convo
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/nats-io/nats.go/micro"
 
 	"jst_dev/server/convo/api"
-	"jst_dev/server/core"
-	"jst_dev/server/jst_log"
-	tracing "jst_dev/server/phos/api"
-	whoApi "jst_dev/server/who/api"
+	"jst_dev/server/projection"
 )
 
-type Convo struct {
-	roomRepo core.Repo[RoomRepoValue]
-	ctx      context.Context
-	nc       *nats.Conn
-	l        *jst_log.Logger
+const prefix = "chat."
+
+type directory struct {
+	rooms    map[string]api.State
+	changed  string
+	metadata bool
 }
 
-func (c *Convo) Name() string {
-	return "convo"
-}
-
-type Conf struct {
-	Logger   *jst_log.Logger
-	NatsConn *nats.Conn
-}
-
-// Helper functions to convert between old and new data types
-func roomToRepoValue(room api.Room) RoomRepoValue {
-	return RoomRepoValue{
-		Room:     room,
-		Revision: 0, // Will be set by the repo
+func (d *directory) apply(m jetstream.Msg, seq uint64) error {
+	id, meta := strings.CutSuffix(strings.TrimPrefix(m.Subject(), prefix), ".meta")
+	if !validID(id) {
+		return api.ErrInvalid
 	}
-}
-
-func repoValueToRoom(rv RoomRepoValue) api.Room {
-	return rv.Room
-}
-
-func New(c *Conf) (core.Service, error) {
-	if c.Logger == nil {
-		return nil, fmt.Errorf("logger can not be nil")
+	s := d.rooms[id]
+	if meta {
+		var r api.Room
+		if json.Unmarshal(m.Data(), &r) != nil || len(r.Members) > 2 || !r.Public && len(r.Members) == 0 || m.Headers().Get(jetstream.MsgTTLHeader) != "" {
+			return api.ErrInvalid
+		}
+		s.ID, s.Version, s.Room = id, seq, r
+	} else {
+		var p api.Message
+		if s.Version == 0 || json.Unmarshal(m.Data(), &p) != nil || !validID(p.ID) || p.Sender == "" || p.Text == "" {
+			return api.ErrInvalid
+		}
+		info, err := m.Metadata()
+		if err != nil {
+			return err
+		}
+		p.Seq, p.At = seq, info.Timestamp
+		// Published snapshots never share a mutable backing array with the next update.
+		previous := s.Posts
+		if len(previous) == api.Window {
+			previous = previous[1:]
+		}
+		s.Posts = append(slices.Clone(previous), p)
 	}
-	if c.NatsConn == nil {
-		return nil, fmt.Errorf("nats conn can not be nil")
-	}
-
-	return &Convo{
-		nc: c.NatsConn,
-		l:  c.Logger,
-	}, nil
-}
-
-func (c *Convo) Run(ctx context.Context) error {
-	// Initialize service (set up routes, endpoints, connections, etc.)
-	if c.nc.Status() != nats.CONNECTED {
-		return fmt.Errorf("nats connection not connected: %s", c.nc.Status())
-	}
-	if ctx == nil {
-		return fmt.Errorf("context is nil")
-	}
-	c.ctx = ctx
-
-	// Initialize room repository
-	roomRepo, err := newRoomRepo(ctx, c.nc, c.l)
-	if err != nil {
-		return fmt.Errorf("failed to create room repo: %w", err)
-	}
-	c.roomRepo = roomRepo
-
-	// Initialize JetStream for message streams
-	js, err := jetstream.New(c.nc)
-	if err != nil {
-		return fmt.Errorf("failed to get JetStream context: %w", err)
-	}
-
-	// Create/Update stream for conversation messages per room: convo_message.<room>
-	streamConf := jetstream.StreamConfig{
-		Name:        "convo_message",
-		Description: "conversation messages per room",
-		Subjects:    []string{"convo_message.*"},
-		Storage:     jetstream.FileStorage,
-		MaxAge:      7 * 24 * time.Hour,
-		MaxBytes:    1024 * 1024 * 50, // 50 MB
-	}
-	if _, err := js.CreateOrUpdateStream(ctx, streamConf); err != nil {
-		return fmt.Errorf("create/update stream %s: %w", streamConf.Name, err)
-	}
-
-	svcMetadata := map[string]string{}
-	svcMetadata["location"] = "unknown"
-	svcMetadata["environment"] = "development"
-
-	// start services
-	convoSvc, err := micro.AddService(c.nc, micro.Config{
-		Name:        "convo",
-		Version:     "1.0.0",
-		Description: "conversation service",
-		Metadata:    svcMetadata,
-	})
-	if err != nil {
-		return fmt.Errorf("add service: %w", err)
-	}
-
-	// ----------- Conversation Rooms -----------
-	convoSvcGroup := convoSvc.AddGroup(api.SubjConvoGroup, micro.WithGroupQueueGroup(api.SubjConvoGroup))
-	if err = convoSvcGroup.AddEndpoint("room_create", tracing.Handler(ctx, c.handleRoomCreate()), micro.WithEndpointSubject(api.SubjRoomCreate)); err != nil {
-		return fmt.Errorf("add convo endpoint (%s): %w", api.SubjRoomCreate, err)
-	}
-	if err = convoSvcGroup.AddEndpoint("room_get_by_user", tracing.Handler(ctx, c.handleRoomGetByUser()), micro.WithEndpointSubject(api.SubjRoomByUser)); err != nil {
-		return fmt.Errorf("add convo endpoint (%s): %w", api.SubjRoomByUser, err)
-	}
-
-	c.l.Info("service started")
-	<-ctx.Done()
-	c.l.Info("service stopping...")
-	// Cleanup resources
-	if err := convoSvc.Stop(); err != nil {
-		c.l.Error("failed to stop convo service: %v", err)
-	}
-
-	c.l.Info("service stopped")
+	d.rooms[id] = s
+	d.changed, d.metadata = id, meta
 	return nil
 }
 
-// ----------- WATCHERS -----------
-// NO WATCHERS FOR NOW, WE USE KV STORE FOR ROOMS AND MESSAGES
-
-// ----------- HANDLERS -----------
-
-func (c *Convo) handleRoomCreate() micro.HandlerFunc {
-	return func(req micro.Request) {
-		var (
-			err      error
-			reqData  api.RoomCreateRequest
-			respData api.RoomCreateResponse
-		)
-		// guards and unmarshalling
-		err = json.Unmarshal(req.Data(), &reqData)
-		if err != nil {
-			c.l.Error("failed to unmarshal room create request: %v", err)
-			if err := req.Error("INVALID_REQUEST", "invalid request", []byte(err.Error())); err != nil {
-				c.l.Error("failed to respond to room create request: %v", err)
-			}
-			return
-		}
-		if reqData.Users == nil {
-			c.l.Error("users is nil")
-			if err := req.Error("INVALID_REQUEST", "users is nil", []byte("users is nil")); err != nil {
-				c.l.Error("failed to respond to room create request: %v", err)
-			}
-			return
-		}
-		if len(reqData.Users) == 0 {
-			c.l.Error("users is empty")
-			if err := req.Error("INVALID_REQUEST", "users is empty", []byte("users is empty")); err != nil {
-				c.l.Error("failed to respond to room create request: %v", err)
-			}
-			return
-		}
-		// create room
-		room, err := c.roomCreate(tracing.Context(req), reqData.Users)
-		if err != nil {
-			c.l.Error("failed to create room: %v", err)
-			if err := req.Error("SERVER_ERROR", "failed to create room", []byte(err.Error())); err != nil {
-				c.l.Error("failed to respond to room create request: %v", err)
-			}
-			return
-		}
-		// respond
-		respData.ID = room.Id
-		respPayload, err := json.Marshal(respData)
-		if err != nil {
-			c.l.Error("failed to marshal response: %v", err)
-			if err := req.Error("SERVER_ERROR", "failed to marshal response", []byte(err.Error())); err != nil {
-				c.l.Error("failed to respond to room create request: %v", err)
-			}
-			return
-		}
-		if err := req.Respond(respPayload); err != nil {
-			c.l.Error("failed to respond to room create request: %v", err)
-		}
-	}
+// Store is shared by every socket on this server. The parent context owns its lifetime.
+type Store struct {
+	js        jetstream.JetStream
+	nc        *nats.Conn
+	rooms     *projection.View[directory]
+	mu        sync.Mutex
+	listeners map[chan string]string
 }
 
-func (c *Convo) handleRoomGetByUser() micro.HandlerFunc {
-	return func(req micro.Request) {
-		var (
-			err      error
-			reqData  api.RoomGetByUserRequest
-			respData api.RoomGetByUserResponse
-		)
-		err = json.Unmarshal(req.Data(), &reqData)
-		if err != nil {
-			c.l.Error("failed to unmarshal room get by user request: %v", err)
-			if err := req.Error("INVALID_REQUEST", "invalid request", []byte(err.Error())); err != nil {
-				c.l.Error("failed to respond to room get by user request: %v", err)
-			}
-			return
-		}
-		if reqData.UserID == "" {
-			c.l.Error("user id is empty")
-			if err := req.Error("INVALID_REQUEST", "user id is empty", []byte("user id is empty")); err != nil {
-				c.l.Error("failed to respond to room get by user request: %v", err)
-			}
-			return
-		}
-		rooms, err := c.roomGetByUser(reqData.UserID)
-		if err != nil {
-			c.l.Error("failed to get room by user: %v", err)
-			if err := req.Error("SERVER_ERROR", "failed to get room by user", []byte(err.Error())); err != nil {
-				c.l.Error("failed to respond to room get by user request: %v", err)
-			}
-			return
-		}
-		respData.Rooms = rooms
-		respPayload, err := json.Marshal(respData)
-		if err != nil {
-			c.l.Error("failed to marshal response: %v", err)
-			if err := req.Error("SERVER_ERROR", "failed to marshal response", []byte(err.Error())); err != nil {
-				c.l.Error("failed to respond to room get by user request: %v", err)
-			}
-			return
-		}
-		if err := req.Respond(respPayload); err != nil {
-			c.l.Error("failed to respond to room get by user request: %v", err)
-		}
-	}
-}
-
-// ----------- UTILITIES -----------
-
-func (c *Convo) roomCreate(ctx context.Context, usersIds []string) (*api.Room, error) {
-	room := &api.Room{
-		Id:     uuid.New().String(),
-		Public: true,
-		Users:  []string{},
-	}
-	wg := sync.WaitGroup{}
-	for _, userId := range usersIds {
-		wg.Add(1)
-		go func(c *Convo, userId string) {
-			var (
-				userResp whoApi.UserFullResponse
-			)
-			whoReq := whoApi.UserGetRequest{ID: userId}
-			whoReqBytes, err := json.Marshal(whoReq)
-			if err != nil {
-				c.l.Error("failed to marshal who request: %v", err)
-				return
-			}
-			msg, err := tracing.Request(ctx, c.nc, whoApi.Subj.UserGroup+"."+whoApi.Subj.UserGet, whoReqBytes, 5*time.Second)
-			if err != nil {
-				c.l.Error("failed to request who: %v", err)
-				return
-			}
-			if err := json.Unmarshal(msg.Data, &userResp); err != nil {
-				c.l.Error("failed to unmarshal who response: %v", err)
-				return
-			}
-			room.Users = append(room.Users, userResp.ID)
-			wg.Done()
-		}(c, userId)
-	}
-	wg.Wait()
-	// Convert to repo value and store
-	roomRepoValue := roomToRepoValue(*room)
-	err := c.roomRepo.Put(room.Id, roomRepoValue)
-	if err != nil {
-		return nil, fmt.Errorf("failed to put room in repo: %w", err)
-	}
-	c.l.Debug("room created %s", room.Id)
-
-	return room, nil
-}
-
-func (c *Convo) roomGetByUser(userId string) ([]api.Room, error) {
-	rooms := []api.Room{}
-	keys, err := c.roomRepo.Keys()
+// Open never modifies a legacy stream or silently changes its retention policy.
+func Open(ctx context.Context, nc *nats.Conn) (*Store, error) {
+	js, err := jetstream.New(nc)
 	if err != nil {
 		return nil, err
 	}
-	for key := range keys {
-		roomRepoValue, err := c.roomRepo.Get(key)
-		if err != nil {
-			continue
+	subjects := []string{"chat.*", "chat.*.meta"}
+	stream, err := js.Stream(ctx, api.Stream)
+	if errors.Is(err, jetstream.ErrStreamNotFound) {
+		stream, err = js.CreateStream(ctx, jetstream.StreamConfig{Name: api.Stream, Subjects: subjects, Storage: jetstream.FileStorage,
+			MaxBytes: 50 << 20, Discard: jetstream.DiscardNew, AllowMsgTTL: true})
+	}
+	if err != nil {
+		return nil, err
+	}
+	cfg := stream.CachedInfo().Config
+	if !slices.Equal(cfg.Subjects, subjects) || cfg.Retention != jetstream.LimitsPolicy || cfg.Storage != jetstream.FileStorage ||
+		cfg.MaxAge != 0 || cfg.MaxMsgs > 0 || cfg.MaxMsgsPerSubject > 0 || cfg.Discard != jetstream.DiscardNew || !cfg.AllowMsgTTL {
+		return nil, errors.New("incompatible CHAT stream configuration")
+	}
+	rooms, err := projection.Follow(ctx, nc, projection.Source[directory]{
+		Stream: api.Stream, Filter: "chat.>", Empty: func() directory { return directory{rooms: map[string]api.State{}} }, Apply: (*directory).apply,
+	})
+	if err != nil {
+		return nil, err
+	}
+	s := &Store{nc: nc, js: js, rooms: rooms, listeners: make(map[chan string]string)}
+	sub, err := nc.Subscribe("chat.*.typing", s.relay)
+	if err != nil {
+		rooms.Close()
+		return nil, err
+	}
+	// Another instance may publish its first pulse as soon as Open returns.
+	if err := nc.FlushTimeout(3 * time.Second); err != nil {
+		_ = sub.Unsubscribe()
+		rooms.Close()
+		return nil, err
+	}
+	context.AfterFunc(ctx, func() { _ = sub.Unsubscribe(); rooms.Close() })
+	return s, nil
+}
+
+func validID(id string) bool {
+	u, err := uuid.Parse(id)
+	return err == nil && u != uuid.Nil && u.String() == id
+}
+
+// Read returns one immutable room from the current local projection.
+func (s *Store) Read(ctx context.Context, id string) (api.State, error) {
+	var r api.State
+	err := s.rooms.Read(ctx, 0, func(d directory, _ uint64) { r = d.rooms[id] })
+	if err == nil && r.ID == "" {
+		err = api.ErrDenied
+	}
+	return r, err
+}
+
+// Watch snapshots and follows either one conversation or metadata only for the directory.
+func (s *Store) Watch(ctx context.Context, id string) ([]api.State, <-chan api.State, error) {
+	return projection.Subscribe(ctx, s.rooms, func(d directory) []api.State {
+		if id != "" {
+			if r, ok := d.rooms[id]; ok {
+				return []api.State{r}
+			}
+			return nil
 		}
-		room := repoValueToRoom(roomRepoValue)
-		if slices.Contains(room.Users, userId) {
-			rooms = append(rooms, room)
+		rows := make([]api.State, 0, len(d.rooms))
+		for _, r := range d.rooms {
+			r.Posts = nil
+			rows = append(rows, r)
+		}
+		slices.SortFunc(rows, func(a, b api.State) int { return cmp.Compare(a.Version, b.Version) })
+		return rows
+	}, func(d directory) (api.State, bool) {
+		r := d.rooms[d.changed]
+		if id == "" {
+			r.Posts = nil
+			return r, d.metadata
+		}
+		return r, id == d.changed
+	})
+}
+
+// Request creates an unclaimed private conversation. A retry preserves the room ID.
+func (s *Store) Request(ctx context.Context, id, user, name string) (bool, error) {
+	name = strings.TrimSpace(name)
+	if !validID(id) || user == "" || name == "" || len(name) > 120 || strings.ContainsAny(name, "\r\n") {
+		return false, api.ErrInvalid
+	}
+	room := api.Room{Name: name, Members: []string{user}}
+	err := s.metadata(ctx, id, room, 0)
+	if errors.Is(err, api.ErrConflict) {
+		r, e := s.Read(ctx, id)
+		if e == nil && len(r.Members) > 0 && r.Members[0] == user && r.Name == name {
+			return false, nil
 		}
 	}
-	return rooms, nil
+	return err == nil, err
+}
+
+// Respond claims the single open responder seat using the room revision.
+func (s *Store) Respond(ctx context.Context, id, user string) error {
+	r, err := s.Read(ctx, id)
+	if err != nil {
+		return err
+	}
+	if user == "" || r.Member(user) || !r.Waiting() {
+		return api.ErrDenied
+	}
+	r.Members = append(slices.Clone(r.Members), user)
+	return s.metadata(ctx, id, r.Room, r.Version)
+}
+
+// Close ends a conversation without deleting its retained history.
+func (s *Store) Close(ctx context.Context, id, user string) error {
+	r, err := s.Read(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !r.Member(user) || r.Closed {
+		return api.ErrDenied
+	}
+	r.Closed = true
+	return s.metadata(ctx, id, r.Room, r.Version)
+}
+
+func (s *Store) metadata(ctx context.Context, id string, r api.Room, prev uint64) error {
+	data, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	ack, err := s.js.Publish(ctx, prefix+id+".meta", data, jetstream.WithExpectStream(api.Stream), jetstream.WithExpectLastSequencePerSubject(prev))
+	return s.committed(ctx, ack, err)
+}
+
+func (s *Store) committed(ctx context.Context, ack *jetstream.PubAck, err error) error {
+	if err != nil {
+		var e *jetstream.APIError
+		if errors.As(err, &e) && e.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence {
+			return api.ErrConflict
+		}
+		return err
+	}
+	return s.rooms.Read(ctx, ack.Sequence, func(directory, uint64) {})
+}
+
+// Post commits against the specific membership revision used to admit the sender.
+func (s *Store) Post(ctx context.Context, id string, p api.Message) error {
+	p.Text = strings.TrimSpace(p.Text)
+	if !validID(p.ID) || p.Text == "" || len(p.Text) > 4096 {
+		return api.ErrInvalid
+	}
+	r, err := s.Read(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !r.Readable(p.Sender) || r.Closed {
+		return api.ErrDenied
+	}
+	return s.appendPost(ctx, r, p)
+}
+
+func (s *Store) appendPost(ctx context.Context, r api.State, p api.Message) error {
+	m := nats.NewMsg(prefix + r.ID)
+	data, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	m.Data = data
+	m.Header.Set("Nats-Expected-Last-Subject-Sequence-Subject", m.Subject+".meta")
+	ack, err := s.js.PublishMsg(ctx, m, jetstream.WithExpectStream(api.Stream), jetstream.WithMsgTTL(api.Retention),
+		jetstream.WithMsgID(fmt.Sprintf("%s:%s:%s", r.ID, p.Sender, p.ID)), jetstream.WithExpectLastSequencePerSubject(r.Version))
+	return s.committed(ctx, ack, err)
+}
+
+// Typing publishes only the server-derived sender. Silence clears the browser indicator.
+func (s *Store) Typing(ctx context.Context, id, user string) error {
+	r, err := s.Read(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !r.Readable(user) || r.Closed {
+		return api.ErrDenied
+	}
+	return s.nc.Publish(prefix+id+".typing", []byte(user))
+}
+
+// ListenTyping shares one Core subscription. Losing a pulse is harmless.
+func (s *Store) ListenTyping(ctx context.Context, id string) <-chan string {
+	ch := make(chan string, 1)
+	s.mu.Lock()
+	s.listeners[ch] = id
+	s.mu.Unlock()
+	context.AfterFunc(ctx, func() { s.mu.Lock(); defer s.mu.Unlock(); delete(s.listeners, ch) })
+	return ch
+}
+
+func (s *Store) relay(m *nats.Msg) {
+	id := strings.TrimSuffix(strings.TrimPrefix(m.Subject, prefix), ".typing")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for ch, room := range s.listeners {
+		if room == id {
+			select {
+			case ch <- string(m.Data):
+			default:
+			}
+		}
+	}
 }

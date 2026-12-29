@@ -24,6 +24,13 @@ const initialGrant = "bootstrap-admin"
 // GameGuest is a non-account subject. Only the game session boundary uses it.
 const GameGuest = "hnefatafl-guest"
 
+// ChatGuest is only valid for a server-issued, room-bound guest identity.
+const ChatGuest = "chat-guest"
+
+func chatActions() []string {
+	return []string{api.ChatClose, api.ChatRead, api.ChatRequest, api.ChatSend}
+}
+
 func gameActions() []string {
 	return []string{api.GameCreate, api.GameJoin, api.GameLive, api.GameMove, api.GameRematch, api.GameWatch}
 }
@@ -31,7 +38,8 @@ func gameActions() []string {
 // Catalog lists every permission in Scion's canonical order.
 func Catalog() []string {
 	return slices.Concat(
-		[]string{api.Create, api.Delete, api.Edit, api.Publish}, gameActions(),
+		[]string{api.Create, api.Delete, api.Edit, api.Publish,
+			api.ChatClose, api.ChatRead, api.ChatRequest, api.ChatRespond, api.ChatSend}, gameActions(),
 		[]string{api.ViewPhos, api.ProfileEdit, api.ProfilePassword, api.ProfileRead,
 			api.ManageRoles, api.URLCreate, api.URLDelete, api.URLEdit, api.Invite, api.ManageUsers})
 }
@@ -39,6 +47,7 @@ func Catalog() []string {
 func presets() map[string]api.Role {
 	member := func(name string, extra ...string) api.Role {
 		act := append(gameActions(), api.ProfileEdit, api.ProfilePassword, api.ProfileRead, api.URLCreate, api.URLDelete, api.URLEdit)
+		act = append(act, chatActions()...)
 		act = append(act, extra...)
 		slices.Sort(act)
 		return api.Role{Name: name, Act: act}
