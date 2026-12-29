@@ -122,7 +122,7 @@ func accessSite(t *testing.T) (*httpServer, Management, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	site, err := New(ctx, nc, nc, secret, logger, repo, false, 0, "18409", nil, management)
+	site, err := New(ctx, nc, secret, logger, repo, false, 0, "18409", nil, management)
 	if err != nil {
 		t.Fatal(err)
 	}

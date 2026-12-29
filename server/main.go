@@ -144,16 +144,6 @@ func run(
 
 	l.Info("Successfully connected to NATS cluster")
 
-	// Game commands and JetStream reads need subscription capacity even when
-	// the site's per-browser KV watchers fill the main connection.
-	gameOpts := nc.Opts
-	gameOpts.Name += "-hnefatafl"
-	gameNC, err := gameOpts.Connect()
-	if err != nil {
-		return fmt.Errorf("connect game service to NATS: %w", err)
-	}
-	defer gameNC.Close()
-
 	// - logger (connect)
 	lRoot.Connect(nc)
 
@@ -242,7 +232,7 @@ func run(
 	}
 	core.Run(ctx, cleanShutdown, convoSvc)
 
-	games, err := hnefatafl.New(ctx, gameNC)
+	games, err := hnefatafl.New(ctx, nc)
 	if err != nil {
 		return fmt.Errorf("start hnefatafl: %w", err)
 	}
@@ -271,7 +261,7 @@ func run(
 
 	// - web
 	l.Debug("http server, start")
-	httpServer, err := web.New(ctx, nc, gameNC, conf.WebJwtSecret, lRoot.WithBreadcrumb("http"), articleRepo, conf.Flags.ProxyFrontend, conf.Flags.SlowSocket, conf.WebPort, dashboard, management)
+	httpServer, err := web.New(ctx, nc, conf.WebJwtSecret, lRoot.WithBreadcrumb("http"), articleRepo, conf.Flags.ProxyFrontend, conf.Flags.SlowSocket, conf.WebPort, dashboard, management)
 	if err != nil {
 		return fmt.Errorf("start web: %w", err)
 	}

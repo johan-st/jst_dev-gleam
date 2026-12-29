@@ -16,6 +16,15 @@ Base64) as Fly. Back up the pepper separately from NATS.
 
 Passwords use salted Argon2id followed by HMAC-SHA-256. Keep the account UUID when changing a password. Scion grants attach to that UUID.
 
+## WebSocket subscriptions
+
+The site and Hnefatafl use one NATS connection per server process. The site
+shares one subscription per allowed subject pattern and one watcher per KV
+bucket. Each tab gets its filtered snapshot in revision order, then `in_sync`,
+then live changes. The last listener releases the subscription. A full output
+queue disconnects only the slow tab. Durable stream consumers are shared only
+within the same user, stream and filter.
+
 ## Development Status
 
 ### Current Focus

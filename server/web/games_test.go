@@ -84,9 +84,8 @@ func gameServerWithLimit(t *testing.T, dir string, maxSubs int) (*httptest.Serve
 	return testGameGateway(t, nc), nc
 }
 
-func testGameGateway(t *testing.T, nc *nats.Conn) *httptest.Server {
+func testGameManagement(t *testing.T, nc *nats.Conn) Management {
 	t.Helper()
-	mux := http.NewServeMux()
 	js, err := jetstream.New(nc)
 	if err != nil {
 		t.Fatal(err)
@@ -102,7 +101,13 @@ func testGameGateway(t *testing.T, nc *nats.Conn) *httptest.Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := gameRoutes(mux, nc, Management{Grants: store}.authorizeGame); err != nil {
+	return Management{Grants: store}
+}
+
+func testGameGateway(t *testing.T, nc *nats.Conn) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	if err := gameRoutes(mux, nc, testGameManagement(t, nc).authorizeGame); err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(mux)

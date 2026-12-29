@@ -74,7 +74,7 @@ func TestPhosHTTPToNATS(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	app, err := New(ctx, nc, nc, "test", logs, nil, false, 0, "0", nil, Management{})
+	app, err := New(ctx, nc, "test", logs, nil, false, 0, "0", nil, Management{})
 	if err != nil {
 		t.Fatal(err)
 	}
