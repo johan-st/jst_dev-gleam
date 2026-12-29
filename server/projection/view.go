@@ -12,12 +12,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// ErrUnavailable signals that a projection must catch up before serving reads.
-var ErrUnavailable = errors.New("projection: feed unavailable")
-
-// ErrGap signals a discontinuity that requires a fresh snapshot.
-var ErrGap = errors.New("projection: broken event chain")
-
 // View maintains a complete, small secondary index. Each session starts with
 // a fresh state, then applies the retained prefix and live tail on one consumer.
 // Read and apply run under the same lock. Neither may block or call the broker.
@@ -296,4 +290,72 @@ func Subscribe[S, T any](ctx context.Context, v *View[S], snapshot func(S) []T, 
 	v.subs[sub] = struct{}{}
 	context.AfterFunc(ctx, func() { v.mu.Lock(); defer v.mu.Unlock(); v.drop(sub) })
 	return snapshot(v.state), ch, nil
+}
+
+// UseJournal defaults new installations to a journal. Never silently start an
+// empty writer over a populated store, or mix two live sources of truth.
+func UseJournal(ctx context.Context, nc *nats.Conn, mode, journal, bucket string) (bool, error) {
+	js, err := jetstream.New(nc)
+	if err != nil {
+		return false, err
+	}
+	populated := func(name string) (bool, error) {
+		stream, err := js.Stream(ctx, name)
+		if errors.Is(err, jetstream.ErrStreamNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return stream.CachedInfo().State.Msgs != 0, nil
+	}
+	old, err := populated("KV_" + bucket)
+	if err != nil {
+		return false, err
+	}
+	current, err := populated(journal)
+	if err != nil {
+		return false, err
+	}
+	switch mode {
+	case "":
+		if old && !current {
+			return false, nil
+		}
+	case "journal":
+	case "kv":
+		if !current {
+			return false, nil
+		}
+	default:
+		return false, fmt.Errorf("unknown %s store %q", bucket, mode)
+	}
+	if old || mode == "kv" {
+		return false, fmt.Errorf("existing %s data, refusing to switch stores without migration", bucket)
+	}
+	return true, nil
+}
+
+// CommitKV writes a regular entry to a local KV bucket. A nil value deletes
+// the key. A name claim must also match the observed whole-bucket sequence.
+// The returned sequence is a read barrier for the matching View.
+func CommitKV(ctx context.Context, js jetstream.JetStream, bucket, key string, data []byte, previous uint64, claimAt *uint64) (uint64, error) {
+	if !token.MatchString(bucket) || !token.MatchString(key) {
+		return 0, errors.New("projection: invalid KV key")
+	}
+	msg := nats.NewMsg("$KV." + bucket + "." + key)
+	if data == nil {
+		msg.Header.Set("KV-Operation", "DEL")
+	} else {
+		msg.Data = data
+	}
+	opts := []jetstream.PublishOpt{jetstream.WithExpectStream("KV_" + bucket), jetstream.WithExpectLastSequencePerSubject(previous)}
+	if claimAt != nil {
+		opts = append(opts, jetstream.WithExpectLastSequence(*claimAt))
+	}
+	ack, err := js.PublishMsg(ctx, msg, opts...)
+	if err != nil {
+		return 0, err
+	}
+	return ack.Sequence, nil
 }

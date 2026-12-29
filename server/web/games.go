@@ -450,8 +450,12 @@ func (f *gameFeed) run(ctx context.Context, listener *gameListener, received <-c
 				if err := f.write(f.snapshot); err != nil {
 					return
 				}
-			} else if !f.refresh(ctx) {
-				return
+			} else {
+				// A notification can beat the next service's journal consumer.
+				f.req.KnownSequence = 0
+				if !f.refresh(ctx) {
+					return
+				}
 			}
 		case <-tick.C:
 			if !f.refresh(ctx) {

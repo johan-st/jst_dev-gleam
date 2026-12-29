@@ -11,41 +11,33 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nats.go/micro"
 
 	"jst_dev/server/games/hnefatafl/api"
 	"jst_dev/server/games/hnefatafl/rules"
 	ntfy "jst_dev/server/ntfy/api"
 	tracing "jst_dev/server/phos/api"
+	"jst_dev/server/projection"
 )
 
 // Service owns the private event stream and the NATS command handlers.
 type Service struct {
-	nc     *nats.Conn
-	js     jetstream.JetStream
-	stream jetstream.Stream
+	nc    *nats.Conn
+	rooms *projection.Runner[room, event]
 }
 
 // New opens durable storage. Refuse new writes at capacity instead of evicting
 // earlier positions needed for game recovery and repetition detection.
 func New(ctx context.Context, nc *nats.Conn) (*Service, error) {
-	js, err := jetstream.New(nc)
-	if err != nil {
-		return nil, err
-	}
-	stream, err := js.CreateOrUpdateStream(ctx, jetstream.StreamConfig{
-		Name:      "GAMES_HNEFATAFL",
-		Subjects:  []string{subject + "*"},
-		Storage:   jetstream.FileStorage,
-		Retention: jetstream.LimitsPolicy,
-		Discard:   jetstream.DiscardNew,
-		MaxBytes:  128 << 20,
+	rooms, err := projection.Open(ctx, nc, projection.Model[room, event]{
+		Stream: "GAMES_HNEFATAFL", Prefix: subject, Schema: 1,
+		JournalBytes: 128 << 20, CacheBytes: 8 << 20, CheckpointEvery: 12,
+		Size: roomBytes, Apply: apply,
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &Service{nc: nc, js: js, stream: stream}, nil
+	return &Service{nc: nc, rooms: rooms}, nil
 }
 
 // Name implements core.Service.
@@ -53,6 +45,7 @@ func (s *Service) Name() string { return "hnefatafl" }
 
 // Run registers queue-group endpoints until shutdown.
 func (s *Service) Run(ctx context.Context) error {
+	defer s.rooms.Close()
 	svc, err := micro.AddService(s.nc, micro.Config{Name: s.Name(), Version: "1.0.0"})
 	if err != nil {
 		return err
@@ -86,14 +79,14 @@ func (s *Service) Run(ctx context.Context) error {
 }
 
 func (r room) role(player string, round int) rules.Side {
-	if player == "" || (player != r.creation.Player && player != r.opponent) {
+	if player == "" || (player != r.Creation.Player && player != r.Opponent) {
 		return ""
 	}
 	// The host plays the original side in odd rounds and swaps in even ones.
-	if (player == r.creation.Player) == (round%2 == 1) {
-		return r.creation.Side
+	if (player == r.Creation.Player) == (round%2 == 1) {
+		return r.Creation.Side
 	}
-	if r.creation.Side == rules.Defenders {
+	if r.Creation.Side == rules.Defenders {
 		return rules.Attackers
 	}
 	return rules.Defenders
@@ -109,7 +102,7 @@ func (r room) view(req api.Request) api.Response {
 		round = r.round()
 	}
 	role := r.role(req.Principal, round)
-	if role == "" && !matches(r.creation.WatchHash, req.WatchHash) {
+	if role == "" && !matches(r.Creation.WatchHash, req.WatchHash) {
 		return api.Response{Error: "private game"}
 	}
 	if round < 1 || round > r.round() {
@@ -118,10 +111,10 @@ func (r room) view(req api.Request) api.Response {
 	view := &api.View{
 		Round:        round,
 		CurrentRound: r.round(),
-		Host:         r.creation.Player == req.Principal,
+		Host:         r.Creation.Player == req.Principal,
 		Role:         string(role),
-		Ready:        r.opponent != "",
-		History:      r.history,
+		Ready:        r.Opponent != "",
+		History:      r.History,
 		Legal:        []rules.Move{},
 	}
 	if role == "" {
@@ -129,30 +122,30 @@ func (r room) view(req api.Request) api.Response {
 	}
 	// Only send the selected game's history, even after many rematches.
 	if round != r.round() {
-		view.History = r.finished[round-1]
-		return api.Response{View: view, Sequence: r.last}
+		view.History = nil // Loaded after authorization.
+		return api.Response{View: view}
 	}
 	if role != "" {
-		view.RematchVersion = r.rematchVersion
+		view.RematchVersion = r.RematchVersion
 		switch {
-		case r.offeredBy == req.Principal:
+		case r.OfferedBy == req.Principal:
 			view.Rematch = "sent"
-		case r.offeredBy != "":
+		case r.OfferedBy != "":
 			view.Rematch = "received"
-		case r.declinedFor == req.Principal:
+		case r.DeclinedFor == req.Principal:
 			view.Rematch = "declined"
 		}
 	}
-	last := r.history[len(r.history)-1]
+	last := r.History[len(r.History)-1]
 	if view.Ready && role == last.Turn {
 		view.Legal = last.LegalMoves()
 	}
-	return api.Response{View: view, Sequence: r.last}
+	return api.Response{View: view}
 }
 
 func (r room) canRematch(player string) bool {
-	return r.opponent != "" && r.role(player, r.round()) != "" &&
-		len(r.history) > 0 && r.history[len(r.history)-1].End != ""
+	return r.Opponent != "" && r.role(player, r.round()) != "" &&
+		len(r.History) > 0 && r.History[len(r.History)-1].End != ""
 }
 
 func (r room) rematch(req api.Request) (event, string) {
@@ -161,24 +154,24 @@ func (r room) rematch(req api.Request) (event, string) {
 	}
 	// Two crossed offers express mutual consent. Retrying the same player's
 	// offer never supplies the second vote.
-	if req.Action == "offer" && r.offeredBy != "" && req.RematchVersion == r.rematchVersion-1 {
-		if req.Principal == r.offeredBy {
+	if req.Action == "offer" && r.OfferedBy != "" && req.RematchVersion == r.RematchVersion-1 {
+		if req.Principal == r.OfferedBy {
 			return event{}, ""
 		}
 		req.Action = "accept"
-		req.RematchVersion = r.rematchVersion
+		req.RematchVersion = r.RematchVersion
 	}
-	if req.RematchVersion != r.rematchVersion {
+	if req.RematchVersion != r.RematchVersion {
 		return event{}, "stale rematch"
 	}
-	e := event{Previous: r.last, Player: req.Principal}
+	e := event{Player: req.Principal}
 	switch {
-	case req.Action == "offer" && r.offeredBy == "":
+	case req.Action == "offer" && r.OfferedBy == "":
 		e.Kind = offered
-	case req.Action == "cancel" && r.offeredBy == req.Principal,
-		req.Action == "decline" && r.offeredBy != "" && r.offeredBy != req.Principal:
+	case req.Action == "cancel" && r.OfferedBy == req.Principal,
+		req.Action == "decline" && r.OfferedBy != "" && r.OfferedBy != req.Principal:
 		e.Kind = closed
-	case req.Action == "accept" && r.offeredBy != "" && r.offeredBy != req.Principal:
+	case req.Action == "accept" && r.OfferedBy != "" && r.OfferedBy != req.Principal:
 		g := rules.New()
 		e.Kind, e.Frame = restarted, &g.Frame
 	default:
@@ -203,19 +196,19 @@ func (r room) decide(op string, req api.Request) (event, string) {
 		}, ""
 	}
 	if op == api.Join {
-		if !matches(r.creation.InviteHash, req.InviteHash) {
+		if !matches(r.Creation.InviteHash, req.InviteHash) {
 			return event{}, "private game"
 		}
-		if req.Principal == r.creation.Player {
+		if req.Principal == r.Creation.Player {
 			return event{}, "already host"
 		}
-		if req.Principal == r.opponent {
+		if req.Principal == r.Opponent {
 			return event{}, ""
 		}
-		if r.opponent != "" {
+		if r.Opponent != "" {
 			return event{}, "seat taken"
 		}
-		return event{Kind: joined, Player: req.Principal, Previous: r.last}, ""
+		return event{Kind: joined, Player: req.Principal}, ""
 	}
 	role := r.role(req.Principal, r.round())
 	if role == "" {
@@ -231,19 +224,19 @@ func (r room) decide(op string, req api.Request) (event, string) {
 	if req.Round != r.round() && !(req.Round == 0 && r.round() == 1) {
 		return event{}, "stale round"
 	}
-	if r.opponent == "" {
+	if r.Opponent == "" {
 		return event{}, "waiting for opponent"
 	}
-	if prior, ok := r.commands[req.CommandID]; ok {
-		if prior == *req.ExpectedMove && r.history[prior].Turn == role && r.history[prior+1].Move == req.Move {
+	if prior, ok := r.Commands[req.CommandID]; ok {
+		if prior == *req.ExpectedMove && r.History[prior].Turn == role && r.History[prior+1].Move == req.Move {
 			return event{}, ""
 		}
 		return event{}, "duplicate command"
 	}
-	if *req.ExpectedMove != len(r.history)-1 {
+	if *req.ExpectedMove != len(r.History)-1 {
 		return event{}, "stale move"
 	}
-	g := rules.Restore(r.history)
+	g := rules.Restore(r.History)
 	if role != g.Turn {
 		return event{}, "wrong turn"
 	}
@@ -251,66 +244,106 @@ func (r room) decide(op string, req api.Request) (event, string) {
 	if err != nil {
 		return event{}, err.Error()
 	}
-	return event{Kind: moved, Player: req.Principal, Previous: r.last, Frame: &next.Frame, CommandID: req.CommandID}, ""
+	return event{Kind: moved, Player: req.Principal, Frame: &next.Frame, CommandID: req.CommandID}, ""
+}
+
+func (s *Service) get(ctx context.Context, req api.Request) (api.Response, error) {
+	// New sockets and explicit refreshes can follow a write on another instance.
+	// Periodic heartbeats normally use just the warm view.
+	var item projection.Item[room]
+	var err error
+	if req.KnownSequence != 0 {
+		item, err = s.rooms.Read(ctx, req.ID)
+		if err != nil {
+			return api.Response{}, err
+		}
+		if item.Version == req.KnownSequence {
+			return api.Response{Sequence: item.Version}, nil
+		}
+	}
+	if item.Version < req.KnownSequence || req.KnownSequence == 0 {
+		item, err = s.rooms.Current(ctx, req.ID)
+		if err != nil {
+			return api.Response{}, err
+		}
+	}
+	response := item.State.view(req)
+	if response.View == nil {
+		return response, nil
+	}
+	response.Sequence = item.Version
+	if response.View.Round != response.View.CurrentRound {
+		i := req.Round - 1
+		var after uint64
+		if i > 0 {
+			after = item.State.Finished[i-1]
+		}
+		err = s.rooms.Visit(ctx, req.ID, after, item.State.Finished[i], func(_ uint64, e event) error {
+			if e.Frame != nil {
+				response.View.History = append(response.View.History, *e.Frame)
+			}
+			return nil
+		})
+	}
+	return response, err
 }
 
 func (s *Service) execute(ctx context.Context, op string, req api.Request) (api.Response, error) {
 	if !api.ValidID(req.ID) || req.Principal == "" {
 		return api.Response{Error: "invalid request"}, nil
 	}
-	// Idle connections only need a heartbeat. Avoid creating a consumer and
-	// replaying the game until the stream has a newer event for this room.
-	if op == api.Get && req.KnownSequence != 0 {
-		last, err := s.stream.GetLastMsgForSubject(ctx, subject+req.ID)
+	if op == api.Get {
+		return s.get(ctx, req)
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		var e event
+		var reason string
+		item, err := s.rooms.Update(ctx, req.ID, func(current projection.Item[room]) (*event, error) {
+			if op == api.Create && current.Version != 0 {
+				reason = "room exists"
+				return nil, nil
+			}
+			if op != api.Create && current.Version == 0 {
+				reason = "private game"
+				return nil, nil
+			}
+			e, reason = current.State.decide(op, req)
+			if e.Kind == "" {
+				return nil, nil
+			}
+			// Bind a guest seat only on its first signed-in command.
+			if current.State.NotifyUsers[e.Player] == "" {
+				e.NotifyUserID = req.UserID
+			}
+			e.Previous = current.Version
+			return &e, nil
+		})
+		if errors.Is(err, projection.ErrConflict) {
+			continue
+		}
 		if err != nil {
 			return api.Response{}, err
 		}
-		if last.Sequence == req.KnownSequence {
-			return api.Response{Sequence: last.Sequence}, nil
-		}
-	}
-	for range 2 {
-		var r room
-		if op != api.Create {
-			var err error
-			r, err = s.load(ctx, req.ID)
-			if err != nil {
-				return api.Response{}, err
-			}
-			if r.last == 0 {
-				return api.Response{Error: "private game"}, nil
-			}
-		}
-		if op == api.Get {
-			return r.view(req), nil
-		}
-		e, reason := r.decide(op, req)
 		if e.Kind == "" {
+			// A valid request can overtake a remote commit on the live feed.
+			if reason != "" && attempt == 0 && op != api.Create {
+				head, err := s.rooms.Current(ctx, req.ID)
+				if err != nil {
+					return api.Response{}, err
+				}
+				if head.Version != item.Version {
+					continue
+				}
+			}
 			return api.Response{Error: reason}, nil
 		}
-		// A guest seat can opt in on its first signed-in command, including
-		// in an existing match. Another login cannot redirect its alerts.
-		if r.notifyUsers[e.Player] == "" {
-			e.NotifyUserID = req.UserID
-		}
-		sequence, err := s.append(ctx, req.ID, e)
-		var apiErr *jetstream.APIError
-		if errors.As(err, &apiErr) && apiErr.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence {
-			if op == api.Create {
-				return api.Response{Error: "room exists"}, nil
-			}
-			continue // Re-evaluate the same request against the winning command.
-		}
-		if err != nil {
-			return api.Response{}, err
-		}
-		// Only JetStream-acknowledged moves can advance a live projection.
-		// Joins and rematches still require fresh per-seat authorization.
+		// Only the writer sends the public notification, after PubAck. The
+		// gateway still reauthorizes seats for joins and rematches.
 		var update []byte
 		if e.Kind == moved {
 			update, err = json.Marshal(api.Update{
-				Round: r.round(), Ply: len(r.history), Frame: e.Frame,
-				Previous: e.Previous, Sequence: sequence,
+				Round: item.State.round(), Ply: len(item.State.History) - 1, Frame: e.Frame,
+				Previous: e.Previous, Sequence: item.Version,
 			})
 			if err != nil {
 				log.Printf("hnefatafl update encoding: %v", err)
@@ -319,7 +352,7 @@ func (s *Service) execute(ctx context.Context, op string, req api.Request) (api.
 		if err := s.nc.Publish(api.Updates(req.ID), update); err != nil {
 			log.Printf("hnefatafl update: %v", err)
 		}
-		if err := s.notifyTurn(req.ID, r, e, sequence); err != nil {
+		if err := s.notifyTurn(req.ID, item.State, e, item.Version); err != nil {
 			log.Printf("hnefatafl turn notification: %v", err)
 		}
 		return api.Response{}, nil
@@ -327,24 +360,20 @@ func (s *Service) execute(ctx context.Context, op string, req api.Request) (api.
 	return api.Response{Error: "stale move"}, nil
 }
 
-// Only the winning append can start a turn. Apply it locally so joins and
-// side swaps use the same seat and turn rules as a reconnecting player.
+// Use the committed projection, including any rematch side swap.
 func (s *Service) notifyTurn(id string, r room, e event, sequence uint64) error {
 	if e.Kind != joined && e.Kind != moved && e.Kind != restarted {
 		return nil
 	}
-	if err := r.replay(e, sequence); err != nil {
-		return err
-	}
-	frame := r.history[len(r.history)-1]
+	frame := r.History[len(r.History)-1]
 	if frame.End != "" {
 		return nil
 	}
-	player := r.opponent
-	if r.role(r.creation.Player, r.round()) == frame.Turn {
-		player = r.creation.Player
+	player := r.Opponent
+	if r.role(r.Creation.Player, r.round()) == frame.Turn {
+		player = r.Creation.Player
 	}
-	userID := r.notifyUsers[player]
+	userID := r.NotifyUsers[player]
 	if userID == "" {
 		return nil
 	}
