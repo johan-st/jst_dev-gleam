@@ -6,6 +6,7 @@ import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import lustre/effect.{type Effect}
+import session
 
 pub type Move {
   Move(from: String, to: String)
@@ -58,9 +59,12 @@ pub type Delivery {
 
 pub type Model {
   Model(
+    auth: session.Session,
+    watch_link: Bool,
     id: String,
     side: String,
     room: Option(Room),
+    target_round: Int,
     selected: String,
     cursor: Option(Int),
     online: Bool,
@@ -71,6 +75,9 @@ pub type Model {
     copied: String,
     motion: Motion,
     sound: Bool,
+    last_room: String,
+    rules_open: Bool,
+    links_open: Bool,
   )
 }
 
@@ -88,6 +95,8 @@ pub type Msg {
   Copy(String, String)
   Copied(String)
   ToggleSound
+  ToggleRules
+  ToggleLinks
   Rematch(String)
   ChooseRound(Int)
 }
@@ -158,7 +167,10 @@ pub fn link(kind: String, token: String) -> String
 
 /// The last room code is a navigation shortcut only.
 @external(javascript, "./hnefatafl.ffi.mjs", "last_room")
-pub fn last_room() -> String
+fn last_room() -> String
+
+@external(javascript, "./hnefatafl.ffi.mjs", "remember_room")
+fn remember_room(id: String) -> Nil
 
 /// Build the page model. Joining a seat requires a deliberate click.
 pub fn init(id: String, fragment: Option(String)) -> Model {
@@ -167,9 +179,15 @@ pub fn init(id: String, fragment: Option(String)) -> Model {
     _ -> False
   }
   Model(
+    auth: session.Unauthenticated,
+    watch_link: case fragment {
+      Some("watch=" <> _) -> True
+      _ -> False
+    },
     id:,
     side: "defenders",
     room: None,
+    target_round: 0,
     selected: "",
     cursor: None,
     online: False,
@@ -180,23 +198,39 @@ pub fn init(id: String, fragment: Option(String)) -> Model {
     copied: "",
     motion: Still,
     sound: sound_enabled(),
+    last_room: last_room(),
+    rules_open: False,
+    links_open: False,
   )
+}
+
+/// Signed-in controls reflect the session's Scion hints. Guest sessions have a
+/// separate, game-only grant. The gateway checks both on every command.
+pub fn allowed(model: Model, action: String) -> Bool {
+  case model.auth {
+    session.Pending -> False
+    session.Unauthenticated -> True
+    session.Authenticated(_) ->
+      session.permission_any(model.auth, ["hnefatafl." <> action])
+  }
+}
+
+/// Opening a room requires live access in addition to the invitation action.
+pub fn can_open(model: Model) -> Bool {
+  allowed(model, "live")
+  && { !model.watch_link || model.room != None || allowed(model, "watch") }
 }
 
 /// Close the previous room and subscribe only while its page is active.
 pub fn start(model: Model) -> Effect(Msg) {
-  subscribe(model, 0)
-}
-
-fn subscribe(model: Model, round: Int) -> Effect(Msg) {
   use dispatch <- effect.from
   leave()
-  case model.id, model.invited {
-    "", _ | _, True -> Nil
-    _, False ->
+  case model.id, model.invited, can_open(model) {
+    "", _, _ | _, True, _ | _, _, False -> Nil
+    _, False, True ->
       connect(
         model.id,
-        round,
+        model.target_round,
         fn(raw) { dispatch(Snapshot(raw)) },
         fn(round, ply) { dispatch(Receipt(round, ply)) },
         fn(text) { dispatch(Status(text)) },
@@ -264,21 +298,31 @@ pub fn archived(room: Room) -> Bool {
 
 /// Only seated players at the final position of the current game may vote.
 pub fn can_rematch(model: Model, room: Room) -> Bool {
-  room.ready
+  allowed(model, "rematch")
+  && room.ready
   && room.role != "spectator"
   && !archived(room)
   && model.cursor == None
   && frame_at(room, latest(room)).end != ""
 }
 
+/// Zero follows the live game. Keep a replay selection while the new socket opens.
+pub fn selected_round(model: Model, room: Room) -> Int {
+  case model.target_round {
+    0 -> room.current_round
+    round -> round
+  }
+}
+
 fn choose_round(model: Model, room: Room, round: Int) -> #(Model, Effect(Msg)) {
-  let subscription = case round >= room.current_round {
+  let target_round = case round >= room.current_round {
     True -> 0
     False -> round
   }
   let next =
     Model(
       ..model,
+      target_round:,
       cursor: None,
       selected: "",
       motion: Still,
@@ -286,7 +330,7 @@ fn choose_round(model: Model, room: Room, round: Int) -> #(Model, Effect(Msg)) {
       pending: False,
       delivery: NoDelivery,
     )
-  #(next, subscribe(next, subscription))
+  #(next, start(next))
 }
 
 /// Keep move numbers independent of stream sequence and seat events.
@@ -367,7 +411,8 @@ fn feedback(model: Model, room: Room) -> #(Motion, Effect(Msg)) {
 
 /// No local rule simulation. Highlights and input both use the same server list.
 pub fn can_play(model: Model, room: Room) -> Bool {
-  model.online
+  allowed(model, "move")
+  && model.online
   && !model.pending
   && !archived(room)
   && model.cursor == None
@@ -447,6 +492,14 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           }
         _, _, _ -> #(model, effect.none())
       }
+    ToggleRules -> #(
+      Model(..model, rules_open: !model.rules_open),
+      effect.none(),
+    )
+    ToggleLinks -> #(
+      Model(..model, links_open: !model.links_open),
+      effect.none(),
+    )
     ToggleSound -> #(
       Model(..model, sound: !model.sound),
       effect.from(fn(_) { set_sound(!model.sound) }),
@@ -548,14 +601,19 @@ fn received(model: Model, room: Room) -> #(Model, Effect(Msg)) {
         Model(
           ..model,
           room: Some(pinned),
+          target_round: old.round,
           online: False,
           pending: False,
           delivery: NoDelivery,
         )
-      #(next, subscribe(next, old.round))
+      #(next, start(next))
     }
     _, _ -> {
       let #(motion, cue) = feedback(model, room)
+      let remember = case model.id != model.last_room {
+        True -> effect.from(fn(_) { remember_room(model.id) })
+        False -> effect.none()
+      }
       let changed = case model.room {
         Some(old) ->
           old.round != room.round
@@ -584,6 +642,16 @@ fn received(model: Model, room: Room) -> #(Model, Effect(Msg)) {
         Model(
           ..model,
           room: Some(room),
+          target_round: case archived(room) {
+            True -> room.round
+            False -> 0
+          },
+          last_room: model.id,
+          links_open: case model.room {
+            Some(old) if room.watch != "" && room.watch == old.watch ->
+              model.links_open
+            _ -> False
+          },
           online: True,
           notice: "",
           pending: model.pending && !changed,
@@ -592,7 +660,7 @@ fn received(model: Model, room: Room) -> #(Model, Effect(Msg)) {
           cursor:,
           motion:,
         ),
-        effect.batch([cue, receipt(model.id, room)]),
+        effect.batch([cue, remember, receipt(model.id, room)]),
       )
     }
   }

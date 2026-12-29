@@ -1,11 +1,32 @@
 import games/board
 import games/hnefatafl as game
 import gleam/int
+import gleam/json
 import gleam/option.{None, Some}
 import gleam/string
 import gleeunit/should
 import lustre/element
 import routes
+import session
+
+pub fn signed_in_players_use_their_own_actions_test() {
+  let assert Ok(auth) =
+    json.parse(
+      "{\"subject\":\"player\",\"expiresAt\":1900000000,\"permissions\":[\"hnefatafl.live\"]}",
+      session.session_decoder(),
+    )
+  let opening = game.init("ABCD2345", None) |> send(snapshot(start))
+  let assert Some(room) = opening.room
+  let read_only = game.Model(..opening, auth:)
+  game.can_open(read_only) |> should.be_true
+  game.can_play(read_only, room) |> should.be_false
+  game.allowed(read_only, "join") |> should.be_false
+  game.allowed(read_only, "create") |> should.be_false
+  game.allowed(read_only, "rematch") |> should.be_false
+  let watch = game.init("ABCD2345", Some("watch=token"))
+  game.can_open(game.Model(..watch, auth:)) |> should.be_false
+  game.can_open(watch) |> should.be_true
+}
 
 fn snapshot(history: String) -> game.Msg {
   round_snapshot(history, 1, 1, "", 0)
@@ -213,4 +234,35 @@ pub fn navigation_test() {
   room |> routes.to_uri |> routes.from_uri |> should.equal(room)
   routes.is_sub(routes.Games, room) |> should.be_true
   game.init("ABCD2345", Some("join=secret")).invited |> should.be_true
+}
+
+pub fn panels_are_independent_and_private_links_follow_the_room_test() {
+  let assert game.Snapshot(raw) = snapshot(start)
+  let host = string.replace(raw, "\"watch\":\"\"", "\"watch\":\"test-token\"")
+  let room =
+    game.init("ABCD2345", None)
+    |> send(game.Snapshot(host))
+    |> send(game.ToggleRules)
+    |> send(game.ToggleLinks)
+    |> send(game.Snapshot(host))
+  room.last_room |> should.equal("ABCD2345")
+  room.rules_open |> should.be_true
+  room.links_open |> should.be_true
+  let changed = send(room, snapshot(start))
+  changed.rules_open |> should.be_true
+  changed.links_open |> should.be_false
+  send(changed, game.ToggleRules).rules_open |> should.be_false
+}
+
+pub fn replay_picker_uses_the_requested_round_before_the_socket_replies_test() {
+  let current =
+    game.init("ABCD2345", None) |> send(round_snapshot(start, 3, 3, "", 0))
+  let assert Some(room) = current.room
+  let requested = current |> send(game.ChooseRound(1)) |> send(game.ToggleRules)
+  game.selected_round(requested, room) |> should.equal(1)
+  requested.room |> should.equal(current.room)
+  let reviewing = send(requested, round_snapshot(start, 1, 3, "", 0))
+  let assert Some(replay) = reviewing.room
+  game.selected_round(reviewing, replay) |> should.equal(1)
+  game.selected_round(send(reviewing, game.Live), replay) |> should.equal(3)
 }

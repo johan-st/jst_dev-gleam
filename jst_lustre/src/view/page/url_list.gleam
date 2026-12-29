@@ -8,16 +8,15 @@ import lustre/attribute as attr
 import lustre/element.{type Element}
 import lustre/element/html
 
-import utils/http.{type HttpError}
+import routes
+import session
 import utils/mouse
-import utils/remote_data.{
-  type RemoteData, Errored, Loaded, NotInitialized, Pending,
-}
 import utils/short_url.{type ShortUrl}
 import view/ui
 
 pub type Callbacks(msg) {
   Callbacks(
+    auth: session.Session,
     copy_clicked: fn(String) -> msg,
     toggle_active_clicked: fn(String, Bool) -> msg,
     toggle_expanded: fn(String) -> msg,
@@ -34,50 +33,39 @@ pub fn list(
   copy_feedback copy_feedback: Option(String),
   cbs cbs: Callbacks(msg),
 ) -> Element(msg) {
-  case urls {
-    [] ->
-      ui.card("urls", [
-        html.h3([attr.class("text-lg text-pink-700 font-light mb-6")], [
-          html.text("URLs"),
-        ]),
-        ui.loading("Loading URLs...", ui.ColorNeutral),
-      ])
-    _ -> {
-      case urls {
-        [] ->
-          ui.card("urls", [
-            html.h3([attr.class("text-lg text-pink-700 font-light mb-6")], [
-              html.text("URLs"),
-            ]),
-            ui.empty_state(
-              "No short URLs created yet",
-              "Create your first short URL using the form above.",
-              None,
-            ),
-          ])
-        _ -> {
-          let url_elements =
-            list.map(urls, fn(url) {
-              let is_expanded = set.contains(expanded_ids, url.id)
-              case is_expanded {
-                True -> expanded_url_card(copy_feedback, cbs, url)
-                False -> compact_url_card(copy_feedback, cbs, url)
-              }
-            })
-          ui.card("urls", [
-            html.h3([attr.class("text-lg text-pink-700 font-light mb-6")], [
-              html.text("URLs"),
-            ]),
-            html.ul([attr.class("space-y-2"), attr.role("list")], url_elements),
-            case delete_confirmation {
-              Some(#(delete_id, _)) ->
-                delete_confirmation_modal(delete_id, urls, cbs)
-              None -> html.div([], [])
-            },
-          ])
-        }
+  let items =
+    list.map(urls, fn(url) {
+      case set.contains(expanded_ids, url.id) {
+        True -> expanded_url_card(copy_feedback, cbs, url)
+        False -> compact_url_card(copy_feedback, cbs, url)
       }
-    }
+    })
+  ui.card_with_title("urls", "URLs", [
+    html.ul([attr.class("space-y-2"), attr.role("list")], items),
+    show_confirmation(urls, cbs, delete_confirmation),
+  ])
+}
+
+fn allowed(cbs: Callbacks(msg), url: ShortUrl, key: String) -> Bool {
+  url.created_by != ""
+  && session.subject(cbs.auth) == Some(url.created_by)
+  && session.permission_any(cbs.auth, [key])
+}
+
+fn status(url: ShortUrl, cbs: Callbacks(msg)) -> Element(msg) {
+  let #(label, color, action) = case url.is_active {
+    True -> #("Active", ui.ColorGreen, "Deactivate ")
+    False -> #("Inactive", ui.ColorRed, "Activate ")
+  }
+  case allowed(cbs, url, "urls.edit") {
+    False -> ui.status_badge(label, color)
+    True ->
+      ui.status_action(
+        label,
+        color,
+        action <> url.short_code,
+        cbs.toggle_active_clicked(url.id, url.is_active),
+      )
   }
 }
 
@@ -130,22 +118,7 @@ fn compact_url_card(
               html.text(url.target_url),
             ],
           ),
-          html.button(
-            [
-              attr.class("cursor-pointer"),
-              mouse.on_mouse_down_no_right(cbs.toggle_active_clicked(
-                url.id,
-                url.is_active,
-              )),
-              attr.title("Toggle active/inactive"),
-            ],
-            [
-              case url.is_active {
-                True -> ui.status_badge("Active", ui.ColorGreen)
-                False -> ui.status_badge("Inactive", ui.ColorRed)
-              },
-            ],
-          ),
+          status(url, cbs),
         ]),
         html.div(
           [
@@ -201,27 +174,7 @@ fn expanded_url_card(
             html.span([attr.class("text-zinc-600")], [html.text("→ ")]),
             html.text(url.target_url),
           ]),
-          html.button(
-            [
-              attr.class(case url.is_active {
-                True ->
-                  "inline-flex shrink-0 items-center rounded-full bg-green-600/20 px-2 py-1 text-xs font-medium text-green-400 ring-1 ring-inset ring-green-600/30 cursor-pointer hover:bg-green-600/30 transition-colors"
-                False ->
-                  "inline-flex shrink-0 items-center rounded-full bg-red-600/20 px-2 py-1 text-xs font-medium text-red-400 ring-1 ring-inset ring-red-600/30 cursor-pointer hover:bg-red-600/30 transition-colors"
-              }),
-              mouse.on_mouse_down_no_right(cbs.toggle_active_clicked(
-                url.id,
-                url.is_active,
-              )),
-              attr.title("Toggle active/inactive"),
-            ],
-            [
-              html.text(case url.is_active {
-                True -> "Active"
-                False -> "Inactive"
-              }),
-            ],
-          ),
+          status(url, cbs),
         ]),
         html.div(
           [
@@ -263,51 +216,118 @@ fn expanded_url_card(
               |> birl.to_naive_date_string,
           ),
         ]),
-        html.div([attr.class("space-y-2")], [
-          ui.button(
-            case copy_feedback == Some(url.short_code) {
-              True -> "Copied!"
-              False -> "Copy URL"
-            },
-            ui.ColorTeal,
-            ui.ButtonStateNormal,
-            cbs.copy_clicked(url.short_code),
-          ),
-          ui.button(
-            case url.is_active {
-              True -> "Deactivate"
-              False -> "Activate"
-            },
-            case url.is_active {
-              True -> ui.ColorOrange
-              False -> ui.ColorTeal
-            },
-            ui.ButtonStateNormal,
-            cbs.toggle_active_clicked(url.id, url.is_active),
-          ),
-          ui.button(
-            "Delete",
-            ui.ColorRed,
-            ui.ButtonStateNormal,
-            cbs.delete_clicked(url.id),
-          ),
-        ]),
+        link_actions(url, cbs, copy_feedback, "Delete"),
       ]),
     ],
   )
 }
 
-fn delete_confirmation_modal(
-  delete_id: String,
-  short_urls: List(ShortUrl),
+fn link_actions(
+  url: ShortUrl,
   cbs: Callbacks(msg),
+  copy_feedback: Option(String),
+  delete_label: String,
 ) -> Element(msg) {
-  let url_to_delete = case
-    list.find(short_urls, fn(url) { url.id == delete_id })
-  {
-    Ok(url) -> url.short_code
-    Error(_) -> "unknown"
+  html.div([attr.class("flex flex-wrap gap-3")], [
+    ui.button_on_click(
+      case copy_feedback == Some(url.short_code) {
+        True -> "Copied!"
+        False -> "Copy URL"
+      },
+      ui.ColorTeal,
+      ui.ButtonStateNormal,
+      cbs.copy_clicked(url.short_code),
+    ),
+    case allowed(cbs, url, "urls.edit") {
+      False -> element.none()
+      True ->
+        ui.button_on_click(
+          case url.is_active {
+            True -> "Deactivate"
+            False -> "Activate"
+          },
+          case url.is_active {
+            True -> ui.ColorOrange
+            False -> ui.ColorTeal
+          },
+          ui.ButtonStateNormal,
+          cbs.toggle_active_clicked(url.id, url.is_active),
+        )
+    },
+    case allowed(cbs, url, "urls.delete") {
+      False -> element.none()
+      True ->
+        ui.button_on_click(
+          delete_label,
+          ui.ColorRed,
+          ui.ButtonStateNormal,
+          cbs.delete_clicked(url.id),
+        )
+    },
+  ])
+}
+
+/// Show a bookmarked link with the same actions and confirmation as the list.
+pub fn details(
+  url: ShortUrl,
+  cbs: Callbacks(msg),
+  copy_feedback: Option(String),
+  confirmation: Option(#(String, msg)),
+) -> List(Element(msg)) {
+  [
+    ui.page_title("URL Info", "url-info"),
+    ui.button_link(
+      "Back to URLs",
+      routes.to_string(routes.UrlShortIndex),
+      ui.ColorTeal,
+      False,
+    ),
+    ui.card_with_title("url-details", "URL Details", [
+      ui.content_container([
+        ui.help_text("Short code · " <> url.short_code),
+        ui.help_text("Target URL · " <> url.target_url),
+        ui.help_text("Created by · " <> url.created_by),
+        ui.help_text(
+          "Created · "
+          <> birl.to_naive_date_string(birl.from_unix(url.created_at)),
+        ),
+        ui.help_text(
+          "Updated · "
+          <> birl.to_naive_date_string(birl.from_unix(url.updated_at)),
+        ),
+        ui.help_text("Access count · " <> int.to_string(url.access_count)),
+        case url.is_active {
+          True -> ui.status_badge("Active", ui.ColorGreen)
+          False -> ui.status_badge("Inactive", ui.ColorRed)
+        },
+        link_actions(url, cbs, copy_feedback, "Delete URL"),
+      ]),
+    ]),
+    show_confirmation([url], cbs, confirmation),
+  ]
+}
+
+fn show_confirmation(
+  urls: List(ShortUrl),
+  cbs: Callbacks(msg),
+  pending: Option(#(String, msg)),
+) -> Element(msg) {
+  case pending {
+    None -> element.none()
+    Some(#(id, _)) ->
+      case
+        list.find(urls, fn(url) {
+          url.id == id && allowed(cbs, url, "urls.delete")
+        })
+      {
+        Ok(url) -> delete_confirmation_modal(url, cbs)
+        Error(_) -> element.none()
+      }
   }
+}
+
+fn delete_confirmation_modal(url: ShortUrl, cbs: Callbacks(msg)) -> Element(msg) {
+  let url_to_delete = url.short_code
 
   html.div([], [
     ui.modal_backdrop(cbs.delete_cancel_clicked()),
@@ -323,17 +343,17 @@ fn delete_confirmation_modal(
         ]),
       ],
       [
-        ui.button(
+        ui.button_on_click(
           "Cancel",
           ui.ColorTeal,
           ui.ButtonStateNormal,
           cbs.delete_cancel_clicked(),
         ),
-        ui.button(
+        ui.button_on_click(
           "Delete",
           ui.ColorRed,
           ui.ButtonStateNormal,
-          cbs.delete_confirm_clicked(delete_id),
+          cbs.delete_confirm_clicked(url.id),
         ),
       ],
       cbs.delete_cancel_clicked(),
@@ -346,11 +366,4 @@ fn meta_row(label: String, value: String) -> Element(msg) {
     html.span([attr.class("text-zinc-500 shrink-0")], [html.text(label)]),
     html.span([attr.class("text-zinc-300 truncate ml-2")], [html.text(value)]),
   ])
-}
-
-fn http_error_to_string(error: HttpError) -> String {
-  // Minimal wrapper to avoid pulling in error_string module here
-  case error {
-    _ -> "Error"
-  }
 }

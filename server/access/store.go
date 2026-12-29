@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"scion"
+	"scion/opgrant"
 
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -31,6 +32,9 @@ type Store struct {
 	lastTime int64
 	high     uint64
 	cached   *scion.Snapshot
+	floor    opgrant.Watermark
+	issuer   *opgrant.Issuer
+	verifier *opgrant.Verifier
 }
 
 type record struct {
@@ -49,6 +53,9 @@ func Key(encoded string) ([32]byte, error) {
 
 // Open never creates or repairs authority at server startup.
 func Open(ctx context.Context, js jetstream.JetStream, key [32]byte) (*Store, error) {
+	if key == [32]byte{} {
+		return nil, api.ErrInvalid
+	}
 	kv, err := js.KeyValue(ctx, bucket)
 	if err != nil {
 		return nil, err
@@ -57,10 +64,13 @@ func Open(ctx context.Context, js jetstream.JetStream, key [32]byte) (*Store, er
 	if _, err = s.read(ctx); err != nil {
 		return nil, err
 	}
+	if err = s.configureOperations(); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 
-// Bootstrap is an operator-only, one-shot operation. All three Scion transitions
+// Bootstrap is an operator-only, one-shot operation. All Scion transitions
 // and the protected admin assignment become visible in one create-only write.
 func Bootstrap(ctx context.Context, js jetstream.JetStream, key, rootSeed [32]byte, id string) error {
 	if key == rootSeed || key == [32]byte{} || rootSeed == [32]byte{} {
@@ -83,6 +93,9 @@ func Bootstrap(ctx context.Context, js jetstream.JetStream, key, rootSeed [32]by
 		return err
 	}
 	if err = t.apply(t.issue(ctx, root, id, initialGrant, t.Roles[admin], signer)); err != nil {
+		return err
+	}
+	if err = t.grantGameGuests(ctx, signer); err != nil {
 		return err
 	}
 	if !t.mayGrant(ctx, id, t.Roles[admin]) || len(t.actions(ctx, id)) != len(Catalog()) {
@@ -135,6 +148,7 @@ func (s *Store) read(ctx context.Context) (*transaction, error) {
 			return nil, err
 		}
 		s.high, s.cached = entry.Revision(), snap
+		s.floor = t.watermark()
 	}
 	t.snap = s.cached
 	return t, nil
@@ -171,5 +185,10 @@ func (t *transaction) commit(ctx context.Context) error {
 	if revision != t.Revision {
 		return scion.ErrStateCorrupt
 	}
+	t.mu.Lock()
+	if revision > t.high {
+		t.high, t.cached, t.floor = revision, t.snap, t.watermark()
+	}
+	t.mu.Unlock()
 	return nil
 }

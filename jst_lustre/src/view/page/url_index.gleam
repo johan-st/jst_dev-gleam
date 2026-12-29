@@ -12,20 +12,24 @@ import view/ui
 pub fn view(
   kv_url kv: sync.KV(String, ShortUrl),
   callbacks cb: Callbacks(msg),
+  create_form create_form: Element(msg),
   expanded_urls expanded: Set(String),
   delete_confirmation delete_confirmation: Option(#(String, msg)),
   copy_feedback copy_feedback: option.Option(String),
 ) -> List(Element(msg)) {
-  let list =
-    url_list.list(
-      kv.data |> dict.values,
-      expanded,
-      delete_confirmation,
-      copy_feedback,
-      cb,
-    )
-  //TODO: add list of urls
-  // todo as "url index list: add list of urls" 
+  let list = case dict.values(kv.data), kv.state {
+    [], sync.InSync ->
+      ui.empty_state(
+        "No short URLs yet",
+        "Your short URLs will appear here.",
+        None,
+      )
+    [], sync.KVError(_) ->
+      ui.notice("Unable to load short URLs.", ui.ColorRed, False, None)
+    [], _ -> ui.loading("Loading URLs...", ui.ColorNeutral)
+    urls, _ ->
+      url_list.list(urls, expanded, delete_confirmation, copy_feedback, cb)
+  }
   [
     ui.flex_between(
       ui.page_title("URL Shortener", "url-shortener-title"),
@@ -40,6 +44,7 @@ pub fn view(
         },
       ]),
     ),
+    create_form,
     ui.content_container([list]),
   ]
 }

@@ -52,7 +52,7 @@ fn container_to_lustre(
     Paragraph(attrs, inlines) -> {
       html.p(
         attributes_to_lustre(attrs, [attr.class("pt-8")]),
-        inlines_to_lustre([], inlines, refs),
+        inlines_to_lustre(inlines, refs),
       )
     }
     Heading(attrs, level, inlines) -> {
@@ -62,42 +62,42 @@ fn container_to_lustre(
             attributes_to_lustre(attrs, [
               attr.class("text-3xl text-pink-700 font-light"),
             ]),
-            inlines_to_lustre([], inlines, refs),
+            inlines_to_lustre(inlines, refs),
           )
         2 ->
           html.h2(
             attributes_to_lustre(attrs, [
               attr.class("text-2xl text-pink-600 font-light pt-16"),
             ]),
-            inlines_to_lustre([], inlines, refs),
+            inlines_to_lustre(inlines, refs),
           )
         3 ->
           html.h3(
             attributes_to_lustre(attrs, [
               attr.class("text-xl text-pink-600 font-light pt-12"),
             ]),
-            inlines_to_lustre([], inlines, refs),
+            inlines_to_lustre(inlines, refs),
           )
         4 ->
           html.h4(
             attributes_to_lustre(attrs, [
               attr.class("text-lg text-pink-600 font-light pt-8"),
             ]),
-            inlines_to_lustre([], inlines, refs),
+            inlines_to_lustre(inlines, refs),
           )
         5 ->
           html.h5(
             attributes_to_lustre(attrs, [
               attr.class("text-base text-pink-600 font-light pt-6"),
             ]),
-            inlines_to_lustre([], inlines, refs),
+            inlines_to_lustre(inlines, refs),
           )
         _ ->
           html.h6(
             attributes_to_lustre(attrs, [
               attr.class("text-sm text-pink-600 font-light pt-4"),
             ]),
-            inlines_to_lustre([], inlines, refs),
+            inlines_to_lustre(inlines, refs),
           )
       }
     }
@@ -127,74 +127,39 @@ fn container_to_lustre(
   [element, ..elements]
 }
 
-fn inlines_to_lustre(
-  elements: List(Element(msg)),
-  inlines: List(Inline),
-  refs: Refs,
-) {
-  case inlines {
-    [] -> elements
-    [inline, ..rest] -> {
-      elements
-      |> inline_to_lustre(inline, refs)
-      |> inlines_to_lustre(rest, refs)
-    }
-  }
-}
-
-fn inline_to_lustre(
-  elements: List(Element(msg)),
-  inline: Inline,
-  refs: Dict(String, String),
-) {
-  case inline {
-    Linebreak -> [html.br([])]
-    Text(text) -> [html.text(text)]
-    Strong(inlines) -> {
-      [
+fn inlines_to_lustre(inlines: List(Inline), refs: Refs) -> List(Element(msg)) {
+  list.map(inlines, fn(inline) {
+    case inline {
+      Linebreak -> html.br([])
+      Text(text) -> html.text(text)
+      Strong(children) ->
         html.strong(
           [attr.class("font-bold")],
-          inlines_to_lustre(elements, inlines, refs),
-        ),
-      ]
-    }
-    Emphasis(inlines) -> {
-      [
-        html.em(
-          [attr.class("italic")],
-          inlines_to_lustre(elements, inlines, refs),
-        ),
-      ]
-    }
-    Link(text, destination) -> {
-      [
+          inlines_to_lustre(children, refs),
+        )
+      Emphasis(children) ->
+        html.em([attr.class("italic")], inlines_to_lustre(children, refs))
+      Link(text, destination) ->
         html.a(
           [
             attr.href(destination_attribute(destination, refs)),
             attr.class("text-pink-700 hover:underline cursor-pointer"),
           ],
-          inlines_to_lustre(elements, text, refs),
-        ),
-      ]
-    }
-    Image(text, destination) -> {
-      [
+          inlines_to_lustre(text, refs),
+        )
+      Image(text, destination) ->
         html.img([
           attr.src(destination_attribute(destination, refs)),
           attr.alt(take_inline_text(text, "")),
           attr.class("max-w-full h-auto rounded-lg shadow-lg mt-8"),
-        ]),
-      ]
-    }
-    Code(content) -> {
-      [
+        ])
+      Code(content) ->
         html.code(
           [attr.class("bg-zinc-800 px-1 py-0.5 rounded text-sm font-mono")],
           [html.text(content)],
-        ),
-      ]
+        )
     }
-  }
+  })
 }
 
 fn destination_attribute(destination: Destination, refs: Refs) {

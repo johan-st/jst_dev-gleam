@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,10 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	nserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
+	"jst_dev/server/access"
 	"jst_dev/server/games/hnefatafl"
 	"jst_dev/server/games/hnefatafl/api"
 	"jst_dev/server/games/hnefatafl/rules"
@@ -83,7 +87,22 @@ func gameServerWithLimit(t *testing.T, dir string, maxSubs int) (*httptest.Serve
 func testGameGateway(t *testing.T, nc *nats.Conn) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
-	if err := gameRoutes(mux, nc); err != nil {
+	js, err := jetstream.New(nc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := [32]byte{1}
+	store, err := access.Open(t.Context(), js, key)
+	if errors.Is(err, jetstream.ErrBucketNotFound) {
+		if err = access.Bootstrap(t.Context(), js, key, [32]byte{2}, uuid.NewString()); err != nil {
+			t.Fatal(err)
+		}
+		store, err = access.Open(t.Context(), js, key)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gameRoutes(mux, nc, Management{Grants: store}.authorizeGame); err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(mux)

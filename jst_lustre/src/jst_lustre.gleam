@@ -9,10 +9,9 @@ import gleam/int
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import sync
 import view/ui
-
-// removed unused import: import gleam/result
 
 // removed unused order import (sorting moved to page modules)
 import gleam/set.{type Set}
@@ -49,6 +48,7 @@ import utils/window_events
 import view/icon
 import view/page
 import view/page/about
+import view/page/access
 import view/page/article as view_article
 import view/page/article_list
 import view/page/chat_index
@@ -72,16 +72,53 @@ type SaveStatus {
   SaveFailed(String)
 }
 
+/// In-memory example values for the component catalog.
+pub opaque type Samples {
+  Samples(
+    email: String,
+    error_field: String,
+    description: String,
+    role: String,
+    round: String,
+    search: String,
+    act: Bool,
+    can_delegate: Bool,
+    expanded: Bool,
+    plain_expanded: Bool,
+    modal_open: Bool,
+    username: String,
+  )
+}
+
+fn initial_samples() -> Samples {
+  Samples(
+    email: "user@example.com",
+    error_field: "",
+    description: "Sample content",
+    role: "Member",
+    round: "2",
+    search: "",
+    act: False,
+    can_delegate: False,
+    expanded: False,
+    plain_expanded: False,
+    modal_open: False,
+    username: "",
+  )
+}
+
 type Model {
   Model(
     base_uri: Uri,
+    access: access.Model,
     route: Route,
     game: game.Model,
     session: Session,
     djot_demo_content: String,
     edit_view_mode: EditViewMode,
     profile_menu_open: Bool,
-    notice: String,
+    samples: Samples,
+    notice: SaveStatus,
     debug_use_local_storage: Bool,
     delete_confirmation: Option(#(String, Msg)),
     copy_feedback: Option(String),
@@ -115,13 +152,16 @@ type Model {
     // Sync
     site_ws_started: Bool,
     article_kv: sync.KV(String, article.Article),
+    article_edits: Dict(String, Article),
     short_url_kv: sync.KV(String, short_url.ShortUrl),
     chat_room_kv: sync.KV(String, chat.ChatRoom),
     chat_message_subscription: sync.Subscription(chat.ChatMessage),
     chat_user_name: Option(String),
+    chat_name_input: String,
     sub_time: sync.Subscription(chat.TimeMsg),
     short_url_form_short_code: String,
     short_url_form_target_url: String,
+    short_url_save: SaveStatus,
   )
 }
 
@@ -140,23 +180,22 @@ pub type EditViewMode {
 // UPDATE ----------------------------------------------------------------------
 
 pub type Msg {
+  AccessMsg(access.Msg)
   GameMsg(game.Msg)
   UserNavigatedTo(uri: Uri)
   UserMouseDownNavigation(uri: Uri)
   ProfileMenuToggled
+  UiModalToggled
+  SampleChanged(fn(Samples) -> Samples)
   ProfileMenuAction(msg: Msg)
-  NoticeCleared
   PersistGotModel(opt: Option(PersistentModel))
   ArticleHovered(article: Article)
   ArticleGot(id: String, result: Result(Article, HttpError))
-  ArticleDraftUpdatedSlug(article: Article, text: String)
-  ArticleDraftUpdatedTitle(article: Article, text: String)
-  ArticleDraftUpdatedLeading(article: Article, text: String)
-  ArticleDraftUpdatedSubtitle(article: Article, text: String)
-  ArticleDraftUpdatedContent(article: Article, content: String)
-  ArticleUpdateResponse(id: String, result: Result(Article, HttpError))
-  ArticleDraftSaveClicked(article: Article)
-  ArticleDraftDiscardClicked(article: Article)
+  ArticleDraftChanged(String, fn(article.Draft) -> article.Draft)
+  ArticleDraftSaved(Article, Article, Result(Article, HttpError))
+  ArticleUpdateResponse(Result(Article, HttpError))
+  ArticleDraftSaveClicked(String)
+  ArticleDraftDiscardClicked(String)
   ArticleCreateClicked
   ArticleCreateResponse(result: Result(Article, HttpError))
   ArticleDeleteClicked(article: Article)
@@ -173,7 +212,7 @@ pub type Msg {
   AuthRefreshTimerFired
   AuthRefreshResponse(result: Result(session.Session, HttpError))
   DjotDemoContentUpdated(content: String)
-  ShortUrlCreateClicked(short_code: String, target_url: String)
+  ShortUrlCreateClicked
   ShortUrlCreateResponse(result: Result(ShortUrl, HttpError))
   ShortUrlDeleteClicked(id: String)
   ShortUrlDeleteResponse(id: String, result: Result(String, HttpError))
@@ -236,13 +275,19 @@ pub type Msg {
   // Chat Request
   ChatRequestClicked
   ChatRequestResponse(Result(String, HttpError))
-  ChatUserNameSet(String)
+  ChatUserNameSet
+  ChatNameChanged(String)
 
   // Sync
   WebSocketMsg(ws.WebSocketEvent)
 }
 
 fn update_with_localstorage(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
+  let #(next, effects) = update_site(model, msg)
+  #(next, access.with_cleanup(model.access, next.access, effects))
+}
+
+fn update_site(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
   case model.debug_use_local_storage {
     True -> {
       let #(new_model, effect) = update(model, msg)
@@ -287,6 +332,11 @@ fn update_with_localstorage(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
 
 fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
   case msg {
+    AccessMsg(action) -> {
+      let #(screen, effects) = access.update(model.access, action)
+      let #(model, fetch) = load_access(Model(..model, access: screen))
+      #(model, effect.batch([effect.map(effects, AccessMsg), fetch]))
+    }
     GameMsg(game.Created(id)) -> #(
       model,
       modem.push(routes.to_string(routes.Hnefatafl(id)), None, None),
@@ -385,18 +435,26 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     UserNavigatedTo(uri) -> {
       let #(next, effects) = update_navigation(model, uri)
       let #(next, site_socket) = ensure_site_socket(next)
-      let room = game_page(uri)
-      #(
-        Model(..next, game: room),
-        effect.batch([
-          effects,
-          site_socket,
-          effect.map(game.start(room), GameMsg),
-        ]),
-      )
+      case model.route, next.route {
+        routes.Hnefatafl(_), _ | _, routes.Hnefatafl(_) -> {
+          let room = game.Model(..game_page(uri), auth: model.session)
+          #(
+            Model(..next, game: room),
+            effect.batch([effects, site_socket, effect.map(game.start(room), GameMsg)]),
+          )
+        }
+        _, _ -> #(next, effect.batch([effects, site_socket]))
+      }
     }
     UserMouseDownNavigation(uri) -> {
-      #(model, modem.push(uri.to_string(uri), None, None))
+      case routes.from_uri(uri) {
+        routes.NotFound(_) -> #(model, effect.none())
+        target if target == model.route && uri.fragment == None -> #(
+          Model(..model, profile_menu_open: False),
+          effect.none(),
+        )
+        _ -> #(model, modem.push(uri.path, uri.query, uri.fragment))
+      }
     }
     // MENU
     ProfileMenuToggled -> {
@@ -405,6 +463,21 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         effect.none(),
       )
     }
+    SampleChanged(change) -> #(
+      Model(..model, samples: change(model.samples)),
+      effect.none(),
+    )
+    UiModalToggled -> #(
+      Model(
+        ..model,
+        samples: Samples(
+          ..model.samples,
+          modal_open: !model.samples.modal_open,
+          username: "",
+        ),
+      ),
+      effect.none(),
+    )
     ProfileMenuAction(msg) -> {
       let model = Model(..model, profile_menu_open: False)
       update(model, msg)
@@ -428,9 +501,6 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     }
 
     // Messages
-    NoticeCleared -> {
-      #(Model(..model, notice: ""), effect.none())
-    }
     // Browser Persistance
     PersistGotModel(opt:) -> {
       case opt {
@@ -482,181 +552,67 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       #(model, effect.none())
     }
 
-    // ARTICLE DRAFT
-    ArticleDraftUpdatedSlug(article, text) -> {
-      case article {
-        ArticleV1(
-          _,
-          _slug,
-          _revision,
-          _author,
-          _tags,
-          _published_at,
-          _title,
-          _leading,
-          _subtitle,
-          _content,
-          draft: Some(_draft),
-        ) -> {
-          let updated_article =
-            article.draft_update(article, fn(draft) {
-              article.draft_set_slug(draft, text)
-            })
+    // Keep each unsaved draft separate from incoming article snapshots.
+    ArticleDraftChanged(id, change) -> {
+      case dict.get(model.article_kv.data, id) {
+        Error(_) -> #(model, effect.none())
+        Ok(live) -> {
+          let current = editing(model, live)
+          let draft = article.draft_update(current, change)
           #(
             Model(
               ..model,
-              article_kv: model.article_kv
-                |> sync.kv_set_data(dict.insert(
-                  model.article_kv.data,
-                  article.id,
-                  updated_article,
-                )),
+              article_edits: dict.insert(model.article_edits, id, draft),
             ),
             effect.none(),
           )
         }
-        _ -> #(model, effect.none())
       }
     }
-    ArticleDraftUpdatedTitle(article, text) -> {
-      let updated_article =
-        article.draft_update(article, fn(draft) {
-          article.draft_set_title(draft, text)
-        })
-      let updated_articles =
-        model.article_kv.data
-        |> dict.insert(article.id, updated_article)
-      #(
-        Model(
-          ..model,
-          article_kv: model.article_kv |> sync.kv_set_data(updated_articles),
-        ),
-        effect.none(),
-      )
+    ArticleDraftDiscardClicked(id) -> {
+      let model =
+        Model(..model, article_edits: dict.delete(model.article_edits, id))
+      case dict.get(model.article_kv.data, id) {
+        Ok(live) -> #(
+          model,
+          modem.push(routes.to_string(routes.Article(live.slug)), None, None),
+        )
+        Error(_) -> #(model, effect.none())
+      }
     }
-    ArticleDraftUpdatedLeading(article, text) -> {
-      let updated_article =
-        article.draft_update(article, fn(draft) {
-          article.draft_set_leading(draft, text)
-        })
-      let updated_articles =
-        model.article_kv.data
-        |> dict.insert(article.id, updated_article)
-      #(
-        Model(
-          ..model,
-          article_kv: model.article_kv |> sync.kv_set_data(updated_articles),
-        ),
-        effect.none(),
-      )
-    }
-    ArticleDraftUpdatedSubtitle(article, text) -> {
-      let updated_article =
-        article.draft_update(article, fn(draft) {
-          article.draft_set_subtitle(draft, text)
-        })
-      let updated_articles =
-        model.article_kv.data
-        |> dict.insert(article.id, updated_article)
-      #(
-        Model(
-          ..model,
-          article_kv: model.article_kv |> sync.kv_set_data(updated_articles),
-        ),
-        effect.none(),
-      )
-    }
-    ArticleDraftUpdatedContent(article, content) -> {
-      let updated_article =
-        article.draft_update(article, fn(draft) {
-          article.draft_set_content(draft, content)
-        })
-      #(
-        Model(
-          ..model,
-          article_kv: model.article_kv
-            |> sync.kv_set_data(dict.insert(
-              model.article_kv.data,
-              article.id,
-              updated_article,
-            )),
-        ),
-        effect.none(),
-      )
-    }
-    // ARTICLE DRAFT DISCARD
-    ArticleDraftDiscardClicked(article) -> {
-      echo "article draft discard clicked"
-      let updated_articles =
-        model.article_kv.data
-        |> dict.insert(article.id, ArticleV1(..article, draft: None))
-      #(
-        Model(
-          ..model,
-          article_kv: model.article_kv |> sync.kv_set_data(updated_articles),
-        ),
-        modem.push(
-          page.to_uri(page.PageArticle(article, model.session))
-            |> uri.to_string,
-          None,
-          None,
-        ),
-      )
-    }
-    // ARTICLE DRAFT SAVE
-    ArticleDraftSaveClicked(article) -> {
-      case article.draft {
-        Some(current_draft) -> {
-          let updated_article =
-            ArticleV1(
-              ..article,
-              slug: article.draft_slug(current_draft),
-              title: article.draft_title(current_draft),
-              leading: article.draft_leading(current_draft),
-              subtitle: article.draft_subtitle(current_draft),
-              content: article.draft_content(current_draft),
-              draft: Some(current_draft),
-            )
-          let updated_articles =
-            model.article_kv.data
-            |> dict.insert(article.id, updated_article)
-          #(
-            Model(
-              ..model,
-              article_kv: model.article_kv |> sync.kv_set_data(updated_articles),
-            ),
-            effect.batch([
-              article.article_update(
-                ArticleUpdateResponse(updated_article.id, _),
-                updated_article,
-                model.base_uri,
-              ),
-              modem.push(
-                page.to_uri(page.PageArticle(updated_article, model.session))
-                  |> uri.to_string,
-                None,
-                None,
-              ),
-            ]),
-          )
+    ArticleDraftSaveClicked(id) -> save_article(model, id)
+    ArticleDraftSaved(edit, submitted, result) -> {
+      // Only clear the version we submitted. A newer edit or sign-out wins.
+      let same = dict.get(model.article_edits, edit.id) == Ok(edit)
+      let #(next, stored) = case result {
+        Ok(saved) if same -> #(
+          Model(
+            ..model,
+            article_edits: dict.delete(model.article_edits, edit.id),
+          ),
+          saved,
+        )
+        Ok(saved) -> #(model, saved)
+        Error(_) -> {
+          let notice = case same {
+            True ->
+              SaveFailed(
+                "Could not save your article. Your edits are still in the editor.",
+              )
+            False -> model.notice
+          }
+          #(Model(..model, notice:), ArticleV1(..edit, draft: None))
         }
-        None -> #(model, effect.none())
+      }
+      // A late response cannot overwrite a more recent live version.
+      case dict.get(model.article_kv.data, edit.id) == Ok(submitted) {
+        True -> #(put_article(next, stored), effect.none())
+        False -> #(next, effect.none())
       }
     }
-    ArticleUpdateResponse(id, result) -> {
+    ArticleUpdateResponse(result) -> {
       case result {
-        Ok(saved_article) -> {
-          let updated_articles =
-            model.article_kv.data
-            |> dict.insert(id, saved_article)
-          #(
-            Model(
-              ..model,
-              article_kv: model.article_kv |> sync.kv_set_data(updated_articles),
-            ),
-            effect.none(),
-          )
-        }
+        Ok(saved_article) -> #(put_article(model, saved_article), effect.none())
         Error(err) -> {
           echo "article update response error"
           echo err
@@ -683,10 +639,10 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         session.Unauthenticated,
       )
     AuthLogoutClicked -> #(
-      clear_profile(Model(..model, session: session.Unauthenticated)),
+      clear_user_forms(Model(..model, session: session.Pending)),
       session.auth_logout(AuthLogoutResponse, model.base_uri),
     )
-    AuthLogoutResponse(_) -> #(model, effect.none())
+    AuthLogoutResponse(_) -> set_session(model, session.Unauthenticated)
     AuthCheckClicked -> #(
       model,
       session.auth_check(AuthCheckResponse, model.base_uri),
@@ -713,7 +669,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     ChatRequestClicked -> {
       #(
         model,
-        effect.map(chat.request_chat(), fn(chat_msg) {
+        effect.map(chat.request_chat(model.base_uri), fn(chat_msg) {
           case chat_msg {
             chat.ChatRequestCreated(room_id) -> ChatRequestResponse(Ok(room_id))
             chat.ChatRequestFailed(_error) ->
@@ -732,15 +688,21 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         }
         Error(_err) -> {
           #(
-            Model(..model, notice: "Failed to create chat request"),
+            Model(..model, notice: SaveFailed("Failed to create chat request.")),
             effect.none(),
           )
         }
       }
     }
-    ChatUserNameSet(name) -> {
-      #(Model(..model, chat_user_name: Some(name)), effect.none())
-    }
+    ChatNameChanged(name) -> #(
+      Model(..model, chat_name_input: name),
+      effect.none(),
+    )
+    ChatUserNameSet ->
+      case string.trim(model.chat_name_input) {
+        "" -> #(model, effect.none())
+        name -> #(Model(..model, chat_user_name: Some(name)), effect.none())
+      }
     // DJOT DEMO
     DjotDemoContentUpdated(content) -> {
       #(Model(..model, djot_demo_content: content), effect.none())
@@ -795,9 +757,11 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               ..model,
               article_kv: model.article_kv |> sync.kv_set_data(updated_articles),
             ),
-            // Navigate to edit the newly created article
             modem.push(
-              routes.ArticleEdit(created_article.id)
+              case article.can_edit(created_article, model.session) {
+                True -> routes.ArticleEdit(created_article.id)
+                False -> routes.Articles
+              }
                 |> routes.to_uri
                 |> uri.to_string,
               None,
@@ -806,10 +770,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           )
         }
         Error(err) -> {
-          echo "article creation error"
-          echo err
-          // TODO: Show user-friendly error message
-          #(model, effect.none())
+          #(Model(..model, notice: SaveFailed(error_string.http_error(err))), effect.none())
         }
       }
     }
@@ -855,6 +816,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             Model(
               ..model,
               article_kv: model.article_kv |> sync.kv_set_data(updated_articles),
+              article_edits: dict.delete(model.article_edits, id),
             ),
             effect.none(),
           )
@@ -872,7 +834,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       #(
         model,
         article.article_update(
-          ArticleUpdateResponse(article.id, _),
+          ArticleUpdateResponse,
           updated_article,
           model.base_uri,
         ),
@@ -883,24 +845,27 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       #(
         model,
         article.article_update(
-          ArticleUpdateResponse(article.id, _),
+          ArticleUpdateResponse,
           ArticleV1(..article, published_at: None),
           model.base_uri,
         ),
       )
     }
     // SHORT URLS
-    ShortUrlCreateClicked(short_code, target_url) -> {
+    ShortUrlCreateClicked -> {
+      let short_code = model.short_url_form_short_code
+      let target_url = model.short_url_form_target_url
       let #(is_valid, _) = url_utils.validate_target_url(target_url)
-      case is_valid, model.session {
-        True, session.Authenticated(_session_data) -> {
+      let allowed = session.permission_any(model.session, ["urls.create"])
+      case is_valid, allowed, model.short_url_save {
+        True, True, status if status != Saving -> {
           let req =
             short_url.ShortUrlCreateRequest(
               short_code: short_code,
               target_url: target_url,
             )
           #(
-            model,
+            Model(..model, short_url_save: Saving),
             short_url.create_short_url(
               ShortUrlCreateResponse,
               model.base_uri,
@@ -908,8 +873,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             ),
           )
         }
-        False, _ -> #(model, effect.none())
-        _, _ -> #(model, effect.none())
+        _, _, _ -> #(model, effect.none())
       }
     }
     ShortUrlCreateResponse(result) -> {
@@ -918,6 +882,9 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           #(
             Model(
               ..model,
+              short_url_save: Saved("Short URL created."),
+              short_url_form_short_code: "",
+              short_url_form_target_url: "",
               short_url_kv: model.short_url_kv
                 |> sync.kv_set_data(dict.insert(
                   model.short_url_kv.data,
@@ -928,11 +895,15 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             effect.none(),
           )
         }
-        Error(err) -> {
-          echo "short url create response error"
-          echo err
-          #(model, effect.none())
-        }
+        Error(_) -> #(
+          Model(
+            ..model,
+            short_url_save: SaveFailed(
+              "Unable to create this link. Check the URL and short code.",
+            ),
+          ),
+          effect.none(),
+        )
       }
     }
     ShortUrlDeleteClicked(id) -> {
@@ -982,10 +953,16 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     }
 
     ShortUrlFormShortCodeUpdated(text) -> {
-      #(Model(..model, short_url_form_short_code: text), effect.none())
+      #(
+        Model(..model, short_url_form_short_code: text, short_url_save: Ready),
+        effect.none(),
+      )
     }
     ShortUrlFormTargetUrlUpdated(text) -> {
-      #(Model(..model, short_url_form_target_url: text), effect.none())
+      #(
+        Model(..model, short_url_form_target_url: text, short_url_save: Ready),
+        effect.none(),
+      )
     }
     ShortUrlCopyClicked(short_code) -> {
       let url = "u.jst.dev/" <> short_code
@@ -1044,7 +1021,10 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     }
     // NOTIFICATION HANDLERS
     NotificationFormMessageUpdated(message) -> {
-      #(Model(..model, notification_form_message: message), effect.none())
+      #(
+        Model(..model, notification_form_message: message, notice: Ready),
+        effect.none(),
+      )
     }
     NotificationSendClicked -> {
       case model.notification_form_message {
@@ -1070,7 +1050,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               ..model,
               notification_sending: False,
               notification_form_message: "",
-              notice: "Notification sent successfully!",
+              notice: Saved("Notification sent."),
             ),
             effect.none(),
           )
@@ -1080,8 +1060,9 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             Model(
               ..model,
               notification_sending: False,
-              notice: "Failed to send notification: "
-                <> error_string.http_error(err),
+              notice: SaveFailed(
+                "Failed to send notification. " <> error_string.http_error(err),
+              ),
             ),
             effect.none(),
           )
@@ -1190,8 +1171,14 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                 user.UserFull(
                   ..profile,
                   revision: updated.revision,
-                  username: updated.username,
-                  email: updated.email,
+                  username: case updated.username {
+                    "" -> profile.username
+                    value -> value
+                  },
+                  email: case updated.email {
+                    "" -> profile.email
+                    value -> value
+                  },
                 )
               Model(
                 ..model,
@@ -1538,6 +1525,71 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
   }
 }
 
+// Keep edits out of the live projection, even while the socket reconnects.
+fn editing(model: Model, live: Article) -> Article {
+  case dict.get(model.article_edits, live.id) {
+    Ok(edit) -> edit
+    Error(_) -> article.with_draft(live).0
+  }
+}
+
+fn put_article(model: Model, item: Article) -> Model {
+  let data = dict.insert(model.article_kv.data, item.id, item)
+  Model(..model, article_kv: sync.kv_set_data(model.article_kv, data))
+}
+
+fn save_article(model: Model, id: String) -> #(Model, Effect(Msg)) {
+  case dict.get(model.article_kv.data, id) {
+    Error(_) -> #(model, effect.none())
+    Ok(live) -> {
+      let edit = editing(model, live)
+      case ArticleV1(..edit, draft: None) == live, edit.draft {
+        False, _ -> #(
+          Model(
+            ..model,
+            notice: SaveFailed(
+              "This article changed while you were editing. Copy your edits before discarding the draft to see the latest version.",
+            ),
+          ),
+          effect.none(),
+        )
+        True, Some(draft) -> {
+          let submitted =
+            ArticleV1(
+              ..live,
+              slug: article.draft_slug(draft),
+              title: article.draft_title(draft),
+              leading: article.draft_leading(draft),
+              subtitle: article.draft_subtitle(draft),
+              content: article.draft_content(draft),
+            )
+          let next =
+            Model(
+              ..model,
+              article_edits: dict.insert(model.article_edits, id, edit),
+            )
+          #(
+            put_article(next, submitted),
+            effect.batch([
+              article.article_update(
+                ArticleDraftSaved(edit, submitted, _),
+                submitted,
+                model.base_uri,
+              ),
+              modem.push(
+                routes.to_string(routes.Article(submitted.slug)),
+                None,
+                None,
+              ),
+            ]),
+          )
+        }
+        True, None -> #(model, effect.none())
+      }
+    }
+  }
+}
+
 fn fetch_articles_model(model_effect_touple) -> #(Model, Effect(Msg)) {
   echo "fetch_articles_model called"
   let #(model, effect) = model_effect_touple
@@ -1602,54 +1654,79 @@ fn load_profile(model: Model) -> #(Model, Effect(Msg)) {
   }
 }
 
+fn load_access(model: Model) -> #(Model, Effect(Msg)) {
+  case model.route {
+    routes.Access(tab) -> {
+      let screen = access.select_tab(model.access, tab)
+      let #(screen, fetch) = access.load(screen, model.session)
+      #(Model(..model, access: screen), effect.map(fetch, AccessMsg))
+    }
+    _ -> #(model, effect.none())
+  }
+}
+
+fn clear_user_forms(model: Model) -> Model {
+  clear_profile(
+    Model(
+      ..model,
+      access: access.clear(model.access),
+      article_edits: dict.new(),
+      short_url_form_target_url: "",
+      short_url_form_short_code: "",
+      short_url_save: Ready,
+      chat_name_input: "",
+      chat_user_name: None,
+      notification_form_message: "",
+      delete_confirmation: None,
+      game: game.Model(..model.game, links_open: False),
+    ),
+  )
+}
+
 fn set_session(model: Model, auth: Session) -> #(Model, Effect(Msg)) {
-  let model = case session.subject(model.session) == session.subject(auth) {
+  let model = case
+    session.subject(model.session) == session.subject(auth)
+    && session.permissions(model.session) == session.permissions(auth)
+  {
     True -> model
-    False -> clear_profile(model)
+    False ->
+      case model.session {
+        session.Pending -> clear_profile(model)
+        _ -> clear_user_forms(model)
+      }
   }
   let refresh = case session.expiry(auth) {
     Some(expiry) ->
       session.schedule_refresh(AuthRefreshTimerFired, model.base_uri, expiry)
     None -> effect.none()
   }
-  let #(model, fetch) = load_profile(Model(..model, session: auth))
-  #(model, effect.batch([refresh, fetch]))
+  let room = game.Model(..model.game, auth:)
+  let reconnect = case model.route, model.session == auth {
+    routes.Hnefatafl(_), False -> effect.map(game.start(room), GameMsg)
+    _, _ -> effect.none()
+  }
+  let #(model, fetch) = load_profile(Model(..model, session: auth, game: room))
+  let #(model, directory) = load_access(model)
+  #(model, effect.batch([refresh, fetch, directory, reconnect]))
 }
 
 fn update_navigation(model: Model, uri: Uri) -> #(Model, Effect(Msg)) {
   let route = routes.from_uri(uri)
   let model = case model.route, route {
+    routes.Access(_), routes.Access(_) -> model
+    routes.Access(_), _ | routes.Join, _ -> Model(..model, access: access.clear(model.access))
     routes.Profile, routes.Profile -> model
     routes.Profile, _ -> clear_profile(model)
+    routes.UiComponents, _ -> Model(..model, samples: initial_samples())
     _, _ -> model
   }
-  let model = Model(..model, profile_menu_open: False)
+  let model = Model(..model, profile_menu_open: False, notice: Ready)
   case route {
-    routes.ArticleEdit(id) ->
-      case model.article_kv.data |> dict.get(id) {
-        Ok(article) -> {
-          case article.draft {
-            Some(_) -> #(Model(..model, route:), effect.none())
-            None -> {
-              let #(updated_article, _draft) = article.with_draft(article)
-              let updated_articles =
-                model.article_kv.data |> dict.insert(id, updated_article)
-              #(
-                Model(
-                  ..model,
-                  route:,
-                  article_kv: model.article_kv
-                    |> sync.kv_set_data(updated_articles),
-                ),
-                effect.none(),
-              )
-            }
-          }
-        }
-        Error(Nil) -> {
-          #(Model(..model, route:), effect.none())
-        }
-      }
+    routes.Access(_) -> load_access(Model(..model, route:))
+    routes.Join -> {
+      let #(screen, strip) = access.invitation(model.access, uri.fragment)
+      #(Model(..model, route:, access: screen), effect.map(strip, AccessMsg))
+    }
     routes.Profile -> {
       let model = Model(..model, route:)
       case model.profile_user {
@@ -1672,11 +1749,45 @@ fn view(model: Model) -> Element(Msg) {
       articles: model.article_kv,
       kv_url: model.short_url_kv,
     )
-  let content: List(Element(Msg)) = case page {
+  let content = [save_feedback(model.notice), ..page_content(page, model)]
+  // The board and trace waterfall use the available width on large screens.
+  let layout = case page {
+    page.PageHnefatafl(_) -> "hf-game py-4"
+    page.PageDebug | page.PageDashboard(_) -> page_debug.layout(model.session)
+    _ -> "max-w-screen-md py-6 sm:py-8 md:py-10"
+  }
+  html.div(
+    [
+      mouse.navigation("mousedown", UserMouseDownNavigation),
+      mouse.navigation("click", UserMouseDownNavigation),
+      attr.class(
+        "min-h-screen bg-zinc-900 text-zinc-100 selection:bg-pink-700 selection:text-zinc-100",
+      ),
+    ],
+    [
+      view_header(model),
+      html.main(
+        [attr.class("mx-auto px-4 sm:px-6 md:px-10 " <> layout)],
+        content,
+      ),
+      view_modals(model),
+    ],
+  )
+}
+
+fn page_content(page: page.Page, model: Model) -> List(Element(Msg)) {
+  case page {
     page.Loading(_) -> view_loading()
+    page.PageAccess(_) | page.PageJoin ->
+      access.view(model.access, model.session)
+      |> list.map(element.map(_, AccessMsg))
     page.PageIndex -> index.view(UserMouseDownNavigation)
-    page.PageGames -> [element.map(hnefatafl.games(), GameMsg)]
-    page.PageHnefatafl(_) -> [element.map(hnefatafl.view(model.game), GameMsg)]
+    page.PageGames -> [element.map(hnefatafl.games(model.game), GameMsg)]
+    page.PageHnefatafl(_) ->
+      case model.session {
+        session.Pending -> view_loading()
+        _ -> [element.map(hnefatafl.view(model.game), GameMsg)]
+      }
     page.PageArticleList(_, _, session) ->
       article_list.view(model.article_kv, session, ArticleCreateClicked)
     page.PageArticle(article, session) ->
@@ -1691,7 +1802,18 @@ fn view(model: Model) -> Element(Msg) {
         fn() { ArticleDeleteCancelClicked },
         model.delete_confirmation,
       )
-    page.PageArticleEdit(article, _) -> view_article_edit(model, article)
+    page.PageArticleEdit(article, _) ->
+      case article.can_edit(article, model.session) {
+        True -> view_article_edit(model, editing(model, article))
+        False -> [
+          ui.error_state(
+            ui.ErrorPermission,
+            "Editing unavailable",
+            "You do not have permission to edit this article.",
+            None,
+          ),
+        ]
+      }
     page.PageError(error) -> {
       case error {
         page.ArticleNotFound(slug, _) ->
@@ -1699,8 +1821,8 @@ fn view(model: Model) -> Element(Msg) {
         page.ArticleEditNotFound(id) ->
           view_article_edit_not_found(model.article_kv.data, id)
         page.HttpError(error, _) -> [view_error(error_string.http_error(error))]
-        page.AuthenticationRequired(action) -> [
-          view_error("Authentication required: " <> action),
+        page.AuthenticationRequired(_, action) -> [
+          ui.sign_in_required(action, LoginFormToggled),
         ]
         page.Other(msg) -> [view_error(msg)]
       }
@@ -1709,36 +1831,35 @@ fn view(model: Model) -> Element(Msg) {
     page.PageUrlShortIndex(kv_url) ->
       url_index.view(
         kv_url:,
-        callbacks: url_list.Callbacks(
-          ShortUrlCopyClicked,
-          ShortUrlToggleActiveClicked,
-          ShortUrlToggleExpanded,
-          ShortUrlDeleteClicked,
-          ShortUrlDeleteConfirmClicked,
-          fn() { ShortUrlDeleteCancelClicked },
-        ),
+        create_form: view_url_form(model),
+        callbacks: url_actions(model.session),
         expanded_urls: model.expanded_urls,
         delete_confirmation: model.delete_confirmation,
         copy_feedback: model.copy_feedback,
       )
-    page.PageUrlShortInfo(short, _) -> view_url_info_page(model, short.id)
-    page.PageDjotDemo(_, content) -> view_djot_demo(content)
-    page.PageUiComponents -> view_ui_components()
-    page.PageChatIndex ->
-      chat_index.view(
-        model.chat_room_kv,
-        UserMouseDownNavigation,
-        ChatRequestClicked,
+    page.PageUrlShortInfo(short, _) ->
+      url_list.details(
+        short,
+        url_actions(model.session),
+        model.copy_feedback,
+        model.delete_confirmation,
       )
+    page.PageDjotDemo(_) -> view_djot_demo(model.djot_demo_content)
+    page.PageUiComponents -> view_ui_components(model.samples)
+    page.PageChatIndex ->
+      chat_index.view(model.chat_room_kv, ChatRequestClicked)
     page.PageChatRoom(room_id) ->
       chat_room.view(
         room_id,
         model.chat_message_subscription,
         model.chat_user_name,
+        model.chat_name_input,
+        ChatNameChanged,
         ChatUserNameSet,
       )
     page.PageNotifications -> view_notifications(model)
     page.PageProfile(_) -> view_profile(model)
+    page.PageDashboard(query) -> [page_debug.phos_frame(model.session, query)]
     page.PageDebug ->
       page_debug.view(
         model.session,
@@ -1750,27 +1871,6 @@ fn view(model: Model) -> Element(Msg) {
       )
     page.PageNotFound(uri) -> view_not_found(uri)
   }
-  // The board and trace waterfall use the available width on large screens.
-  let layout = case page {
-    page.PageHnefatafl(_) -> "hf-game py-4"
-    page.PageDebug -> page_debug.layout(model.session)
-    _ -> "max-w-screen-md py-6 sm:py-8 md:py-10"
-  }
-  html.div(
-    [
-      attr.class(
-        "min-h-screen bg-zinc-900 text-zinc-100 selection:bg-pink-700 selection:text-zinc-100",
-      ),
-    ],
-    [
-      view_header(model),
-      html.main(
-        [attr.class("mx-auto px-4 sm:px-6 md:px-10 " <> layout)],
-        content,
-      ),
-      view_modals(model),
-    ],
-  )
 }
 
 // PROFILE VIEW -----------------------------------------------------------------
@@ -1796,29 +1896,34 @@ fn save_feedback(status: SaveStatus) -> Element(Msg) {
 }
 
 fn profile_save_state(model: Model) -> ui.ButtonState {
-  case model.profile_user, model.profile_save {
-    _, Saving -> ui.ButtonStatePending
-    Loaded(profile, _, _), _
+  case
+    model.profile_user,
+    model.profile_save,
+    session.permission_any(model.session, ["profile.edit"])
+  {
+    _, Saving, _ -> ui.ButtonStatePending
+    Loaded(profile, _, _), _, True
       if model.profile_form_username != ""
-      && model.profile_form_email != ""
-      && {
-        profile.username != model.profile_form_username
-        || profile.email != model.profile_form_email
-      }
+      && profile.username != model.profile_form_username
+      || model.profile_form_email != ""
+      && profile.email != model.profile_form_email
     -> ui.ButtonStateNormal
-    _, _ -> ui.ButtonStateDisabled
+    _, _, _ -> ui.ButtonStateDisabled
   }
 }
 
 fn password_save_state(model: Model) -> ui.ButtonState {
-  case model.password_save {
-    Saving -> ui.ButtonStatePending
-    _
+  case
+    model.password_save,
+    session.permission_any(model.session, ["profile.password"])
+  {
+    Saving, _ -> ui.ButtonStatePending
+    _, True
       if model.profile_form_new_password != ""
       && model.profile_form_old_password != ""
       && model.profile_form_new_password == model.profile_form_confirm_password
     -> ui.ButtonStateNormal
-    _ -> ui.ButtonStateDisabled
+    _, _ -> ui.ButtonStateDisabled
   }
 }
 
@@ -1826,12 +1931,26 @@ fn view_profile(model: Model) -> List(Element(Msg)) {
   let header =
     ui.page_header(
       "Your Profile",
-      Some("Update your personal information and change password"),
+      case
+        session.permission_any(model.session, ["profile.edit"]),
+        session.permission_any(model.session, ["profile.password"])
+      {
+        True, True -> Some("Update your personal information and change password")
+        True, False -> Some("Update your personal information")
+        False, True -> Some("Change your password")
+        False, False -> None
+      },
     )
   let content = case model.profile_user {
-    NotInitialized | Pending(_, _) -> [
-      ui.loading_state("Loading profile", None, ui.ColorTeal),
+    NotInitialized -> [
+      ui.error_state(
+        ui.ErrorPermission,
+        "Profile unavailable",
+        "Your role has no profile permissions.",
+        None,
+      ),
     ]
+    Pending(_, _) -> [ui.loading_state("Loading profile", None, ui.ColorTeal)]
     Errored(_, _) -> [
       ui.error_state(
         ui.ErrorGeneric,
@@ -1840,107 +1959,129 @@ fn view_profile(model: Model) -> List(Element(Msg)) {
         Some(UserNavigatedTo(routes.to_uri(routes.Profile))),
       ),
     ]
-    Loaded(_user_full, _, _) -> [
-      ui.card("profile", [
-        html.h3([attr.class("text-lg text-pink-700 font-light mb-4")], [
-          html.text("Profile Information"),
-        ]),
-        html.div([attr.class("space-y-4 max-w-xl")], [
-          ui.form_input(
-            "Username",
-            model.profile_form_username,
-            "Your username",
-            "text",
-            True,
-            None,
-            ProfileFormUsernameUpdated,
-          ),
-          ui.form_input(
-            "Email",
-            model.profile_form_email,
-            "you@example.com",
-            "email",
-            True,
-            None,
-            ProfileFormEmailUpdated,
-          ),
-          html.div([attr.class("flex gap-3")], [
-            ui.button_on_click(
-              case model.profile_save {
-                Saving -> "Saving…"
-                _ -> "Save Changes"
-              },
-              ui.ColorTeal,
-              profile_save_state(model),
-              ProfileSaveClicked,
-            ),
-          ]),
-          save_feedback(model.profile_save),
-        ]),
-      ]),
-      ui.card("password", [
-        html.h3([attr.class("text-lg text-pink-700 font-light mb-4")], [
-          html.text("Change Password"),
-        ]),
-        html.div([attr.class("space-y-4 max-w-xl")], [
-          ui.form_input(
-            "Current Password",
-            model.profile_form_old_password,
-            "Current password",
-            "password",
-            True,
-            None,
-            ProfileFormOldPasswordUpdated,
-          ),
-          ui.form_input(
-            "New Password",
-            model.profile_form_new_password,
-            "New password",
-            "password",
-            False,
-            None,
-            ProfileFormNewPasswordUpdated,
-          ),
-          ui.form_input(
-            "Confirm Password",
-            model.profile_form_confirm_password,
-            "Confirm new password",
-            "password",
-            False,
-            case
-              model.profile_form_new_password,
-              model.profile_form_confirm_password
-            {
-              "", _ -> None
-              _, "" -> None
-              new_pw, confirm_pw ->
-                case new_pw == confirm_pw {
-                  True -> None
-                  False -> Some("Passwords do not match")
-                }
-            },
-            ProfileFormConfirmPasswordUpdated,
-          ),
-          html.div([attr.class("text-sm text-zinc-400")], [
-            html.text("Leave blank to keep your current password."),
-          ]),
-          html.div([attr.class("flex gap-3")], [
-            ui.button_on_click(
-              case model.password_save {
-                Saving -> "Changing…"
-                _ -> "Change Password"
-              },
-              ui.ColorTeal,
-              password_save_state(model),
-              ProfileChangePasswordClicked,
-            ),
-          ]),
-          save_feedback(model.password_save),
-        ]),
-      ]),
+    Loaded(profile, _, _) -> [
+      case session.permission_any(model.session, ["profile.edit"]) {
+        False ->
+          case session.permission_any(model.session, ["profile.read"]) {
+            True ->
+              ui.card_with_title("profile", "Profile Information", [
+                ui.help_text("Username · " <> profile.username),
+                ui.help_text("Email · " <> profile.email),
+              ])
+            False -> element.none()
+          }
+        True -> view_profile_fields(model)
+      },
+      case session.permission_any(model.session, ["profile.password"]) {
+        True -> view_password_fields(model)
+        False -> element.none()
+      },
     ]
   }
   [header, ..content]
+}
+
+fn view_profile_fields(model: Model) -> Element(Msg) {
+  ui.card("profile", [
+    html.h3([attr.class("text-lg text-pink-700 font-light mb-4")], [
+      html.text("Profile Information"),
+    ]),
+    html.div([attr.class("space-y-4 max-w-xl")], [
+      ui.form_input(
+        "Username",
+        model.profile_form_username,
+        "Your username",
+        "text",
+        True,
+        None,
+        ProfileFormUsernameUpdated,
+      ),
+      ui.form_input(
+        "Email",
+        model.profile_form_email,
+        "you@example.com",
+        "email",
+        True,
+        None,
+        ProfileFormEmailUpdated,
+      ),
+      html.div([attr.class("flex gap-3")], [
+        ui.button_on_click(
+          case model.profile_save {
+            Saving -> "Saving…"
+            _ -> "Save Changes"
+          },
+          ui.ColorTeal,
+          profile_save_state(model),
+          ProfileSaveClicked,
+        ),
+      ]),
+      save_feedback(model.profile_save),
+    ]),
+  ])
+}
+
+fn view_password_fields(model: Model) -> Element(Msg) {
+  ui.card("password", [
+    html.h3([attr.class("text-lg text-pink-700 font-light mb-4")], [
+      html.text("Change Password"),
+    ]),
+    html.div([attr.class("space-y-4 max-w-xl")], [
+      ui.form_input(
+        "Current Password",
+        model.profile_form_old_password,
+        "Current password",
+        "password",
+        True,
+        None,
+        ProfileFormOldPasswordUpdated,
+      ),
+      ui.form_input(
+        "New Password",
+        model.profile_form_new_password,
+        "New password",
+        "password",
+        False,
+        None,
+        ProfileFormNewPasswordUpdated,
+      ),
+      ui.form_input(
+        "Confirm Password",
+        model.profile_form_confirm_password,
+        "Confirm new password",
+        "password",
+        False,
+        case
+          model.profile_form_new_password,
+          model.profile_form_confirm_password
+        {
+          "", _ -> None
+          _, "" -> None
+          new_pw, confirm_pw ->
+            case new_pw == confirm_pw {
+              True -> None
+              False -> Some("Passwords do not match")
+            }
+        },
+        ProfileFormConfirmPasswordUpdated,
+      ),
+      html.div([attr.class("text-sm text-zinc-400")], [
+        html.text("Leave blank to keep your current password."),
+      ]),
+      html.div([attr.class("flex gap-3")], [
+        ui.button_on_click(
+          case model.password_save {
+            Saving -> "Changing…"
+            _ -> "Change Password"
+          },
+          ui.ColorTeal,
+          password_save_state(model),
+          ProfileChangePasswordClicked,
+        ),
+      ]),
+      save_feedback(model.password_save),
+    ]),
+  ])
 }
 
 fn view_modals(model: Model) -> Element(Msg) {
@@ -1959,7 +2100,7 @@ fn login_button_state(model: Model) -> ui.ButtonState {
 }
 
 fn view_login_modal(model: Model) -> Element(Msg) {
-  html.div([], [
+  ui.action_form(LoginFormSubmitted, [
     ui.modal_backdrop(LoginFormToggled),
     ui.modal(
       "Sign In",
@@ -1986,8 +2127,13 @@ fn view_login_modal(model: Model) -> Element(Msg) {
         ui.login_failure_notice(model.login_failed),
       ],
       [
-        ui.button("Cancel", ui.ColorRed, ui.ButtonStateNormal, LoginFormToggled),
-        ui.login_button(login_button_state(model), LoginFormSubmitted),
+        ui.button_on_click(
+          "Cancel",
+          ui.ColorRed,
+          ui.ButtonStateNormal,
+          LoginFormToggled,
+        ),
+        ui.login_button(login_button_state(model)),
       ],
       LoginFormToggled,
     ),
@@ -2070,6 +2216,7 @@ fn view_header(model: Model) -> Element(Msg) {
                     "px-4 py-2 bg-zinc-800 hover:bg-teal-500/10 transition-colors duration-200",
                   ),
                   mouse.on_mouse_down_no_right(ProfileMenuToggled),
+                  mouse.keyboard_click(ProfileMenuToggled),
                 ],
                 [
                   case model.profile_menu_open {
@@ -2146,20 +2293,10 @@ fn view_header(model: Model) -> Element(Msg) {
                                 attributes: top_nav_attributes_small,
                               ),
                             ],
-                            case session.permission_any(model.session, [
-                              "users.manage", "users.invite", "roles.manage",
-                            ]) {
+                            case access.can_open(model.session) {
                               True -> [
                                 html.li([], [
-                                  html.a([
-                                    attr.href("/admin/users"),
-                                    attr.class("block px-4 py-2 text-teal-300 hover:underline"),
-                                    // This page is served by Go outside Modem.
-                                    event.on("click", fn(click) {
-                                      event.stop_propagation(click)
-                                      Error([])
-                                    }),
-                                  ], [html.text("Users & roles")]),
+                                  ui.menu_link("Users & roles", ui.ColorTeal, routes.to_string(routes.Access("people"))),
                                 ]),
                               ]
                               False -> []
@@ -2193,16 +2330,16 @@ fn view_header(model: Model) -> Element(Msg) {
                                   attributes: top_nav_attributes_small,
                                 ),
                                 html.li([], [
-                                  ui.button_menu(
-                                    "Profile",
-                                    ui.ColorTeal,
-                                    ui.ButtonStateNormal,
-                                    ProfileMenuAction(
-                                      UserNavigatedTo(routes.to_uri(
-                                        routes.Profile,
-                                      )),
-                                    ),
-                                  ),
+                                  case
+                                    session.permission_any(model.session, [
+                                      "profile.read", "profile.edit",
+                                      "profile.password",
+                                    ])
+                                  {
+                                    False -> element.none()
+                                    True ->
+                                      ui.menu_link("Profile", ui.ColorTeal, routes.to_string(routes.Profile))
+                                  },
                                   ui.button_menu(
                                     "Logout",
                                     ui.ColorOrange,
@@ -2242,7 +2379,7 @@ fn view_header_link(
         ),
         #("active text-pink-500", routes.is_sub(route: to, maybe_sub: curr)),
       ]),
-      mouse.on_mouse_down_no_right(UserMouseDownNavigation(to |> routes.to_uri)),
+      attr.attribute("data-route", routes.to_string(to)),
     ]),
     [view_internal_link(to |> routes.to_uri, [html.text(text)])],
   )
@@ -2364,21 +2501,27 @@ fn view_edit_actions(
         ),
         attr.value(article.draft_slug(draft)),
         attr.id("edit-" <> article.slug <> "-" <> "Slug"),
-        event.on_input(ArticleDraftUpdatedSlug(article, _)),
+        event.on_input(fn(value) {
+          ArticleDraftChanged(article.id, article.draft_set_slug(_, value))
+        }),
       ]),
     ]),
     view_article_edit_input(
       "Title",
       ArticleEditInputTypeTitle,
       article.draft_title(draft),
-      ArticleDraftUpdatedTitle(article, _),
+      fn(value) {
+        ArticleDraftChanged(article.id, article.draft_set_title(_, value))
+      },
       article.slug,
     ),
     view_article_edit_input(
       "Subtitle",
       ArticleEditInputTypeSubtitle,
       article.draft_subtitle(draft),
-      ArticleDraftUpdatedSubtitle(article, _),
+      fn(value) {
+        ArticleDraftChanged(article.id, article.draft_set_subtitle(_, value))
+      },
       article.slug,
     ),
     // Leading as textarea
@@ -2393,7 +2536,9 @@ fn view_edit_actions(
           ),
           attr.value(article.draft_leading(draft)),
           attr.id("edit-" <> article.slug <> "-" <> "Leading"),
-          event.on_input(ArticleDraftUpdatedLeading(article, _)),
+          event.on_input(fn(value) {
+            ArticleDraftChanged(article.id, article.draft_set_leading(_, value))
+          }),
           attr.placeholder("Write a compelling leading paragraph..."),
         ],
         article.draft_leading(draft),
@@ -2410,7 +2555,9 @@ fn view_edit_actions(
             "w-full h-64 sm:h-80 lg:h-96 bg-zinc-800 border border-zinc-600 rounded-md p-4 font-mono text-sm text-zinc-100 resize-none focus:border-pink-700 focus:ring-1 focus:ring-pink-700 focus:outline-none transition-colors duration-200",
           ),
           attr.value(article.draft_content(draft)),
-          event.on_input(ArticleDraftUpdatedContent(article, _)),
+          event.on_input(fn(value) {
+            ArticleDraftChanged(article.id, article.draft_set_content(_, value))
+          }),
           attr.placeholder("Write your article content in Djot format..."),
         ],
         article.draft_content(draft),
@@ -2427,7 +2574,7 @@ fn view_edit_actions(
             attr.class(
               "px-4 py-2 bg-zinc-700 text-zinc-300 rounded-md hover:bg-zinc-600 transition-colors duration-200",
             ),
-            mouse.on_mouse_down_no_right(ArticleDraftDiscardClicked(article)),
+            mouse.on_mouse_down_no_right(ArticleDraftDiscardClicked(article.id)),
             attr.disabled(article.draft_is_saving(draft)),
           ],
           [html.text("Discard Changes")],
@@ -2437,7 +2584,7 @@ fn view_edit_actions(
             attr.class(
               "px-4 py-2 bg-teal-700 text-white rounded-md hover:bg-teal-600 transition-colors duration-200",
             ),
-            mouse.on_mouse_down_no_right(ArticleDraftSaveClicked(article)),
+            mouse.on_mouse_down_no_right(ArticleDraftSaveClicked(article.id)),
             attr.disabled(article.draft_is_saving(draft)),
           ],
           [
@@ -2601,7 +2748,48 @@ fn view_article_edit_input(
   ])
 }
 
-// removed old URL index helpers; page views now in page/url_index_view.gleam
+fn view_url_form(model: Model) -> Element(Msg) {
+  case session.permission_any(model.session, ["urls.create"]) {
+    True -> {
+      let code = model.short_url_form_short_code
+      let target = model.short_url_form_target_url
+      let #(valid, error) = url_utils.validate_target_url(target)
+      let state = case model.short_url_save, valid {
+        Saving, _ -> ui.ButtonStatePending
+        _, True -> ui.ButtonStateNormal
+        _, False -> ui.ButtonStateDisabled
+      }
+      ui.card_with_title("create-url", "Create short URL", [
+        ui.action_form(ShortUrlCreateClicked, [
+          ui.form_input(
+            "Target URL",
+            target,
+            "https://example.com",
+            "url",
+            True,
+            case target {
+              "" -> None
+              _ -> error
+            },
+            ShortUrlFormTargetUrlUpdated,
+          ),
+          ui.form_input(
+            "Short code",
+            code,
+            "Leave blank to generate one",
+            "text",
+            False,
+            None,
+            ShortUrlFormShortCodeUpdated,
+          ),
+          ui.submit("Create link", ui.ColorTeal, state),
+        ]),
+        save_feedback(model.short_url_save),
+      ])
+    }
+    _ -> element.none()
+  }
+}
 
 // legacy URL list view helpers removed
 
@@ -2896,122 +3084,16 @@ fn view_expanded_url_card(model: Model, url: ShortUrl) -> Element(Msg) {
   )
 }
 
-fn view_url_info_page(model: Model, short_code: String) -> List(Element(Msg)) {
-  case model.short_url_kv.data |> dict.get(short_code) {
-    Ok(url) -> {
-      [
-        view_title("URL Info", "url-info"),
-        html.div(
-          [attr.class("mt-8 p-6 bg-zinc-800 rounded-lg border border-zinc-700")],
-          [
-            html.h3([attr.class("text-lg text-pink-700 font-light mb-4")], [
-              html.text("URL Details"),
-            ]),
-            html.div([attr.class("space-y-4 text-zinc-300")], [
-              html.div([attr.class("flex justify-between items-center")], [
-                html.span([attr.class("text-zinc-500")], [
-                  html.text("Short Code:"),
-                ]),
-                html.span([attr.class("font-mono text-pink-700")], [
-                  html.text(url.short_code),
-                ]),
-              ]),
-              html.div([attr.class("flex justify-between items-center")], [
-                html.span([attr.class("text-zinc-500")], [
-                  html.text("Target URL:"),
-                ]),
-                html.span([attr.class("break-all")], [html.text(url.target_url)]),
-              ]),
-              html.div([attr.class("flex justify-between items-center")], [
-                html.span([attr.class("text-zinc-500")], [
-                  html.text("Created By:"),
-                ]),
-                html.span([], [html.text(url.created_by)]),
-              ]),
-              html.div([attr.class("flex justify-between items-center")], [
-                html.span([attr.class("text-zinc-500")], [html.text("Created:")]),
-                html.span([], [
-                  html.text(
-                    birl.from_unix(url.created_at)
-                    |> birl.to_naive_date_string,
-                  ),
-                ]),
-              ]),
-              html.div([attr.class("flex justify-between items-center")], [
-                html.span([attr.class("text-zinc-500")], [html.text("Updated:")]),
-                html.span([], [
-                  html.text(
-                    birl.from_unix(url.updated_at)
-                    |> birl.to_naive_date_string,
-                  ),
-                ]),
-              ]),
-              html.div([attr.class("flex justify-between items-center")], [
-                html.span([attr.class("text-zinc-500")], [
-                  html.text("Access Count:"),
-                ]),
-                html.span([], [html.text(int.to_string(url.access_count))]),
-              ]),
-              html.div([attr.class("flex justify-between items-center")], [
-                html.span([attr.class("text-zinc-500")], [html.text("Status:")]),
-                case url.is_active {
-                  True -> {
-                    html.span([attr.class("text-green-400")], [
-                      html.text("Active"),
-                    ])
-                  }
-                  False -> {
-                    html.span([attr.class("text-red-400")], [
-                      html.text("Inactive"),
-                    ])
-                  }
-                },
-              ]),
-            ]),
-            html.div([attr.class("mt-6 flex gap-4")], [
-              ui.button(
-                "Back to URLs",
-                ui.ColorTeal,
-                ui.ButtonStateNormal,
-                UserMouseDownNavigation(routes.to_uri(routes.UrlShortIndex)),
-              ),
-              ui.button(
-                case model.copy_feedback == Some(url.short_code) {
-                  True -> "Copied!"
-                  False -> "Copy URL"
-                },
-                ui.ColorTeal,
-                ui.ButtonStateNormal,
-                ShortUrlCopyClicked(url.short_code),
-              ),
-              ui.button(
-                case url.is_active {
-                  True -> "Deactivate"
-                  False -> "Activate"
-                },
-                case url.is_active {
-                  True -> ui.ColorOrange
-                  False -> ui.ColorTeal
-                },
-                ui.ButtonStateNormal,
-                ShortUrlToggleActiveClicked(url.id, url.is_active),
-              ),
-              ui.button(
-                "Delete URL",
-                ui.ColorRed,
-                ui.ButtonStateNormal,
-                ShortUrlDeleteClicked(url.id),
-              ),
-            ]),
-          ],
-        ),
-      ]
-    }
-    Error(Nil) -> [
-      view_title("URL Info", "url-info"),
-      ui.simple_paragraph("Loading URL information..."),
-    ]
-  }
+fn url_actions(auth: Session) -> url_list.Callbacks(Msg) {
+  url_list.Callbacks(
+    auth,
+    ShortUrlCopyClicked,
+    ShortUrlToggleActiveClicked,
+    ShortUrlToggleExpanded,
+    ShortUrlDeleteClicked,
+    ShortUrlDeleteConfirmClicked,
+    fn() { ShortUrlDeleteCancelClicked },
+  )
 }
 
 fn view_not_found(requested_uri: Uri) -> List(Element(Msg)) {
@@ -3135,7 +3217,6 @@ fn view_internal_link(uri: Uri, content: List(Element(Msg))) -> Element(Msg) {
     [
       attr.class(""),
       attr.href(uri.to_string(uri)),
-      mouse.on_mouse_down_no_right(UserMouseDownNavigation(uri)),
     ],
     content,
   )
@@ -3520,7 +3601,7 @@ to find about the new constructions that are available.
 
 // UI COMPONENTS SHOWCASE -----------------------------------------------------
 
-fn view_ui_components() -> List(Element(Msg)) {
+fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
   [
     ui.page_header(
       "UI Components",
@@ -3829,32 +3910,177 @@ fn view_ui_components() -> List(Element(Msg)) {
         html.div([attr.class("max-w-md space-y-6")], [
           ui.form_input(
             "Email",
-            "user@example.com",
+            samples.email,
             "Enter your email",
             "email",
             True,
             None,
-            fn(_) { UserNavigatedTo(routes.to_uri(routes.UiComponents)) },
+            fn(value) { SampleChanged(fn(s) { Samples(..s, email: value) }) },
           ),
           ui.form_input(
             "Error State",
-            "",
+            samples.error_field,
             "This field has an error",
             "text",
             True,
             Some("This field is required"),
-            fn(_) { UserNavigatedTo(routes.to_uri(routes.UiComponents)) },
+            fn(value) {
+              SampleChanged(fn(s) { Samples(..s, error_field: value) })
+            },
           ),
           ui.form_textarea(
             "Description",
-            "Sample content",
+            samples.description,
             "Enter description",
             "h-32",
             False,
             None,
-            fn(_) { UserNavigatedTo(routes.to_uri(routes.UiComponents)) },
+            fn(value) {
+              SampleChanged(fn(s) { Samples(..s, description: value) })
+            },
           ),
         ]),
+      ]),
+    ]),
+    html.section([attr.class("space-y-6")], [
+      ui.card_with_title("dropdowns", "Dropdowns", [
+        ui.form_select(
+          "Role",
+          "sample-role",
+          "role",
+          [
+            #("", "No role"),
+            #("Admin", "Admin"),
+            #("Author", "Author"),
+            #("Editor", "Editor"),
+            #("Member", "Member"),
+            #("Observer", "Observer"),
+          ],
+          samples.role,
+          fn(role) { SampleChanged(fn(s) { Samples(..s, role:) }) },
+          [],
+        ),
+        ui.form_select(
+          "Disabled role",
+          "sample-role-disabled",
+          "disabled-role",
+          [#("Member", "Member")],
+          "Member",
+          fn(_) { NoOp },
+          [attr.disabled(True)],
+        ),
+        ui.compact_select(
+          "Game in this room",
+          [#("2", "Game 2 · Current"), #("1", "Game 1 · Replay")],
+          samples.round,
+          fn(round) { SampleChanged(fn(s) { Samples(..s, round:) }) },
+        ),
+      ]),
+      ui.card_with_title("native-forms", "Form controls and choices", [
+        ui.post_form("/ui-components", [], NoOp, [
+          ui.form_field(
+            "Search",
+            "sample-search",
+            "search",
+            "search",
+            False,
+            samples.search,
+            Some(fn(search) { SampleChanged(fn(s) { Samples(..s, search:) }) }),
+            [attr.placeholder("Name or email")],
+          ),
+          ui.choice_table(#("Permission", "Act", "Delegate"), [
+            #(
+              "Create articles",
+              ui.checkbox(
+                "Act · Create articles",
+                "act",
+                "create",
+                True,
+                samples.act,
+                fn(act) { SampleChanged(fn(s) { Samples(..s, act:) }) },
+              ),
+              ui.checkbox(
+                "Delegate · Create articles",
+                "delegate",
+                "create",
+                True,
+                samples.can_delegate,
+                fn(can_delegate) {
+                  SampleChanged(fn(s) { Samples(..s, can_delegate:) })
+                },
+              ),
+            ),
+            #(
+              "Publish articles",
+              ui.checkbox(
+                "Act · Publish articles",
+                "act",
+                "publish",
+                False,
+                False,
+                fn(_) { NoOp },
+              ),
+              ui.checkbox(
+                "Delegate · Publish articles",
+                "delegate",
+                "publish",
+                False,
+                False,
+                fn(_) { NoOp },
+              ),
+            ),
+          ]),
+          ui.help_text(
+            "Try the options above. This example does not save changes.",
+          ),
+          html.div([attr.class("flex flex-wrap gap-3 mt-4")], [
+            ui.submit("Save", ui.ColorTeal, ui.ButtonStateDisabled),
+            ui.button_link("Current page", "/ui-components", ui.ColorPink, True),
+            ui.button_link("Articles", "/articles", ui.ColorNeutral, False),
+          ]),
+        ]),
+      ]),
+      ui.card("details", [
+        ui.disclosure(
+          "Expandable details",
+          ui.WithBadge(ui.status_badge("Example", ui.ColorNeutral)),
+          samples.expanded,
+          SampleChanged(fn(s) { Samples(..s, expanded: !s.expanded) }),
+          [
+            ui.help_text(
+              "Open and close this section with a click, Enter or Space.",
+            ),
+          ],
+        ),
+        ui.disclosure(
+          "Plain details",
+          ui.Plain("hf-rules text-sm leading-relaxed space-y-3 text-zinc-400"),
+          samples.plain_expanded,
+          SampleChanged(fn(s) {
+            Samples(..s, plain_expanded: !s.plain_expanded)
+          }),
+          [ui.help_text("Used for game instructions and private links.")],
+        ),
+      ]),
+      ui.card_with_title("action-summary", "Action summary", [
+        ui.status_badge("articles.edit", ui.ColorNeutral),
+        ui.choice_table(#("Person", "Act", "Delegate"), [
+          #("You", ui.status_badge("Yes", ui.ColorTeal), html.text("—")),
+          #(
+            "@example-long-username-for-small-screens",
+            html.text("—"),
+            ui.status_badge("Yes", ui.ColorTeal),
+          ),
+        ]),
+      ]),
+      ui.card_with_title("menu-items", "Menu items", [
+        ui.menu_link("Articles", ui.ColorTeal, "/articles"),
+        ui.button_menu_custom(
+          [html.text("Custom menu item")],
+          ui.ColorNeutral,
+          ui.ButtonStateNormal,
+          NoOp,
+        ),
       ]),
     ]),
     // Status & Feedback Section
@@ -3870,6 +4096,12 @@ fn view_ui_components() -> List(Element(Msg)) {
           ui.status_badge("Error", ui.ColorRed),
           ui.status_badge("Info", ui.ColorTeal),
           ui.status_badge("Primary", ui.ColorPink),
+          ui.status_action(
+            "Details",
+            ui.ColorTeal,
+            "Open example dialog",
+            UiModalToggled,
+          ),
         ]),
         html.h3([attr.class("text-lg font-medium text-zinc-100 mb-4")], [
           html.text("Notices"),
@@ -3913,6 +4145,7 @@ fn view_ui_components() -> List(Element(Msg)) {
     html.section([attr.class("space-y-6")], [
       ui.card_with_title("error-states", "Error States", [
         html.div([attr.class("space-y-8")], [
+          ui.sign_in_required("manage users and roles", LoginFormToggled),
           ui.error_state(
             ui.ErrorNetwork,
             "Network Error",
@@ -3947,15 +4180,50 @@ fn view_ui_components() -> List(Element(Msg)) {
           html.text("Modal Example"),
         ]),
         html.div([attr.class("space-y-4")], [
-          ui.button(
+          ui.button_on_click(
             "Open Modal",
             ui.ColorTeal,
             ui.ButtonStateNormal,
-            UserNavigatedTo(routes.to_uri(routes.UiComponents)),
+            UiModalToggled,
           ),
-          html.p([attr.class("text-zinc-400 text-sm")], [
-            html.text("Click the button above to see a modal in action."),
-          ]),
+          case samples.modal_open {
+            True ->
+              ui.action_form(NoOp, [
+                ui.modal_backdrop(UiModalToggled),
+                ui.modal(
+                  "Example sign-in",
+                  [
+                    ui.form_input_with_focus(
+                      "Username",
+                      samples.username,
+                      "Enter your username",
+                      "text",
+                      True,
+                      None,
+                      fn(username) {
+                        SampleChanged(fn(s) { Samples(..s, username:) })
+                      },
+                      Some("example-username"),
+                    ),
+                    ui.login_failure_notice(True),
+                  ],
+                  [
+                    ui.button_on_click(
+                      "Cancel",
+                      ui.ColorRed,
+                      ui.ButtonStateNormal,
+                      UiModalToggled,
+                    ),
+                    ui.login_button(ui.login_button_state("", "", False)),
+                  ],
+                  UiModalToggled,
+                ),
+              ])
+            False -> element.none()
+          },
+          ui.simple_paragraph(
+            "Open the modal to preview sign-in controls and error feedback.",
+          ),
         ]),
       ]),
     ]),
@@ -4030,7 +4298,10 @@ fn view_ui_components() -> List(Element(Msg)) {
         html.h3([attr.class("text-lg font-medium text-zinc-100 mb-4 mt-8")], [
           html.text("Page Title Only"),
         ]),
-        ui.page_title("Simple Page Title", "simple-page-title"),
+        ui.page_title(
+          "A page title that wraps on narrow screens",
+          "simple-page-title",
+        ),
       ]),
     ]),
     // Typography & Links Section
@@ -4111,7 +4382,7 @@ fn view_notification_form(model: Model) -> Element(Msg) {
       oninput: NotificationFormMessageUpdated,
     ),
     html.div([attr.class("ml-auto w-max")], [
-      ui.button(
+      ui.button_on_click(
         case model.notification_sending {
           True -> "Sending..."
           False -> "Send Notification"
@@ -4139,32 +4410,30 @@ pub fn main() {
 }
 
 fn init(_) -> #(Model, Effect(Msg)) {
-  // if this failes we have no app to run..
-  let uri = case modem.initial_uri() {
-    Ok(u) -> u
-    Error(_) -> routes.to_uri(routes.Index)
+  let uri = result.unwrap(modem.initial_uri(), routes.to_uri(routes.Index))
+  let route = routes.from_uri(uri)
+  let access = access.empty(result.unwrap(uri.origin(uri), ""))
+  // Only the invitation form needs its one-use fragment.
+  let base_uri = case route {
+    routes.Join -> uri.Uri(..uri, fragment: None)
+    _ -> uri
   }
-
-  // let local_storage_effect =
-  //   persist.localstorage_get(
-  //     persist.model_localstorage_key,
-  //     persist.decoder(),
-  //     GotLocalModelResult,
-  //   )
-  // let #(rt_model, rt_init) = realtime.init("/ws")
 
   let base_model =
     Model(
-      route: routes.from_uri(uri),
-      game: game_page(uri),
+      access:,
+      route:,
+      game: game.Model(..game_page(uri), auth: session.Pending),
       session: session.Pending,
       short_url_form_short_code: "",
       short_url_form_target_url: "",
-      base_uri: uri,
+      short_url_save: Ready,
+      base_uri:,
       djot_demo_content: initial_djot,
       edit_view_mode: EditViewModeEdit,
       profile_menu_open: False,
-      notice: "",
+      notice: Ready,
+      samples: initial_samples(),
       debug_use_local_storage: False,
       delete_confirmation: None,
       copy_feedback: None,
@@ -4202,6 +4471,7 @@ fn init(_) -> #(Model, Effect(Msg)) {
       // article_cache: dict.new(),
       // Sync
       site_ws_started: False,
+      article_edits: dict.new(),
       article_kv: sync.kv_new(
         id: "article_kv",
         bucket: "article",
@@ -4240,6 +4510,7 @@ fn init(_) -> #(Model, Effect(Msg)) {
         start_revision: 0,
       ),
       chat_user_name: None,
+      chat_name_input: "",
       sub_time: sync.sub_new(
         id: "sub_time",
         subject: "time.seconds",
@@ -4248,51 +4519,17 @@ fn init(_) -> #(Model, Effect(Msg)) {
         start_revision: 0,
       ),
     )
-  let #(model, site_socket) = ensure_site_socket(base_model)
-  // let model = recompute_bindings_for_current_page(base_model)
-  // Connect debug websocket
-  let effect_modem =
-    modem.init(fn(uri) {
-      uri
-      |> UserNavigatedTo
-    })
-
-  // let #(model_nav, effect_nav) = update_navigation(model, uri)
-
-  // Set up global keyboard listener
-
-  // let subscribe_time =
-  //   effect.from(fn(dispatch) {
-  //     dispatch(RealtimeMsg(realtime.subscribe("time.seconds")))
-  //   })
-
-  // let subscribe_article_kv =
-  //   effect.from(fn(dispatch) {
-  //     dispatch(RealtimeMsg(realtime.kv_subscribe("article")))
-  //   })
-
-  // let request_article_list =
-  //   effect.from(fn(dispatch) { dispatch(RealtimeMsg(realtime.article_list())) })
-
+  // Use the same route initialization for a pasted URL and a client-side link.
+  let #(model, navigation) = update_navigation(base_model, uri)
+  let #(model, site_socket) = ensure_site_socket(model)
   #(
     model,
     effect.batch([
-      effect_modem,
-      effect.map(game.start(model.game), GameMsg),
+      modem.init(UserNavigatedTo),
+      navigation,
       site_socket,
-      // local_storage_effect,
-      // effect_nav,
       session.auth_check(AuthCheckResponse, model.base_uri),
-      // subscribe_time,
-      // subscribe_article_kv,
-      // request_article_list,
-      // key.setup(
-      //   should_prevent_keydown(model.chords_available),
-      //   KeyboardDown,
-      //   KeyboardUp,
-      // ),
       window_events.setup(WindowUnfocused),
-      // effect.map(rt_init, RealtimeMsg),
     ]),
   )
 }

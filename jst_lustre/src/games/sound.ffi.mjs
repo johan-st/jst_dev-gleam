@@ -1,16 +1,13 @@
 // Short, synthesized sounds. Only a user gesture can unlock browser audio.
 const preference = "hnefatafl.sound";
-let enabled = true;
 let audio;
 let landing = 0;
 
 export function sound_enabled() {
-  try { enabled = localStorage.getItem(preference) !== "off"; } catch {}
-  return enabled;
+  try { return localStorage.getItem(preference) !== "off"; } catch { return true; }
 }
 
 export function set_sound(on) {
-  enabled = on;
   try { localStorage.setItem(preference, on ? "on" : "off"); } catch {}
   if (on) {
     play("select");
@@ -43,7 +40,7 @@ function knock(ctx, at, pitch, volume) {
 }
 
 export function play(cue) {
-  if (!enabled || globalThis.document?.hidden || !globalThis.AudioContext) return;
+  if (globalThis.document?.hidden || !globalThis.AudioContext) return;
   if (!audio && globalThis.navigator?.userActivation?.hasBeenActive === false) return;
   try {
     audio ??= new AudioContext();

@@ -90,16 +90,12 @@ pub fn loading_state(
 
 // PAGE HEADERS ---------------------------------------------------------------
 
+const title_style = "bg-gradient-to-tr from-pink-800 via-pink-700 to-pink-500 bg-clip-text text-transparent text-3xl sm:text-4xl md:text-5xl font-light leading-tight mb-4 [overflow-wrap:anywhere]"
+
+/// Render a full page heading with optional supporting text.
 pub fn page_header(title: String, subtitle: Option(String)) -> Element(msg) {
   html.header([attr.class("py-12 md:py-16")], [
-    html.h1(
-      [
-        attr.class(
-          "bg-gradient-to-tr from-pink-800 via-pink-700 to-pink-500 bg-clip-text text-transparent text-3xl sm:text-4xl md:text-5xl font-light leading-tight mb-4",
-        ),
-      ],
-      [html.text(title)],
-    ),
+    html.h1([attr.class(title_style)], [html.text(title)]),
     case subtitle {
       Some(sub) ->
         html.p([attr.class("text-lg text-zinc-400 font-light italic mb-8")], [
@@ -110,16 +106,9 @@ pub fn page_header(title: String, subtitle: Option(String)) -> Element(msg) {
   ])
 }
 
+/// Use the same wrapping heading inside compact layouts and article previews.
 pub fn page_title(title: String, id: String) -> Element(msg) {
-  html.h1(
-    [
-      attr.id(id),
-      attr.class(
-        "h-[1.25em] bg-gradient-to-tr from-pink-800 via-pink-700 to-pink-500 bg-clip-text text-transparent text-3xl sm:text-4xl md:text-5xl font-light leading-tight mb-4",
-      ),
-    ],
-    [html.text(title)],
-  )
+  html.h1([attr.id(id), attr.class(title_style)], [html.text(title)])
 }
 
 // ERROR STATES ---------------------------------------------------------------
@@ -137,6 +126,24 @@ pub fn error_state(
   message: String,
   retry_action: Option(msg),
 ) -> Element(msg) {
+  let action = case retry_action {
+    Some(retry) -> button("Try Again", ColorTeal, ButtonStateNormal, retry)
+    None -> element_none()
+  }
+  error_panel(error_type, title, message, action)
+}
+
+/// Let a visitor sign in without losing the requested page.
+pub fn sign_in_required(action: String, sign_in: msg) -> Element(msg) {
+  error_panel(
+    ErrorPermission,
+    "Sign in required",
+    "Sign in to " <> action <> ".",
+    button_on_click("Sign In", ColorTeal, ButtonStateNormal, sign_in),
+  )
+}
+
+fn error_panel(error_type, title, message, action) {
   let icon = case error_type {
     ErrorNetwork -> "🌐"
     ErrorNotFound -> "🔍"
@@ -151,11 +158,7 @@ pub fn error_state(
         html.text(title),
       ]),
       html.p([attr.class("text-zinc-400 text-lg mb-8")], [html.text(message)]),
-      case retry_action {
-        Some(action) ->
-          button("Try Again", ColorTeal, ButtonStateNormal, action)
-        None -> element_none()
-      },
+      action,
     ]),
   ])
 }
@@ -175,6 +178,10 @@ pub fn button_menu(
   state: ButtonState,
   onclick: msg,
 ) -> Element(msg) {
+  button_menu_custom([html.text(text)], variant, state, onclick)
+}
+
+fn menu_style(variant: Color, state: ButtonState) -> attr.Attribute(msg) {
   let tailwind_classes = case variant, state {
     ColorNeutral, ButtonStateNormal ->
       "text-zinc-400 border-zinc-600 hover:bg-zinc-950/50 hover:text-zinc-300 hover:border-zinc-400 cursor-pointer"
@@ -219,20 +226,17 @@ pub fn button_menu(
       "text-zinc-400 border-zinc-600 opacity-50 cursor-not-allowed"
   }
 
-  html.button(
-    [
-      attr.class(
-        "block w-full text-left px-4 py-3 sm:py-2 text-sm transition-colors duration-200 border-l-2 -left-[1px] relative min-h-[44px] "
-        <> tailwind_classes,
-      ),
-      attr.disabled(case state {
-        ButtonStateNormal -> False
-        _ -> True
-      }),
-      mouse.on_mouse_down_no_right(onclick),
-    ],
-    [html.text(text)],
+  attr.class(
+    "block w-full text-left px-4 py-3 sm:py-2 text-sm transition-colors duration-200 border-l-2 -left-[1px] relative min-h-[44px] "
+    <> tailwind_classes,
   )
+}
+
+/// Internal link with the same appearance as a menu action.
+pub fn menu_link(text: String, variant: Color, href: String) -> Element(msg) {
+  html.a([menu_style(variant, ButtonStateNormal), attr.href(href)], [
+    html.text(text),
+  ])
 }
 
 /// Menu button with custom content (e.g., icons)
@@ -242,61 +246,12 @@ pub fn button_menu_custom(
   state: ButtonState,
   onclick: msg,
 ) -> Element(msg) {
-  let tailwind_classes = case variant, state {
-    ColorNeutral, ButtonStateNormal ->
-      "text-zinc-400 border-zinc-600 hover:bg-zinc-950/50 hover:text-zinc-300 hover:border-zinc-400 cursor-pointer"
-    ColorNeutral, ButtonStatePending ->
-      "text-zinc-400 border-zinc-600 opacity-70 cursor-wait sheen-neutral overflow-hidden relative"
-    ColorNeutral, ButtonStateDisabled ->
-      "text-zinc-400 border-zinc-600 opacity-50 cursor-not-allowed"
-
-    ColorPink, ButtonStateNormal ->
-      "text-pink-400 border-pink-600 hover:bg-pink-950/50 hover:text-pink-300 hover:border-pink-400 cursor-pointer"
-    ColorPink, ButtonStatePending ->
-      "text-pink-400 border-pink-600 opacity-70 cursor-wait sheen-pink overflow-hidden relative"
-    ColorPink, ButtonStateDisabled ->
-      "text-zinc-400 border-zinc-600 opacity-50 cursor-not-allowed"
-
-    ColorTeal, ButtonStateNormal ->
-      "text-teal-400 border-teal-600 hover:bg-teal-950/50 hover:text-teal-300 hover:border-teal-400 cursor-pointer"
-    ColorTeal, ButtonStatePending ->
-      "text-teal-400 border-teal-600 opacity-70 cursor-wait sheen-teal overflow-hidden relative"
-    ColorTeal, ButtonStateDisabled ->
-      "text-zinc-400 border-zinc-600 opacity-50 cursor-not-allowed"
-
-    ColorOrange, ButtonStateNormal ->
-      "text-orange-400 border-orange-600 hover:bg-orange-950/50 hover:text-orange-300 hover:border-orange-400 cursor-pointer"
-    ColorOrange, ButtonStatePending ->
-      "text-orange-400 border-orange-600  opacity-70 cursor-wait sheen-orange overflow-hidden relative"
-    ColorOrange, ButtonStateDisabled ->
-      "text-zinc-400 border-zinc-600 opacity-50 cursor-not-allowed"
-
-    ColorRed, ButtonStateNormal ->
-      "text-red-400 border-red-600 hover:bg-red-950/50 hover:text-red-300 hover:border-red-400 cursor-pointer"
-    ColorRed, ButtonStatePending ->
-      "text-red-400 border-red-600 opacity-70 cursor-wait sheen-red overflow-hidden relative"
-    ColorRed, ButtonStateDisabled ->
-      "text-zinc-400 border-zinc-600 opacity-50 cursor-not-allowed"
-
-    ColorGreen, ButtonStateNormal ->
-      "text-green-400 border-green-600 hover:bg-green-950/50 hover:text-green-300 hover:border-green-400 cursor-pointer"
-    ColorGreen, ButtonStatePending ->
-      "text-green-400 border-green-600 opacity-70 cursor-wait sheen-green overflow-hidden relative"
-    ColorGreen, ButtonStateDisabled ->
-      "text-zinc-400 border-zinc-600 opacity-50 cursor-not-allowed"
-  }
-
   html.button(
     [
-      attr.class(
-        "block w-full text-left px-4 py-3 sm:py-2 text-sm transition-colors duration-200 border-l-2 -left-[1px] relative min-h-[44px] "
-        <> tailwind_classes,
-      ),
-      attr.disabled(case state {
-        ButtonStateNormal -> False
-        _ -> True
-      }),
+      menu_style(variant, state),
+      attr.disabled(state != ButtonStateNormal),
       mouse.on_mouse_down_no_right(onclick),
+      mouse.keyboard_click(onclick),
     ],
     content,
   )
@@ -309,12 +264,10 @@ pub fn button(
   state: ButtonState,
   onmousedown: msg,
 ) -> Element(msg) {
-  render_button(
-    html.text(text),
-    variant,
-    state,
+  render_button(html.text(text), variant, state, [
     mouse.on_mouse_down_no_right(onmousedown),
-  )
+    attr.type_("button"),
+  ])
 }
 
 /// A standard action activated by a click, including keyboard activation.
@@ -324,7 +277,10 @@ pub fn button_on_click(
   state: ButtonState,
   onclick: msg,
 ) -> Element(msg) {
-  render_button(html.text(text), variant, state, event.on_click(onclick))
+  render_button(html.text(text), variant, state, [
+    event.on_click(onclick),
+    attr.type_("button"),
+  ])
 }
 
 /// Keep the submit guard and the sign-in button in sync.
@@ -356,12 +312,11 @@ pub fn login_failure_notice(failed: Bool) -> Element(msg) {
   ])
 }
 
-/// Use native click activation for both pointer and keyboard sign-in.
-pub fn login_button(state: ButtonState, submit: msg) -> Element(msg) {
-  let activate = case state {
+/// Submit the enclosing sign-in form by click or Enter.
+pub fn login_button(state: ButtonState) -> Element(msg) {
+  let busy = case state {
     ButtonStatePending -> attr.attribute("aria-busy", "true")
-    ButtonStateDisabled -> attr.none()
-    ButtonStateNormal -> event.on_click(submit)
+    _ -> attr.none()
   }
   // Both labels size the same grid cell so Cancel stays put during submission.
   let pending = state == ButtonStatePending
@@ -370,7 +325,7 @@ pub fn login_button(state: ButtonState, submit: msg) -> Element(msg) {
       login_label("Sign In", !pending),
       login_label("Signing in…", pending),
     ])
-  render_button(label, ColorTeal, state, activate)
+  render_button(label, ColorTeal, state, [busy, attr.type_("submit")])
 }
 
 fn login_label(text: String, visible: Bool) -> Element(msg) {
@@ -383,12 +338,7 @@ fn login_label(text: String, visible: Bool) -> Element(msg) {
   ])
 }
 
-fn render_button(
-  label: Element(msg),
-  variant: Color,
-  state: ButtonState,
-  activate: attr.Attribute(msg),
-) -> Element(msg) {
+fn button_style(variant: Color, state: ButtonState) -> String {
   let tailwind_classes = case variant, state {
     ColorNeutral, ButtonStateNormal ->
       "text-zinc-400 border-zinc-600 bg-zinc-500/10 hover:bg-zinc-950/50 hover:text-zinc-300 hover:border-zinc-400 cursor-pointer"
@@ -433,23 +383,78 @@ fn render_button(
       "text-zinc-400 border-zinc-600 bg-zinc-500/10 opacity-50 cursor-not-allowed"
   }
 
+  "px-4 py-3 sm:py-2 border-l-4 transition-colors duration-200 min-w-24 min-h-[44px] "
+  <> tailwind_classes
+}
+
+fn render_button(
+  label: Element(msg),
+  variant: Color,
+  state: ButtonState,
+  attributes: List(attr.Attribute(msg)),
+) -> Element(msg) {
   html.button(
     [
-      attr.class(
-        "px-4 py-3 sm:py-2 border-l-4 transition-colors duration-200 min-w-24 min-h-[44px] "
-        <> tailwind_classes,
-      ),
-      attr.disabled(case state {
-        ButtonStateNormal -> False
-        _ -> True
-      }),
-      activate,
+      attr.class(button_style(variant, state)),
+      attr.disabled(state != ButtonStateNormal),
+      ..attributes
     ],
     [label],
   )
 }
 
+/// Native form submission with the same states as a Lustre action.
+pub fn submit(text: String, color: Color, state: ButtonState) -> Element(msg) {
+  render_button(html.text(text), color, state, [attr.type_("submit")])
+}
+
+/// An internal link styled as an action, with an optional current-page marker.
+pub fn button_link(
+  text: String,
+  href: String,
+  color: Color,
+  current: Bool,
+) -> Element(msg) {
+  html.a(
+    [
+      attr.class(
+        "inline-flex items-center justify-center "
+        <> button_style(color, ButtonStateNormal),
+      ),
+      attr.href(href),
+      case current {
+        True -> attr.attribute("aria-current", "page")
+        False -> attr.none()
+      },
+    ],
+    [html.text(text)],
+  )
+}
+
 // FORMS ----------------------------------------------------------------------
+
+/// Handle keyboard and pointer submission with a single Lustre action.
+pub fn action_form(submit: msg, content: List(Element(msg))) -> Element(msg) {
+  html.form([event.on_submit(submit), attr.method("post")], content)
+}
+
+/// Submit the model's values through Lustre, retaining native validation and Enter.
+pub fn post_form(
+  action: String,
+  fields: List(#(String, String)),
+  submit: msg,
+  content: List(Element(msg)),
+) -> Element(msg) {
+  let hidden =
+    list.map(fields, fn(pair) {
+      let #(name, value) = pair
+      html.input([attr.type_("hidden"), attr.name(name), attr.value(value)])
+    })
+  html.form(
+    [attr.method("post"), attr.action(action), event.on_submit(submit)],
+    list.append(hidden, content),
+  )
+}
 
 pub fn form_input(
   label label: String,
@@ -482,35 +487,48 @@ pub fn form_input_with_focus(
   oninput oninput: fn(String) -> msg,
   focus_id focus_id: Option(String),
 ) -> Element(msg) {
+  input_field(label, focus_id, required, error, [
+    attr.type_(input_type),
+    attr.value(value),
+    attr.placeholder(placeholder),
+    event.on_input(oninput),
+  ])
+}
+
+fn field_style(error: Option(String)) -> attr.Attribute(msg) {
+  attr.class(case error {
+    Some(_) ->
+      "w-full bg-zinc-800 border-l-2 border-r border-t border-b border-zinc-600 pl-4 pr-4 py-4 sm:py-3 text-zinc-100 placeholder-zinc-500 transition-all duration-300 ease-out outline-none border-l-red-500 focus:border-l-red-400 focus:bg-red-500/5 focus:ring-2 focus:ring-red-400/30"
+    None ->
+      "w-full bg-zinc-800 border-l-2 border-r border-t border-b border-zinc-600 pl-4 pr-4 py-4 sm:py-3 text-zinc-100 placeholder-zinc-500 transition-all duration-300 ease-out outline-none border-l-teal-600 focus:border-l-teal-400 focus:bg-teal-500/5 focus:ring-2 focus:ring-teal-400/30"
+  })
+}
+
+fn field(
+  label: String,
+  id: Option(String),
+  required: Bool,
+  control: Element(msg),
+  error: Option(String),
+) -> Element(msg) {
   html.div([attr.class("mb-6")], [
-    html.label([attr.class("block text-sm font-semibold text-zinc-300 mb-3")], [
-      html.text(label),
-      case required {
-        True -> html.span([attr.class("text-red-400 ml-1")], [html.text("*")])
-        False -> element_none()
-      },
-    ]),
-    html.input(
-      list.append(
-        [
-          attr.class(case error {
-            Some(_) ->
-              "w-full bg-zinc-800 border-l-2 border-r border-t border-b border-zinc-600 pl-4 pr-4 py-4 sm:py-3 text-zinc-100 placeholder-zinc-500 transition-all duration-300 ease-out outline-none border-l-red-500 focus:border-l-red-400 focus:bg-red-500/5 focus:ring-2 focus:ring-red-400/30"
-            None ->
-              "w-full bg-zinc-800 border-l-2 border-r border-t border-b border-zinc-600 pl-4 pr-4 py-4 sm:py-3 text-zinc-100 placeholder-zinc-500 transition-all duration-300 ease-out outline-none border-l-teal-600 focus:border-l-teal-400 focus:bg-teal-500/5 focus:ring-2 focus:ring-teal-400/30"
-          }),
-          attr.type_(input_type),
-          attr.value(value),
-          attr.placeholder(placeholder),
-          attr.required(required),
-          event.on_input(oninput),
-        ],
-        case focus_id {
-          Some(id) -> [attr.id(id)]
-          None -> []
+    html.label(
+      [
+        attr.class("block text-sm font-semibold text-zinc-300 mb-3"),
+        case id {
+          Some(id) -> attr.for(id)
+          None -> attr.none()
         },
-      ),
+      ],
+      [
+        html.text(label),
+        case required {
+          True -> html.span([attr.class("text-red-400 ml-1")], [html.text("*")])
+          False -> element_none()
+        },
+      ],
     ),
+    control,
     case error {
       Some(error_msg) ->
         html.p(
@@ -523,6 +541,243 @@ pub fn form_input_with_focus(
       None -> element_none()
     },
   ])
+}
+
+fn input_field(
+  label: String,
+  id: Option(String),
+  required: Bool,
+  error: Option(String),
+  attributes: List(attr.Attribute(msg)),
+) -> Element(msg) {
+  let identifier = case id {
+    Some(id) -> attr.id(id)
+    None -> attr.attribute("aria-label", label)
+  }
+  field(
+    label,
+    id,
+    required,
+    html.input([
+      field_style(error),
+      identifier,
+      attr.required(required),
+      ..attributes
+    ]),
+    error,
+  )
+}
+
+/// Named field for native validation and autofill. Omit the handler for read-only values.
+pub fn form_field(
+  label: String,
+  id: String,
+  name: String,
+  kind: String,
+  required: Bool,
+  value: String,
+  on_input: Option(fn(String) -> msg),
+  attributes: List(attr.Attribute(msg)),
+) -> Element(msg) {
+  input_field(label, Some(id), required, None, [
+    attr.name(name),
+    attr.type_(kind),
+    attr.value(value),
+    case on_input {
+      Some(change) -> event.on_input(change)
+      None -> attr.readonly(True)
+    },
+    ..attributes
+  ])
+}
+
+/// A native dropdown with the shared field style and an opaque option palette.
+pub fn form_select(
+  label: String,
+  id: String,
+  name: String,
+  options: List(#(String, String)),
+  selected: String,
+  on_input: fn(String) -> msg,
+  attributes: List(attr.Attribute(msg)),
+) -> Element(msg) {
+  field(
+    label,
+    Some(id),
+    False,
+    dropdown(options, selected, on_input, [
+      field_style(None),
+      attr.attribute("data-ui", "select"),
+      attr.id(id),
+      attr.name(name),
+      ..attributes
+    ]),
+    None,
+  )
+}
+
+/// Compact picker for panels where a visible heading already explains the options.
+pub fn compact_select(
+  label: String,
+  options: List(#(String, String)),
+  selected: String,
+  on_input: fn(String) -> msg,
+) -> Element(msg) {
+  dropdown(options, selected, on_input, [
+    attr.class(
+      "w-full text-sm text-zinc-200 bg-zinc-800 border-l-4 border-zinc-600 p-2 focus:border-teal-400",
+    ),
+    attr.attribute("aria-label", label),
+  ])
+}
+
+fn dropdown(
+  options: List(#(String, String)),
+  selected: String,
+  on_input: fn(String) -> msg,
+  attributes: List(attr.Attribute(msg)),
+) -> Element(msg) {
+  html.select(
+    [event.on_input(on_input), ..attributes],
+    list.map(options, fn(pair) {
+      let #(value, text) = pair
+      html.option(
+        [
+          attr.class("bg-zinc-800 text-zinc-100"),
+          attr.value(value),
+          attr.selected(value == selected),
+        ],
+        text,
+      )
+    }),
+  )
+}
+
+/// Label a single choice, including the row and column when used in a table.
+pub fn checkbox(
+  label: String,
+  name: String,
+  value: String,
+  enabled: Bool,
+  checked: Bool,
+  on_check: fn(Bool) -> msg,
+) -> Element(msg) {
+  html.label(
+    [
+      attr.class(
+        "inline-flex min-w-[44px] min-h-[44px] justify-center items-center",
+      ),
+    ],
+    [
+      html.input([
+        attr.type_("checkbox"),
+        attr.name(name),
+        attr.value(value),
+        attr.attribute("aria-label", label),
+        attr.disabled(!enabled),
+        attr.checked(checked),
+        event.on_check(on_check),
+        attr.class(
+          "h-5 w-5 [color-scheme:dark] accent-teal-500 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:ring-2 focus-visible:ring-teal-400",
+        ),
+      ]),
+    ],
+  )
+}
+
+/// Accessible comparison table with a flexible first column and aligned choices.
+pub fn choice_table(
+  headings: #(String, String, String),
+  rows: List(#(String, Element(msg), Element(msg))),
+) -> Element(msg) {
+  let #(label, first, second) = headings
+  let column = fn(text, align) {
+    html.th(
+      [
+        attr.attribute("scope", "col"),
+        attr.class(align <> " py-3 font-semibold"),
+      ],
+      [html.text(text)],
+    )
+  }
+  html.table([attr.class("w-full text-sm text-zinc-300")], [
+    html.thead([], [
+      html.tr([], [
+        column(label, "text-left"),
+        column(first, "text-center"),
+        column(second, "text-center"),
+      ]),
+    ]),
+    html.tbody(
+      [],
+      list.map(rows, fn(row) {
+        let #(text, left, right) = row
+        html.tr([attr.class("border-t border-zinc-700")], [
+          html.th(
+            [
+              attr.attribute("scope", "row"),
+              attr.class(
+                "font-normal text-left py-3 pr-2 [overflow-wrap:anywhere]",
+              ),
+            ],
+            [html.text(text)],
+          ),
+          html.td([attr.class("text-center w-16 sm:w-24")], [left]),
+          html.td([attr.class("text-center w-20 sm:w-24")], [right]),
+        ])
+      }),
+    ),
+  ])
+}
+
+/// The model owns open. Enter and Space also activate the native summary.
+pub fn disclosure(
+  title: String,
+  style: Disclosure(msg),
+  open: Bool,
+  toggle: msg,
+  content: List(Element(msg)),
+) -> Element(msg) {
+  let click =
+    event.on("click", fn(ev) {
+      event.prevent_default(ev)
+      Ok(toggle)
+    })
+  let #(attributes, summary, children) = case style {
+    Plain(classes) -> #(
+      [attr.class(classes)],
+      html.summary([click], [html.text(title)]),
+      content,
+    )
+    WithBadge(badge) -> #(
+      [],
+      html.summary(
+        [
+          click,
+          attr.class(
+            "cursor-pointer text-lg font-semibold text-zinc-100 hover:text-pink-400 transition-colors break-words",
+          ),
+        ],
+        [
+          html.text(title),
+          html.span([attr.class("inline-flex flex-wrap ml-3 gap-2")], [badge]),
+        ],
+      ),
+      [html.div([attr.class("mt-4")], content)],
+    )
+  }
+  html.details([attr.open(open), ..attributes], [summary, ..children])
+}
+
+/// Plain keeps the game panel layout. WithBadge pairs a title with a count.
+pub type Disclosure(msg) {
+  Plain(String)
+  WithBadge(Element(msg))
+}
+
+/// Secondary text for form hints and long values such as email addresses.
+pub fn help_text(text: String) -> Element(msg) {
+  html.p([attr.class("text-sm text-zinc-400 break-words")], [html.text(text)])
 }
 
 /// Form textarea component with consistent styling
@@ -620,6 +875,7 @@ pub fn modal(
                   attr.class(
                     "text-zinc-400 hover:text-zinc-200 transition-colors text-2xl",
                   ),
+                  attr.type_("button"),
                   event.on_click(onclose),
                   attr.attribute("aria-label", "Close modal"),
                 ],
@@ -726,6 +982,25 @@ pub fn status_badge(text: String, variant: Color) -> Element(msg) {
       ),
     ],
     [html.text(text)],
+  )
+}
+
+/// Give a status badge a keyboard-accessible action when it is editable.
+pub fn status_action(
+  text: String,
+  variant: Color,
+  label: String,
+  action: msg,
+) -> Element(msg) {
+  html.button(
+    [
+      attr.type_("button"),
+      attr.class("cursor-pointer focus-visible:outline-teal-400"),
+      attr.title(label),
+      attr.attribute("aria-label", label),
+      event.on_click(action),
+    ],
+    [status_badge(text, variant)],
   )
 }
 

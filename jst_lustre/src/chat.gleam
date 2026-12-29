@@ -3,6 +3,7 @@ import gleam/dynamic/decode.{type Decoder}
 import gleam/int
 import gleam/json.{type Json}
 import gleam/option.{type Option, None, Some}
+import gleam/uri.{type Uri}
 import lustre/effect.{type Effect}
 import sync
 import utils/http
@@ -176,9 +177,12 @@ pub type ChatRequestMsg {
   ChatRequestFailed(String)
 }
 
-pub fn request_chat() -> Effect(ChatRequestMsg) {
+/// Send chat requests to this site's API, including its local development port.
+pub fn request_chat(base: Uri) -> Effect(ChatRequestMsg) {
+  let endpoint =
+    uri.Uri(..base, path: "/api/chat/request", query: None, fragment: None)
   http.post(
-    "/chat/request",
+    uri.to_string(endpoint),
     json.object([]),
     http.expect_json(chat_request_response_decoder(), fn(result) {
       case result {

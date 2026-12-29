@@ -7,11 +7,12 @@ spans without a JetStream stream or KV bucket.
 
 ## Debug dashboard
 
-After sign-in, open `/debug` for the embedded Phos view or `/dashboard`
-for the full page. All signed-in users see the same site-wide diagnostics.
-The server checks the session on the page, assets, searches and live
-stream, strips credentials before proxying and closes streams at token
-expiry. Dashboard requests do not create traces.
+Open `/debug` for the embedded Phos view or `/dashboard` for the full page.
+Both use the Lustre app. A signed-out dashboard link keeps its query during
+sign-in. With `phos.view`, Lustre loads the original Phos UI in a frame.
+The server checks the session and Scion grant on `/dashboard/frame`, assets,
+searches and live streams, strips credentials before proxying and closes
+streams at token expiry. Dashboard requests do not create traces.
 
 `PHOS_DASHBOARD` selects the backend. A restart applies changes.
 

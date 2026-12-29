@@ -6,6 +6,8 @@ import (
 	"slices"
 	"time"
 
+	"scion/opgrant"
+
 	"jst_dev/server/access"
 	rights "jst_dev/server/access/api"
 	"jst_dev/server/articles"
@@ -21,11 +23,37 @@ type Management struct {
 
 type permissionLookup func(context.Context, string) (whoAPI.Permissions, error)
 
+// Each adapter supplies the resource and the actual command it will dispatch.
+// Neither the browser nor the JWT supplies action names or proof material.
+type authorize func(r *http.Request, resource string, command []byte, actions ...string) error
+
+func (m Management) authorize(r *http.Request, resource string, command []byte, actions ...string) error {
+	id := userIDFromRequest(r)
+	exp, _ := r.Context().Value(sessionExpiryKey{}).(int64)
+	if id == "" || id == access.GameGuest || exp <= time.Now().Unix() || m.Users == nil || !m.Users.Active(r.Context(), id) {
+		return rights.ErrDenied
+	}
+	caller := opgrant.Principal{SubjectID: id, SessionExpiresAt: uint64(exp)}
+	return m.Grants.Authorize(r.Context(), caller, resource, command, actions...)
+}
+
+func (check authorize) require(w http.ResponseWriter, r *http.Request, resource string, command []byte, actions ...string) bool {
+	if userIDFromRequest(r) == "" {
+		http.Error(w, "Sign in required.", http.StatusUnauthorized)
+		return false
+	}
+	if err := check(r, resource, command, actions...); err != nil {
+		accessError(w, err)
+		return false
+	}
+	return true
+}
+
 func (m Management) permissions(ctx context.Context, id string) (whoAPI.Permissions, error) {
 	if m.Grants == nil {
 		return whoAPI.Permissions{}, nil
 	}
-	if !m.Users.Active(ctx, id) {
+	if m.Users == nil || id == access.GameGuest || !m.Users.Active(ctx, id) {
 		return nil, rights.ErrDenied
 	}
 	actions, err := m.Grants.Permissions(ctx, id)
@@ -56,24 +84,33 @@ func (lookup permissionLookup) current(next http.Handler) http.Handler {
 	})
 }
 
-// A publisher may change the publication timestamp alone. Changing live copy
-// also requires editing rights, and an author cannot edit already-live content.
-func canUpdateArticle(p whoAPI.Permissions, old, next articles.Article) bool {
-	edit := slices.Contains(p, rights.Edit)
-	publish := slices.Contains(p, rights.Publish)
-	if !publish && (old.PublishedAt != 0 || next.PublishedAt != 0) {
-		return false
+// Only a publication timestamp change can be made with Publish alone.
+func articleActions(old, next articles.Article) []string {
+	if old.PublishedAt == 0 && next.PublishedAt == 0 {
+		return []string{rights.Edit}
 	}
-	if edit {
-		return true
-	}
-	return publish && old.PublishedAt != next.PublishedAt && old.Title == next.Title &&
+	if old.PublishedAt != next.PublishedAt && old.Title == next.Title &&
 		old.Slug == next.Slug && old.Author == next.Author && old.Subtitle == next.Subtitle &&
-		old.Leading == next.Leading && old.Content == next.Content && slices.Equal(old.Tags, next.Tags)
+		old.Leading == next.Leading && old.Content == next.Content && slices.Equal(old.Tags, next.Tags) {
+		return []string{rights.Publish}
+	}
+	return []string{rights.Edit, rights.Publish}
 }
 
-// Keep long-running Phos streams tied to the live grant as well as JWT expiry.
-func recheckPhos(ctx context.Context, cancel context.CancelFunc, lookup permissionLookup, id string, interval time.Duration) {
+// Bound both long-lived feeds to session expiry and current acting authority.
+func streamContext(r *http.Request, check func(context.Context) error) (context.Context, context.CancelFunc) {
+	ctx := r.Context()
+	var cancel context.CancelFunc
+	if expiry, ok := ctx.Value(sessionExpiryKey{}).(int64); ok {
+		ctx, cancel = context.WithDeadline(ctx, time.Unix(expiry, 0))
+	} else {
+		ctx, cancel = context.WithCancel(ctx)
+	}
+	go recheckStream(ctx, cancel, check, 10*time.Second)
+	return ctx, cancel
+}
+
+func recheckStream(ctx context.Context, cancel context.CancelFunc, check func(context.Context) error, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -81,8 +118,7 @@ func recheckPhos(ctx context.Context, cancel context.CancelFunc, lookup permissi
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			p, err := lookup(ctx, id)
-			if err != nil || !slices.Contains(p, rights.ViewPhos) {
+			if err := check(ctx); err != nil {
 				cancel()
 				return
 			}

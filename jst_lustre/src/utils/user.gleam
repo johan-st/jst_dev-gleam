@@ -67,11 +67,11 @@ pub fn encode_user_update_me_request(req: UserUpdateMeRequest) -> String {
       #("password", json.string(new)),
     ]
     ChangeProfile(current, username, email) -> {
-      let fields = case username == current.username {
+      let fields = case username == "" || username == current.username {
         True -> []
         False -> [#("username", json.string(username))]
       }
-      case email == current.email {
+      case email == "" || email == current.email {
         True -> fields
         False -> [#("email", json.string(email)), ..fields]
       }
@@ -88,12 +88,24 @@ pub fn load_profile(
   base_uri: Uri,
   on_result: fn(String, Result(UserFull, http.HttpError)) -> msg,
 ) -> #(RemoteData(UserFull, http.HttpError), Effect(msg)) {
-  case state, session.subject(auth) {
-    NotInitialized, Some(id) -> #(
+  case
+    state,
+    session.subject(auth),
+    session.permission_any(auth, ["profile.read"])
+  {
+    NotInitialized, Some(id), True -> #(
       rd.to_pending(state, None),
       user_get(on_result(id, _), base_uri, id),
     )
-    _, _ -> #(state, effect.none())
+    NotInitialized, Some(id), False ->
+      case session.permission_any(auth, ["profile.edit", "profile.password"]) {
+        True -> #(
+          rd.to_loaded(state, UserFull(id, 0, "", "", [])),
+          effect.none(),
+        )
+        False -> #(state, effect.none())
+      }
+    _, _, _ -> #(state, effect.none())
   }
 }
 

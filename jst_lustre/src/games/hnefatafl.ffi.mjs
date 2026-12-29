@@ -31,8 +31,10 @@ export function create(side, created, failed) {
   current = request;
   post("session").then(() => post("create", { side })).then(({id}) => {
     if (request === current) created(id);
-  }).catch(() => {
-    if (request === current) failed("Could not start a game. Check your connection and try again.");
+  }).catch(error => {
+    if (request === current) failed(error.message === "access denied"
+      ? "Your role cannot create games."
+      : "Could not start a game. Check your connection and try again.");
   });
 }
 
@@ -65,6 +67,7 @@ export function connect(id, round, receive, delivered, status) {
         "already host": "This browser already holds the host’s seat. Open the link in a different browser or private window.",
         "seat taken": "Another player has already joined this game.",
         "private game": "This invitation is invalid. Ask the host for a new link.",
+        "access denied": "Your role cannot use this game invitation.",
       }[e.message];
       return message ? status(message) : retry();
     }
@@ -94,7 +97,6 @@ export function connect(id, round, receive, delivered, status) {
         room.move = undefined;
       }
       room.delay = 500;
-      try { localStorage.setItem("hnefatafl.last", id); } catch {}
       receive(data);
     };
     socket.onclose = () => {
@@ -112,6 +114,10 @@ export function acknowledge(id, round, ply) {
   if (current?.id === id && socket?.readyState === WebSocket.OPEN) {
     socket.send(JSON.stringify({ round, ply }));
   }
+}
+
+export function remember_room(id) {
+  try { localStorage.setItem("hnefatafl.last", id); } catch {}
 }
 
 export function last_room() {

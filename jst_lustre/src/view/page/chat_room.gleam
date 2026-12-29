@@ -1,78 +1,54 @@
 import chat.{type ChatMessage}
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import lustre/attribute as attr
+import gleam/string
 import lustre/element.{type Element}
-import lustre/element/html
 import sync
-import utils/mouse
 import view/ui
 
+/// Show only the selected room's messages from the shared chat subscription.
 pub fn view(
   room_id room_id: String,
-  messages sub_messages: sync.Subscription(ChatMessage),
+  messages messages: sync.Subscription(ChatMessage),
   user_name user_name: Option(String),
-  on_set_name on_set_name: fn(String) -> msg,
+  name_input input: String,
+  on_name_change on_change: fn(String) -> msg,
+  on_set_name on_join: msg,
 ) -> List(Element(msg)) {
-  let header = ui.page_title("Room: " <> room_id, "chat-room-title")
-
-  // Show name prompt if no name set
-  let name_prompt = case user_name {
-    None -> [
-      html.div(
-        [attr.class("mb-4 p-4 bg-yellow-100 rounded border border-yellow-300")],
-        [
-          html.p([attr.class("mb-2 text-yellow-800 font-medium")], [
-            html.text("Enter your name to join the chat:"),
-          ]),
-          html.input([
-            attr.class(
-              "w-full p-2 border border-yellow-300 rounded focus:outline-none focus:ring-2 focus:ring-yellow-500",
-            ),
-            attr.placeholder("Your name"),
-            attr.id("user-name-input"),
-          ]),
-          html.button(
-            [
-              attr.class(
-                "mt-2 bg-yellow-500 hover:bg-yellow-600 text-white px-4 py-2 rounded transition-colors",
-              ),
-              mouse.on_mouse_down_no_right(on_set_name("")),
-              // Will be updated with actual input value
-            ],
-            [html.text("Join Chat")],
+  let name = string.trim(input)
+  let join = case user_name {
+    None ->
+      ui.card("join-chat", [
+        ui.action_form(on_join, [
+          ui.form_input(
+            "Your name",
+            input,
+            "Your name",
+            "text",
+            True,
+            None,
+            on_change,
           ),
-        ],
-      ),
-    ]
-    Some(name) -> [
-      html.div(
-        [attr.class("mb-4 p-2 bg-green-100 rounded border border-green-300")],
-        [
-          html.p([attr.class("text-green-800")], [
-            html.text("Joined as: " <> name),
-          ]),
-        ],
-      ),
-    ]
-  }
-
-  let items =
-    sub_messages.data
-    |> list.map(fn(msg) {
-      ui.card(msg.id, [
-        html.div([], [
-          html.div([attr.class("text-sm text-zinc-400")], [
-            html.text("User: " <> msg.user_id),
-          ]),
-          html.p([attr.class("mt-1")], [html.text(msg.content)]),
+          ui.submit("Join Chat", ui.ColorTeal, case name {
+            "" -> ui.ButtonStateDisabled
+            _ -> ui.ButtonStateNormal
+          }),
         ]),
       ])
+    Some(joined) ->
+      ui.notice("Joined as " <> joined, ui.ColorGreen, False, None)
+  }
+  let items =
+    messages.data
+    |> list.filter(fn(message) { message.room_id == room_id })
+    |> list.map(fn(message) {
+      ui.card(message.id, [
+        ui.help_text("User " <> message.user_id),
+        ui.simple_paragraph(message.content),
+      ])
     })
-
   [
-    ui.flex_between(header, html.div([], [])),
-    ui.content_container(name_prompt),
-    ui.content_container(items),
+    ui.page_title("Chat room", "chat-room-title"),
+    ui.content_container([ui.help_text(room_id), join, ..items]),
   ]
 }

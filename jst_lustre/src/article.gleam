@@ -275,11 +275,12 @@ pub fn decoder() -> decode.Decoder(Article) {
       }),
   )
   use slug <- decode.field("slug", decode.string)
-  use revision <- decode.field("revision", decode.int)
+  // Go omits the zero revision on new drafts and empty article bodies.
+  use revision <- decode.optional_field("revision", 0, decode.int)
   use title <- decode.field("title", decode.string)
   use leading <- decode.field("leading", decode.string)
   use subtitle <- decode.field("subtitle", decode.string)
-  use content <- decode.field("content", decode.string)
+  use content <- decode.optional_field("content", "", decode.string)
 
   decode.success(ArticleV1(
     id: id,

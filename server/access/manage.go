@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"scion/opgrant"
+
 	"github.com/google/uuid"
 
 	"jst_dev/server/access/api"
@@ -25,6 +27,16 @@ type invite struct {
 
 // Directory lists grants and active invitations without credentials or link secrets.
 func (s *Store) Directory(ctx context.Context, actor string) (api.Directory, error) {
+	return s.directory(ctx, actor, false)
+}
+
+// ActionDirectory evaluates the viewer and, for user managers, each assigned
+// subject against the same snapshot. A role template alone is not proof.
+func (s *Store) ActionDirectory(ctx context.Context, actor string) (api.Directory, error) {
+	return s.directory(ctx, actor, true)
+}
+
+func (s *Store) directory(ctx context.Context, actor string, actions bool) (api.Directory, error) {
 	var d api.Directory
 	t, err := s.read(ctx)
 	if err != nil {
@@ -36,6 +48,10 @@ func (s *Store) Directory(ctx context.Context, actor string) (api.Directory, err
 		return d, api.ErrDenied
 	}
 	d.Revision, d.Roles = t.Revision, t.Roles
+	d.Delegations = t.delegations(ctx, actor, Catalog())
+	if actions {
+		d.GameGuests = t.actions(ctx, GameGuest)
+	}
 	d.Members = map[string]string{}
 	d.Custom = map[string]bool{}
 	d.Inactive = map[string]bool{}
@@ -44,12 +60,26 @@ func (s *Store) Directory(ctx context.Context, actor string) (api.Directory, err
 		d.Custom[name] = builtins[name].Name == ""
 	}
 	if manage {
+		if actions {
+			d.Effective = make(map[string]api.Role, len(t.Members))
+		}
 		for id, m := range t.Members {
 			if m.Grant == initialGrant {
 				d.Admin = id
 			}
 			d.Members[id] = m.Role
 			role := t.Roles[m.Role]
+			if actions {
+				if err := ctx.Err(); err != nil {
+					return api.Directory{}, err
+				}
+				if id != actor {
+					d.Effective[id] = api.Role{
+						Name: m.Role, Act: t.actions(ctx, id),
+						Delegate: t.delegations(ctx, id, role.Delegate),
+					}
+				}
+			}
 			if len(role.Act) > 0 {
 				d.Inactive[id] = !t.can(ctx, id, role.Act[0])
 			} else if len(role.Delegate) > 0 {
@@ -63,12 +93,17 @@ func (s *Store) Directory(ctx context.Context, actor string) (api.Directory, err
 			d.Invitations[id] = i.Invitation
 		}
 	}
-	for _, p := range Catalog() {
-		if t.mayGrant(ctx, actor, api.Role{Act: []string{p}}) {
-			d.Delegations = append(d.Delegations, p)
+	return d, ctx.Err()
+}
+
+func (t *transaction) delegations(ctx context.Context, id string, keys []string) []string {
+	var allowed []string
+	for _, key := range keys {
+		if t.mayGrant(ctx, id, api.Role{Act: []string{key}}) {
+			allowed = append(allowed, key)
 		}
 	}
-	return d, nil
+	return allowed
 }
 
 func (s *Store) begin(ctx context.Context, actor, action string, revision uint64) (*transaction, error) {
@@ -233,6 +268,12 @@ func (s *Store) Accept(ctx context.Context, token, email string, prepare func(id
 			return api.ErrInvite
 		}
 		id := uuid.NewString()
+		// The single-use link authenticates this invitation. Its issuer must
+		// still be able to invite and delegate the exact role at redemption.
+		issuer := opgrant.Principal{SubjectID: i.Issuer, SessionExpiresAt: uint64(i.Expires)}
+		if err = s.Authorize(ctx, issuer, id, []byte(i.ID), api.Invite); err != nil {
+			return api.ErrInvite
+		}
 		if err = t.assign(ctx, i.Issuer, id, i.Role); err != nil {
 			return api.ErrInvite
 		}

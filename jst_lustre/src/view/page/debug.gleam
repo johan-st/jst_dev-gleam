@@ -25,6 +25,32 @@ pub fn layout(auth: Session) -> String {
   }
 }
 
+/// Both Debug and direct links embed the original, protected Phos dashboard.
+pub fn phos_frame(auth: Session, query: Option(String)) -> Element(msg) {
+  case session.permission_any(auth, ["phos.view"]) {
+    False ->
+      ui.error_state(
+        ui.ErrorPermission,
+        "Access unavailable",
+        "Your account does not have permission to view Phos traces.",
+        None,
+      )
+    True -> {
+      let src = case query {
+        Some(query) -> "/dashboard/frame?" <> query
+        None -> "/dashboard/frame"
+      }
+      html.iframe([
+        attr.src(src),
+        attr.title("Phos trace dashboard"),
+        attr.class(
+          "block h-[80vh] min-h-[560px] w-full rounded-lg border border-zinc-700 bg-zinc-950",
+        ),
+      ])
+    }
+  }
+}
+
 /// Remove the frame itself on logout so the live connection closes.
 pub fn phos_panel(auth: Session) -> List(Element(msg)) {
   case session.permission_any(auth, ["phos.view"]) {
@@ -51,13 +77,7 @@ pub fn phos_panel(auth: Session) -> List(Element(msg)) {
             [html.text("Open in new tab ↗")],
           ),
         ]),
-        html.iframe([
-          attr.src("/dashboard"),
-          attr.title("Phos trace dashboard"),
-          attr.class(
-            "block h-[80vh] min-h-[560px] w-full rounded-lg border border-zinc-700 bg-zinc-950",
-          ),
-        ]),
+        phos_frame(auth, None),
       ]),
     ]
     False -> []

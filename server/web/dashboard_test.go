@@ -15,6 +15,7 @@ import (
 	"github.com/golang-jwt/jwt"
 	"github.com/johan-st/phos"
 
+	rights "jst_dev/server/access/api"
 	tracing "jst_dev/server/phos/api"
 	whoAPI "jst_dev/server/who/api"
 )
@@ -40,11 +41,11 @@ func dashboardTestHandler(t *testing.T, upstream *httptest.Server) http.Handler 
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	dashboardRoutes(mux, target, func(_ context.Context, id string) (whoAPI.Permissions, error) {
-		if id == "viewer" {
-			return whoAPI.Permissions{"phos.view"}, nil
+	dashboardRoutes(mux, target, func(r *http.Request, resource string, data []byte, actions ...string) error {
+		if userIDFromRequest(r) == "viewer" && resource == "phos" && string(data) == r.URL.RequestURI() && len(actions) == 1 && actions[0] == rights.ViewPhos {
+			return nil
 		}
-		return whoAPI.Permissions{}, nil
+		return rights.ErrDenied
 	})
 	ctx := tracing.WithExporter(t.Context(), &phos.NoopExporter{})
 	return tracing.HTTP(ctx, mux, cors(nil, authJwt(dashboardTestSecret, mux)))
@@ -73,7 +74,7 @@ func TestDashboardRequiresLogin(t *testing.T) {
 		dashboardCookie(t, "", audience, exp),
 		dashboardCookie(t, "viewer", audience, time.Now().Unix()-10),
 	}
-	paths := []string{"/dashboard", "/dashboard/assets/dashboard.js", "/dashboard/assets/dashboard.css", "/dashboard/search?window=60000", "/dashboard/metadata", "/dashboard/stream", "/dashboard/trace?trace_id=abc", "/dashboard/live", "/dashboard/live/close?connection_id=test", "/dashboard/spans"}
+	paths := []string{"/dashboard/frame", "/dashboard/frame?trace_id=abc", "/dashboard/assets/dashboard.js", "/dashboard/assets/dashboard.css", "/dashboard/search?window=60000", "/dashboard/metadata", "/dashboard/stream", "/dashboard/trace?trace_id=abc", "/dashboard/live", "/dashboard/live/close?connection_id=test", "/dashboard/spans"}
 	request := func(path string, c *http.Cookie) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodGet, path, nil)
 		if c != nil {
@@ -105,7 +106,8 @@ func TestDashboardRequiresLogin(t *testing.T) {
 		t.Fatal("unauthenticated requests reached Phos")
 	}
 	for _, p := range paths {
-		if w := request(p, valid); w.Code != 200 || w.Body.String() != p {
+		want := strings.Replace(p, "/dashboard/frame", "/dashboard", 1)
+		if w := request(p, valid); w.Code != 200 || w.Body.String() != want {
 			t.Fatalf("%s returned %d %q", p, w.Code, w.Body.String())
 		}
 	}

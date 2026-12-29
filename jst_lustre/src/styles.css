@@ -2,6 +2,41 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Native menus can otherwise composite the translucent focus color on white. */
+select[data-ui="select"] { color-scheme: dark; cursor: pointer; }
+select[data-ui="select"]:disabled { @apply cursor-not-allowed text-zinc-400; }
+
+@supports (appearance: base-select) {
+  select[data-ui="select"],
+  select[data-ui="select"]::picker(select) {
+    appearance: base-select;
+    border-radius: 0;
+  }
+  select[data-ui="select"]::picker(select) {
+    @apply bg-zinc-800 text-zinc-100 border border-zinc-600 shadow-lg;
+    margin-block: 0.25rem;
+    max-height: min(18rem, 45vh);
+  }
+  select[data-ui="select"] option {
+    @apply min-h-[44px] px-4 py-2 border-l-2 border-transparent cursor-pointer;
+    overflow-wrap: anywhere;
+  }
+  select[data-ui="select"] option::checkmark {
+    order: 1;
+    margin-inline-start: auto;
+  }
+  select[data-ui="select"] option:is(:hover, :focus-visible) {
+    @apply bg-zinc-700 text-zinc-100 border-teal-400;
+  }
+  select[data-ui="select"] option:checked {
+    @apply bg-teal-950 text-teal-300 border-teal-400;
+  }
+  select[data-ui="select"] option:focus-visible {
+    outline: 2px solid theme(colors.teal.400);
+    outline-offset: -2px;
+  }
+}
+
 /* Hnefatafl */
 .hf-link {
   @apply text-pink-500 hover:text-pink-400 underline decoration-pink-500/30 hover:decoration-pink-400 underline-offset-2 transition-colors duration-200;

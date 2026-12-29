@@ -5,7 +5,7 @@ import view/ui
 
 fn render(username: String, password: String, loading: Bool) -> String {
   ui.login_button_state(username, password, loading)
-  |> ui.login_button(Nil)
+  |> ui.login_button
   |> element.to_string
 }
 
@@ -35,6 +35,7 @@ pub fn pending_and_retry_test() {
   ui.login_button_state("", "", True) |> should.equal(ui.ButtonStatePending)
 
   let ready = render("user", "pass", False)
+  ready |> string.contains("type=\"submit\"") |> should.be_true
   ready |> string.contains("Sign In") |> should.be_true
   ready |> string.contains("disabled") |> should.be_false
   ready |> string.contains("aria-busy") |> should.be_false

@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
-	"slices"
 	"time"
 
 	rights "jst_dev/server/access/api"
@@ -15,14 +14,17 @@ import (
 
 type sessionExpiryKey struct{}
 
-// The Phos UI uses absolute /dashboard paths for its assets, links and SSE.
-// Register the entire subtree outside application tracing to preserve
-// http.Flusher and prevent each update from generating its own traces.
-func dashboardRoutes(mux *http.ServeMux, upstream *url.URL, lookup permissionLookup) {
+// Only the embedded Phos document, its assets and data go through this proxy.
+// The top-level /dashboard link belongs to Lustre.
+func dashboardRoutes(mux *http.ServeMux, upstream *url.URL, check authorize) {
 	var proxy *httputil.ReverseProxy
 	if upstream != nil {
 		proxy = &httputil.ReverseProxy{
 			Rewrite: func(p *httputil.ProxyRequest) {
+				if p.In.URL.Path == "/dashboard/frame" {
+					p.Out.URL.Path = "/dashboard"
+					p.Out.URL.RawPath = ""
+				}
 				p.SetURL(upstream)
 				// Never pass session cookies, authorization or forwarding headers.
 				p.Out.Header = make(http.Header)
@@ -58,24 +60,20 @@ func dashboardRoutes(mux *http.ServeMux, upstream *url.URL, lookup permissionLoo
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		permissions, err := lookup(r.Context(), user.ID)
-		if err != nil {
-			accessError(w, err)
-			return
+		operation := func(ctx context.Context) error {
+			return check(r.WithContext(ctx), "phos", []byte(r.URL.RequestURI()), rights.ViewPhos)
 		}
-		if !slices.Contains(permissions, rights.ViewPhos) {
-			accessError(w, rights.ErrDenied)
+		if err := operation(r.Context()); err != nil {
+			accessError(w, err)
 			return
 		}
 		if proxy == nil {
 			http.Error(w, "Phos dashboard is unavailable.", http.StatusServiceUnavailable)
 			return
 		}
-		ctx, cancel := context.WithDeadline(r.Context(), time.Unix(expiry, 0))
+		ctx, cancel := streamContext(r, operation)
 		defer cancel()
-		go recheckPhos(ctx, cancel, lookup, user.ID, 10*time.Second)
 		proxy.ServeHTTP(w, r.WithContext(ctx))
 	})
-	mux.Handle("GET /dashboard", guard)
 	mux.Handle("GET /dashboard/", guard)
 }

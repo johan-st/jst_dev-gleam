@@ -4,14 +4,26 @@ package api
 import "errors"
 
 const (
-	Create      = "articles.create"
-	Edit        = "articles.edit"
-	Publish     = "articles.publish"
-	Delete      = "articles.delete"
-	ViewPhos    = "phos.view"
-	ManageRoles = "roles.manage"
-	Invite      = "users.invite"
-	ManageUsers = "users.manage"
+	Create          = "articles.create"
+	Edit            = "articles.edit"
+	Publish         = "articles.publish"
+	Delete          = "articles.delete"
+	GameCreate      = "hnefatafl.create"
+	GameJoin        = "hnefatafl.join"
+	GameLive        = "hnefatafl.live"
+	GameMove        = "hnefatafl.move"
+	GameRematch     = "hnefatafl.rematch"
+	GameWatch       = "hnefatafl.watch"
+	ViewPhos        = "phos.view"
+	ProfileEdit     = "profile.edit"
+	ProfilePassword = "profile.password"
+	ProfileRead     = "profile.read"
+	ManageRoles     = "roles.manage"
+	URLCreate       = "urls.create"
+	URLDelete       = "urls.delete"
+	URLEdit         = "urls.edit"
+	Invite          = "users.invite"
+	ManageUsers     = "users.manage"
 )
 
 var (
@@ -35,11 +47,14 @@ type Invitation struct {
 
 // Directory is the caller's view of assignments and pending invitations.
 type Directory struct {
-	Revision             uint64
-	Admin                string
-	Roles                map[string]Role
-	Members              map[string]string
+	Revision uint64
+	Admin    string
+	Roles    map[string]Role
+	Members  map[string]string
+	// Effective contains current grants by subject only on the actions screen.
+	Effective            map[string]Role
 	Inactive, Custom     map[string]bool
 	Invitations          map[string]Invitation
 	Actions, Delegations []string
+	GameGuests           []string
 }

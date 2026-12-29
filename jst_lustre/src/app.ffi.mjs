@@ -1,5 +1,75 @@
 import { Ok, Error } from "./gleam.mjs";
 
+let pressedAnchor
+
+// Return a route only on primary press. Modem still handles keyboard clicks
+// and history. Let the browser open modified clicks in a separate tab.
+export function pressed_link(event) {
+    const previous = pressedAnchor
+    pressedAnchor = undefined
+    const link = event.target.closest?.("a[href], [data-route]")
+    if (!link || link.target || link.hasAttribute("download")) return ""
+    const href = link.getAttribute("href") || link.dataset.route
+    if (!href || !URL.canParse(href, location.href)) return ""
+    const target = new URL(href, location.href)
+    if (target.origin !== location.origin) return ""
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+        event.stopPropagation()
+        return ""
+    }
+    if (event.type === "click") {
+        // A fast click can arrive before the queued Modem push updates the URL.
+        if ((event.detail && previous === link) || (target.href === location.href && !target.hash)) {
+            event.preventDefault()
+            event.stopPropagation()
+        }
+        return ""
+    }
+    if (target.hash || !href.startsWith("/")) return ""
+    pressedAnchor = link
+    return target.pathname + target.search
+}
+
+// A private feed lives only while Users & roles is open. The browser
+// reconnects on transport interruption and receives a fresh projection.
+let directory
+export function stop_access() {
+    directory?.close()
+    directory = undefined
+}
+export function watch_access(tab, receive, failed) {
+    stop_access()
+    const source = new EventSource("/admin/users/live?tab=" + encodeURIComponent(tab))
+    directory = source
+    source.onmessage = event => receive(event.data)
+    source.addEventListener("denied", () => {
+        source.close()
+        failed(true)
+    })
+    source.onerror = () => {
+        if (source.readyState === EventSource.CLOSED) failed(false)
+    }
+}
+
+// A pasted invitation can change only the fragment of an already-open page.
+export function strip_invite() {
+    if (location.hash) history.replaceState(null, "", "/join")
+}
+
+// Report clipboard failures so a read-only field can still be copied by hand.
+export async function copy_field(id, value, done) {
+    const field = document.getElementById(id)
+    if (!field) return done(false)
+    try {
+        await navigator.clipboard.writeText(value)
+        done(true)
+    } catch {
+        field.focus()
+        field.select()
+        done(false)
+    }
+}
+
 /**
  * Stores a string value in the browser's local storage under the specified key.
  *

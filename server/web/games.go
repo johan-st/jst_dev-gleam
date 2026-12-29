@@ -8,15 +8,20 @@ import (
 	"encoding/base32"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"mime"
 	"net/http"
 	"strconv"
 	"sync"
 	"time"
 
+	"scion/opgrant"
+
 	"github.com/gorilla/websocket"
 	"github.com/nats-io/nats.go"
 
+	"jst_dev/server/access"
+	rights "jst_dev/server/access/api"
 	"jst_dev/server/games/hnefatafl/api"
 	"jst_dev/server/games/hnefatafl/rules"
 )
@@ -116,24 +121,40 @@ func (u *gameUpdates) listen(id string) (*gameListener, func()) {
 	}
 }
 
-func gameRoutes(mux *http.ServeMux, nc *nats.Conn) error {
+// A signed-in account must use its own grants. For guests, the command binds
+// the server-derived game session hash. The game still owns seats and rules.
+func (m Management) authorizeGame(r *http.Request, id string, data []byte, actions ...string) error {
+	if sessionValue(r, gameCookie) == "" {
+		return rights.ErrDenied
+	}
+	if userIDFromRequest(r) != "" {
+		return m.authorize(r, id, data, actions...)
+	}
+	if cookie, err := r.Cookie(cookieAuth); err == nil && cookie.Value != "" {
+		return rights.ErrDenied
+	}
+	guest := opgrant.Principal{SubjectID: access.GameGuest, SessionExpiresAt: uint64(time.Now().Unix()) + opgrant.MaxAgeSeconds}
+	return m.Grants.Authorize(r.Context(), guest, id, data, actions...)
+}
+
+func gameRoutes(mux *http.ServeMux, nc *nats.Conn, check authorize) error {
 	updates := &gameUpdates{listeners: make(map[string]map[*gameListener]struct{})}
 	if _, err := nc.Subscribe(api.Updates("*"), updates.notify); err != nil {
 		return err
 	}
-	mux.HandleFunc("POST "+gamePath+"session", gamePost(nc, "session"))
-	mux.HandleFunc("POST "+gamePath+"create", gamePost(nc, api.Create))
-	mux.HandleFunc("POST "+gamePath+"{id}/join", gamePost(nc, api.Join))
-	mux.HandleFunc("POST "+gamePath+"{id}/watch", gamePost(nc, "watch"))
-	mux.HandleFunc("POST "+gamePath+"{id}/move", gamePost(nc, api.Move))
-	mux.HandleFunc("POST "+gamePath+"{id}/rematch", gamePost(nc, api.Rematch))
+	mux.HandleFunc("POST "+gamePath+"session", gamePost(nc, "session", check))
+	mux.HandleFunc("POST "+gamePath+"create", gamePost(nc, api.Create, check))
+	mux.HandleFunc("POST "+gamePath+"{id}/join", gamePost(nc, api.Join, check))
+	mux.HandleFunc("POST "+gamePath+"{id}/watch", gamePost(nc, "watch", check))
+	mux.HandleFunc("POST "+gamePath+"{id}/move", gamePost(nc, api.Move, check))
+	mux.HandleFunc("POST "+gamePath+"{id}/rematch", gamePost(nc, api.Rematch, check))
 	mux.HandleFunc("GET "+gamePath+"{id}/live", func(w http.ResponseWriter, r *http.Request) {
-		gameSocket(w, r, nc, updates)
+		gameSocket(w, r, nc, updates, check)
 	})
 	return nil
 }
 
-func gamePost(nc *nats.Conn, op string) http.HandlerFunc {
+func gamePost(nc *nats.Conn, op string, check authorize) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
@@ -170,7 +191,12 @@ func gamePost(nc *nats.Conn, op string) http.HandlerFunc {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 		req := api.Request{ID: r.PathValue("id"), Principal: digest(session)}
-		result, err := callGame(ctx, nc, op, session, &req, input)
+		result, err := callGame(r.WithContext(ctx), nc, op, session, &req, input, check)
+		if errors.Is(err, rights.ErrDenied) {
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(api.Response{Error: "access denied"})
+			return
+		}
 		if err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -198,7 +224,17 @@ func gamePost(nc *nats.Conn, op string) http.HandlerFunc {
 
 // Check the seat and watch token separately. A player invitation can never be
 // used to watch an occupied game, even if somebody saved the original link.
-func callGame(ctx context.Context, nc *nats.Conn, op, session string, req *api.Request, input gameCommand) (api.Response, error) {
+func callGame(r *http.Request, nc *nats.Conn, op, session string, req *api.Request, input gameCommand, check authorize) (api.Response, error) {
+	dispatch := func(action string) (api.Response, error) {
+		data, err := json.Marshal(req)
+		if err != nil {
+			return api.Response{}, err
+		}
+		if err := check(r, req.ID, data, action); err != nil {
+			return api.Response{}, err
+		}
+		return api.Call(r.Context(), nc, op, *req)
+	}
 	switch op {
 	case api.Create:
 		req.Side = input.Side
@@ -210,7 +246,7 @@ func callGame(ctx context.Context, nc *nats.Conn, op, session string, req *api.R
 			req.ID = base32.StdEncoding.EncodeToString(id[:])
 			req.InviteHash = digest(linkToken(session, req.ID, "join"))
 			req.WatchHash = digest(linkToken(session, req.ID, "watch"))
-			response, err := api.Call(ctx, nc, op, *req)
+			response, err := dispatch(rights.GameCreate)
 			if err != nil || response.Error != "room exists" {
 				return response, err
 			}
@@ -218,16 +254,20 @@ func callGame(ctx context.Context, nc *nats.Conn, op, session string, req *api.R
 		return api.Response{Error: "service unavailable"}, nil
 	case api.Join:
 		req.InviteHash = digest(input.Token)
+		return dispatch(rights.GameJoin)
 	case "watch":
 		op = api.Get
 		req.WatchHash = digest(input.Token)
+		return dispatch(rights.GameWatch)
 	case api.Move:
 		req.Round = input.Round
 		req.CommandID, req.ExpectedMove, req.Move = input.CommandID, input.ExpectedMove, input.Move
+		return dispatch(rights.GameMove)
 	case api.Rematch:
 		req.Round, req.Action, req.RematchVersion = input.Round, input.Action, input.RematchVersion
+		return dispatch(rights.GameRematch)
 	}
-	return api.Call(ctx, nc, op, *req)
+	return api.Response{}, rights.ErrDenied
 }
 
 type gameSnapshot struct {
@@ -306,7 +346,7 @@ func (f *gameFeed) refresh(ctx context.Context) bool {
 
 // Subscribe before reading the initial snapshot so a concurrent commit is
 // either included or queued. Reconcile periodically after missed NATS signals.
-func gameSocket(w http.ResponseWriter, r *http.Request, nc *nats.Conn, updates *gameUpdates) {
+func gameSocket(w http.ResponseWriter, r *http.Request, nc *nats.Conn, updates *gameUpdates, check authorize) {
 	id := r.PathValue("id")
 	round := 0
 	if value := r.URL.Query().Get("round"); value != "" {
@@ -322,13 +362,26 @@ func gameSocket(w http.ResponseWriter, r *http.Request, nc *nats.Conn, updates *
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
+	req := api.Request{ID: id, Round: round, Principal: digest(session), WatchHash: digest(sessionValue(r, "jst_watch"))}
+	data, err := json.Marshal(req)
+	if err != nil {
+		accessError(w, err)
+		return
+	}
+	operation := func(ctx context.Context) error {
+		return check(r.WithContext(ctx), id, data, rights.GameLive)
+	}
+	if err := operation(r.Context()); err != nil {
+		accessError(w, err)
+		return
+	}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
 	defer conn.Close()
 	conn.SetReadLimit(512)
-	ctx, cancel := context.WithCancel(r.Context())
+	ctx, cancel := streamContext(r, operation)
 	defer cancel()
 	received := make(chan gameReceipt)
 	go func() {
@@ -347,14 +400,24 @@ func gameSocket(w http.ResponseWriter, r *http.Request, nc *nats.Conn, updates *
 	}()
 	feed := gameFeed{
 		conn: conn, nc: nc, session: session,
-		req: api.Request{ID: id, Round: round, Principal: digest(session), WatchHash: digest(sessionValue(r, "jst_watch"))},
+		req: req,
 	}
 	listener, unlisten := updates.listen(id)
 	defer unlisten()
-	feed.run(ctx, listener, received)
+	verifyReceipt := func(receipt gameReceipt) error {
+		command, err := json.Marshal(struct {
+			Room    api.Request
+			Receipt gameReceipt
+		}{req, receipt})
+		if err != nil {
+			return err
+		}
+		return check(r.WithContext(ctx), id, command, rights.GameLive)
+	}
+	feed.run(ctx, listener, received, verifyReceipt)
 }
 
-func (f *gameFeed) run(ctx context.Context, listener *gameListener, received <-chan gameReceipt) {
+func (f *gameFeed) run(ctx context.Context, listener *gameListener, received <-chan gameReceipt, verifyReceipt func(gameReceipt) error) {
 	if !f.refresh(ctx) {
 		return
 	}
@@ -368,6 +431,9 @@ func (f *gameFeed) run(ctx context.Context, listener *gameListener, received <-c
 		case receipt := <-received:
 			if receipt == acknowledged || !f.snapshot.matchesReceipt(receipt, false) {
 				continue
+			}
+			if err := verifyReceipt(receipt); err != nil {
+				return
 			}
 			update := api.Update{Round: receipt.Round, Ply: receipt.Ply, Delivered: true}
 			data, err := json.Marshal(update)

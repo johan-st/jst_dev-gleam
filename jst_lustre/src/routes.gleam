@@ -1,4 +1,5 @@
 import gleam/list
+import gleam/option.{type Option, None, Some}
 import gleam/uri.{type Uri}
 
 pub type Route {
@@ -27,9 +28,12 @@ pub type Route {
 
   // PROFILE
   Profile
+  Access(tab: String)
+  Join
 
   // DEBUG
   Debug
+  Dashboard(query: Option(String))
 
   /// It's good practice to store whatever `Uri` we failed to match in case we
   /// want to log it or hint to the user that maybe they made a typo.
@@ -47,6 +51,23 @@ fn drop_trailing_empty(segs: List(String)) -> List(String) {
         _ -> segs
       }
     }
+  }
+}
+
+fn access_tab(uri: Uri) -> String {
+  case uri.query {
+    Some(query) ->
+      case uri.parse_query(query) {
+        Ok(fields) ->
+          case list.key_find(fields, "tab") {
+            Ok("roles") -> "roles"
+            Ok("invites") -> "invites"
+            Ok("actions") -> "actions"
+            _ -> "people"
+          }
+        Error(_) -> "people"
+      }
+    _ -> "people"
   }
 }
 
@@ -68,7 +89,10 @@ pub fn from_uri(uri: Uri) -> Route {
     ["ui-components"] -> UiComponents
     ["push-me"] -> Notifications
     ["profile"] -> Profile
+    ["admin", "users"] -> Access(access_tab(uri))
+    ["join"] | ["join", "accept"] -> Join
     ["debug"] -> Debug
+    ["dashboard"] -> Dashboard(uri.query)
     _ -> NotFound(uri)
   }
 }
@@ -91,7 +115,11 @@ pub fn to_string(route: Route) -> String {
     UiComponents -> "/ui-components"
     Notifications -> "/push-me"
     Profile -> "/profile"
+    Access(tab) -> "/admin/users?tab=" <> tab
+    Join -> "/join"
     Debug -> "/debug"
+    Dashboard(None) -> "/dashboard"
+    Dashboard(Some(query)) -> "/dashboard?" <> query
     NotFound(uri) -> "/404?uri=" <> uri.to_string(uri)
   }
 }

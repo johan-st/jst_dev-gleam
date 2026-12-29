@@ -2,6 +2,7 @@ import article.{type Article}
 import chat
 import gleam/dict
 import gleam/list
+import gleam/option.{type Option}
 import gleam/uri.{type Uri}
 import routes.{type Route}
 import session.{type Session}
@@ -50,9 +51,12 @@ pub type Page {
 
   // Profile
   PageProfile(session_authenticated: session.SessionAuthenticated)
+  PageAccess(tab: String)
+  PageJoin
 
   // Debug
   PageDebug
+  PageDashboard(query: Option(String))
 
   // Error states  
   PageError(error: PageError)
@@ -60,10 +64,7 @@ pub type Page {
   // Static page
   PageAbout
   PageNotFound(requested_uri: Uri)
-  PageDjotDemo(
-    session_authenticated: session.SessionAuthenticated,
-    content: String,
-  )
+  PageDjotDemo(session_authenticated: session.SessionAuthenticated)
 }
 
 // Consolidated error types
@@ -71,7 +72,7 @@ pub type PageError {
   ArticleNotFound(slug: String, available_slugs: List(String))
   ArticleEditNotFound(id: String)
   HttpError(error: HttpError, context: String)
-  AuthenticationRequired(attempted_action: String)
+  AuthenticationRequired(route: Route, attempted_action: String)
   Other(msg: String)
 }
 
@@ -120,15 +121,15 @@ pub fn to_uri(page: Page) -> Uri {
       let assert Ok(uri) = uri.parse("/notifications")
       uri
     }
+    PageAccess(tab) -> routes.to_uri(routes.Access(tab))
+    PageJoin -> routes.to_uri(routes.Join)
     PageProfile(_) -> {
       let assert Ok(uri) = uri.parse("/profile")
       uri
     }
 
-    PageDebug -> {
-      let assert Ok(uri) = uri.parse("/debug")
-      uri
-    }
+    PageDebug -> routes.to_uri(routes.Debug)
+    PageDashboard(query) -> routes.to_uri(routes.Dashboard(query))
 
     PageError(error) -> {
       case error {
@@ -144,10 +145,7 @@ pub fn to_uri(page: Page) -> Uri {
           let assert Ok(uri) = uri.parse("/")
           uri
         }
-        AuthenticationRequired(_) -> {
-          let assert Ok(uri) = uri.parse("/")
-          uri
-        }
+        AuthenticationRequired(route, _) -> routes.to_uri(route)
         Other(_) -> {
           let assert Ok(uri) = uri.parse("/")
           uri
@@ -162,7 +160,7 @@ pub fn to_uri(page: Page) -> Uri {
     PageGames -> routes.to_uri(routes.Games)
     PageHnefatafl(room) -> routes.to_uri(routes.Hnefatafl(room))
     PageNotFound(requested_uri) -> requested_uri
-    PageDjotDemo(_, _) -> {
+    PageDjotDemo(_) -> {
       let assert Ok(uri) = uri.parse("/djot-demo")
       uri
     }
@@ -184,8 +182,7 @@ pub fn from_route(
     routes.Hnefatafl(room) -> PageHnefatafl(room)
     routes.Articles -> {
       case articles.state {
-        sync.NotInitialized -> PageError(Other("articles not initialized"))
-        sync.Connecting -> PageError(Other("articles connecting"))
+        sync.NotInitialized | sync.Connecting -> Loading(route)
         sync.CatchingUp -> PageArticleList(False, [], session)
         sync.InSync -> {
           let articles_list = articles.data |> dict.values()
@@ -200,75 +197,72 @@ pub fn from_route(
       case find_article_by_slug(articles_list, slug) {
         Ok(article) -> PageArticle(article, session)
         Error(_) ->
-          PageError(ArticleNotFound(slug, articles.data |> dict.keys()))
+          case articles.state {
+            sync.InSync -> PageError(ArticleNotFound(slug, dict.keys(articles.data)))
+            sync.KVError(error) -> PageError(Other(error))
+            _ -> Loading(route)
+          }
       }
     }
     routes.ArticleEdit(id) -> {
-      case articles.data |> dict.get(id) {
+      use auth <- signed_in(session, route, "edit this article")
+      case dict.get(articles.data, id) {
         Ok(article) -> {
-          case session {
-            session.Authenticated(session_auth) ->
-              PageArticleEdit(article, session_auth)
-            session.Unauthenticated ->
-              PageError(AuthenticationRequired("edit article"))
-            session.Pending -> PageError(AuthenticationRequired("edit article"))
-          }
+          // Direct links can receive their first article after navigation.
+          let #(editable, _) = article.with_draft(article)
+          PageArticleEdit(editable, auth)
         }
-        Error(_) -> PageError(ArticleEditNotFound(id))
+        Error(_) ->
+          case articles.state {
+            sync.InSync -> PageError(ArticleEditNotFound(id))
+            sync.KVError(error) -> PageError(Other(error))
+            _ -> Loading(route)
+          }
       }
     }
     routes.About -> PageAbout
-    routes.DjotDemo ->
-      case session {
-        session.Authenticated(session_auth) -> PageDjotDemo(session_auth, "")
-        session.Unauthenticated ->
-          PageError(AuthenticationRequired("access DJOT demo"))
-        session.Pending -> PageError(AuthenticationRequired("access DJOT demo"))
-      }
+    routes.DjotDemo -> signed_in(session, route, "open the Djot demo", PageDjotDemo)
     routes.UrlShortIndex -> PageUrlShortIndex(kv_url)
     routes.UrlShortInfo(short) -> {
-      let res_url = dict.get(kv_url.data, short)
-      case res_url, kv_url.state, session {
-        Ok(short_url), _, session.Authenticated(session_auth) -> {
-          PageUrlShortInfo(short_url, session_auth)
-        }
-        Ok(_short_url), _, session.Unauthenticated -> {
-          PageError(AuthenticationRequired("access URL shortener info"))
-        }
-        Ok(_short_url), _, session.Pending -> {
-          PageError(AuthenticationRequired("access URL shortener info"))
-        }
-        Error(Nil), sync.NotInitialized, _ -> {
-          PageError(Other("URL not initialized"))
-        }
-        Error(Nil), sync.Connecting, _ -> {
-          PageError(Other("URL connecting"))
-        }
-        Error(Nil), sync.CatchingUp, _ -> {
-          PageError(Other("URL catching up"))
-        }
-        Error(Nil), sync.InSync, _ -> {
-          PageError(Other("URL in sync"))
-        }
-        Error(Nil), sync.KVError(error), _ -> {
-          PageError(Other(error))
-        }
+      use auth <- signed_in(session, route, "view short URL details")
+      case dict.get(kv_url.data, short), kv_url.state {
+        Ok(short_url), _ -> PageUrlShortInfo(short_url, auth)
+        Error(_), sync.InSync -> PageError(Other("Short URL not found."))
+        Error(_), sync.KVError(error) -> PageError(Other(error))
+        Error(_), _ -> Loading(route)
       }
     }
     routes.UiComponents -> PageUiComponents
     routes.Chat -> PageChatIndex
     routes.ChatRoom(room_id) -> PageChatRoom(room_id)
     routes.Notifications -> PageNotifications
-    routes.Profile -> {
-      case session {
-        session.Authenticated(session_auth) -> PageProfile(session_auth)
-        session.Unauthenticated ->
-          PageError(AuthenticationRequired("access profile"))
-        session.Pending -> Loading(routes.Profile)
-      }
+    routes.Access(tab) -> {
+      use _ <- signed_in(session, route, "manage users and roles")
+      PageAccess(tab)
     }
+    routes.Join -> PageJoin
+    routes.Profile -> signed_in(session, route, "view your profile", PageProfile)
     routes.Debug -> PageDebug
+    routes.Dashboard(query) -> {
+      use _ <- signed_in(session, route, "view Phos traces")
+      PageDashboard(query)
+    }
     routes.NotFound(uri) -> PageNotFound(uri)
+  }
+}
+
+// Keep the route while checking the session. A guest can sign in before any
+// page-specific data is ready. The server still authorizes each operation.
+fn signed_in(
+  session: Session,
+  route: Route,
+  action: String,
+  render: fn(session.SessionAuthenticated) -> Page,
+) -> Page {
+  case session {
+    session.Pending -> Loading(route)
+    session.Unauthenticated -> PageError(AuthenticationRequired(route, action))
+    session.Authenticated(auth) -> render(auth)
   }
 }
 

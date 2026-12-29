@@ -1,55 +1,65 @@
 package web
 
 import (
+	"bytes"
 	"context"
-	"embed"
+	"encoding/json"
 	"errors"
-	"html/template"
+	"fmt"
+	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"jst_dev/server/access"
 	rights "jst_dev/server/access/api"
 	whoAPI "jst_dev/server/who/api"
 )
 
-//go:embed management/*
-var managementFiles embed.FS
-
-var managementHTML = template.Must(template.New("access").Funcs(template.FuncMap{
-	"has":     slices.Contains[[]string, string],
-	"expires": func(t int64) string { return time.Unix(t, 0).UTC().Format("2 Jan, 15:04 UTC") },
-	"permission": func(p string) string {
-		return map[string]string{
-			rights.Create: "Create articles", rights.Edit: "Edit articles", rights.Delete: "Delete articles", rights.Publish: "Publish and unpublish",
-			rights.ViewPhos: "View Phos traces", rights.ManageRoles: "Manage role templates", rights.Invite: "Invite people", rights.ManageUsers: "View users and assign roles",
-		}[p]
-	},
-}).ParseFS(managementFiles, "management/*.html"))
-
+// The private Lustre model contains only the rows this viewer may read.
+// Only the data and live endpoints can return directory rows.
 type managementPage struct {
-	rights.Directory
-	Accounts                             []whoAPI.UserFullResponse
-	Subject, Tab, Notice, Problem, Token string
-	CanManage, CanInvite, CanDefine      bool
-	Catalog                              []string
-	Available                            []string
+	Subject, Tab, Notice, Problem, Link string
+	Revision                            string
+	CanManage, CanInvite, CanDefine     bool
+	PeopleCount, InviteCount, RoleCount int
+	Available, Catalog, Delegations     []string
+	People                              []personRow
+	Invites                             []inviteRow
+	Roles                               []roleRow
+	Holders                             []holderRow
 }
 
-func (m Management) routes(mux *http.ServeMux) {
+type personRow struct {
+	ID, Username, Email, Role string
+	Admin, Inactive           bool
+}
+
+type inviteRow struct{ ID, Email, Role, Expires string }
+
+type roleRow struct {
+	Name          string
+	Act, Delegate []string
+	Custom        bool
+}
+
+type holderRow struct {
+	Name          string
+	Act, Delegate []string
+}
+
+// The site router owns all document URLs, including /admin/users and /join.
+func (m Management) routes(mux *http.ServeMux, nc *nats.Conn) {
 	protect := http.NewCrossOriginProtection()
-	mux.HandleFunc("GET /admin/users", m.serve)
-	mux.Handle("POST /admin/users", protect.Handler(http.HandlerFunc(m.serve)))
-	mux.HandleFunc("GET /join", m.serve)
+	mux.HandleFunc("GET /admin/users/live", m.live(nc))
+	mux.HandleFunc("GET /admin/users/data", m.serve)
+	mux.Handle("POST /admin/users/data", protect.Handler(http.HandlerFunc(m.serve)))
 	mux.Handle("POST /join/accept", protect.Handler(http.HandlerFunc(m.serve)))
-	for _, file := range []string{"access.css", "access.js"} {
-		mux.HandleFunc("GET /management/"+file, func(w http.ResponseWriter, r *http.Request) {
-			http.ServeFileFS(w, r, managementFiles, "management/"+file)
-		})
-	}
 }
 
 func accessError(w http.ResponseWriter, err error) {
@@ -63,24 +73,23 @@ func accessError(w http.ResponseWriter, err error) {
 	}
 }
 
-func renderAccess(w http.ResponseWriter, status int, name string, p managementPage) {
-	var body strings.Builder
-	if err := managementHTML.ExecuteTemplate(&body, name, &p); err != nil {
-		http.Error(w, "Unable to load this page.", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+func writeAccess(w http.ResponseWriter, status int, p managementPage) {
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_, _ = w.Write([]byte(body.String()))
+	_ = json.NewEncoder(w).Encode(p)
 }
 
-func (m Management) serve(w http.ResponseWriter, r *http.Request) {
+func privateAccess(w http.ResponseWriter) {
 	w.Header().Del("Access-Control-Allow-Origin")
 	w.Header().Del("Access-Control-Allow-Credentials")
 	w.Header().Set("Cache-Control", "private, no-store")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; connect-src 'self'; script-src 'self'; style-src 'self'; frame-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+}
+
+func (m Management) serve(w http.ResponseWriter, r *http.Request) {
+	privateAccess(w)
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	if r.Method == http.MethodPost {
@@ -90,7 +99,7 @@ func (m Management) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if r.URL.Path == "/join" || r.URL.Path == "/join/accept" {
+	if r.URL.Path == "/join/accept" {
 		m.join(ctx, w, r)
 		return
 	}
@@ -99,15 +108,15 @@ func (m Management) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Sign in to manage access.", 401)
 		return
 	}
-	if m.Grants == nil || !m.Users.Active(ctx, actor) {
+	if m.Grants == nil || m.Users == nil {
 		accessError(w, rights.ErrDenied)
 		return
 	}
-	p := managementPage{Subject: actor, Tab: r.URL.Query().Get("tab"), Catalog: access.Catalog()}
+	r = r.WithContext(ctx)
+	p := managementPage{Subject: actor, Tab: r.URL.Query().Get("tab")}
 	status := http.StatusOK
 	if r.Method == http.MethodPost {
-		var err error
-		p.Token, err = m.change(ctx, actor, r)
+		token, err := m.change(ctx, actor, r)
 		switch {
 		case errors.Is(err, rights.ErrConflict):
 			status, p.Problem = 409, "Access changed while you were editing. Review the current settings and try again."
@@ -116,30 +125,36 @@ func (m Management) serve(w http.ResponseWriter, r *http.Request) {
 		case err != nil:
 			accessError(w, err)
 			return
-		case p.Token != "":
+		case token != "":
+			p.Link = "/join#" + token
 			p.Tab = "invites"
 		default:
-			http.Redirect(w, r, "/admin/users?tab="+safeTab(p.Tab)+"&saved=1", http.StatusSeeOther)
-			return
+			p.Notice = "Changes saved."
 		}
-	} else if r.URL.Query().Get("saved") == "1" {
-		p.Notice = "Changes saved."
 	}
-	var err error
-	p.Directory, err = m.Grants.Directory(ctx, actor)
-	if err != nil {
+	if err := m.directory(r, &p); err != nil {
 		accessError(w, err)
 		return
 	}
-	p.CanManage = slices.Contains(p.Actions, rights.ManageUsers)
-	p.CanDefine = slices.Contains(p.Actions, rights.ManageRoles)
-	p.CanInvite = slices.Contains(p.Actions, rights.Invite)
+	writeAccess(w, status, p)
+}
+
+func (m Management) checkDirectory(r *http.Request, p *managementPage, actions []string) error {
+	p.CanManage = slices.Contains(actions, rights.ManageUsers)
+	p.CanDefine = slices.Contains(actions, rights.ManageRoles)
+	p.CanInvite = slices.Contains(actions, rights.Invite)
+	// Users.manage releases the full directory. Other managers only see
+	// templates and their own invitations, as filtered by Directory.
+	read := rights.ManageRoles
 	if p.CanManage {
-		p.Accounts, err = m.Users.Accounts(ctx)
-		if err != nil {
-			accessError(w, err)
-			return
-		}
+		read = rights.ManageUsers
+	} else if p.CanInvite {
+		read = rights.Invite
+	} else if !p.CanDefine {
+		return rights.ErrDenied
+	}
+	if err := m.authorize(r, "directory", []byte(r.URL.RequestURI()), read); err != nil {
+		return err
 	}
 	p.Tab = safeTab(p.Tab)
 	if p.Tab == "people" && !p.CanManage {
@@ -148,17 +163,146 @@ func (m Management) serve(w http.ResponseWriter, r *http.Request) {
 	if p.Tab == "invites" && !p.CanManage && !p.CanInvite {
 		p.Tab = "roles"
 	}
-	for name, role := range p.Roles {
-		if grantable(role, p.Delegations) {
+	return nil
+}
+
+// Populate all authorized tabs from one Scion revision. Verify the operation
+// grant on every refresh, including those triggered by NATS.
+func (m Management) directory(r *http.Request, p *managementPage) error {
+	ctx := r.Context()
+	d, err := m.Grants.ActionDirectory(ctx, p.Subject)
+	if err != nil {
+		return err
+	}
+	if err := m.checkDirectory(r, p, d.Actions); err != nil {
+		return err
+	}
+	p.Revision = strconv.FormatUint(d.Revision, 10)
+	p.RoleCount, p.InviteCount = len(d.Roles), len(d.Invitations)
+	p.Catalog = access.Catalog()
+	p.Delegations = d.Delegations
+	p.Holders = append(p.Holders, holderRow{Act: d.Actions, Delegate: d.Delegations})
+	if len(d.GameGuests) > 0 {
+		p.Holders = append(p.Holders, holderRow{Name: "Guest game sessions", Act: d.GameGuests})
+	}
+	for _, name := range slices.Sorted(maps.Keys(d.Roles)) {
+		role := d.Roles[name]
+		if grantable(role, d.Delegations) {
 			p.Available = append(p.Available, name)
 		}
+		p.Roles = append(p.Roles, roleRow{name, role.Act, role.Delegate, d.Custom[name]})
 	}
-	slices.Sort(p.Available)
-	renderAccess(w, status, "users", p)
+	if p.CanManage {
+		accounts, err := m.Users.Accounts(ctx)
+		if err != nil {
+			return err
+		}
+		p.PeopleCount = len(accounts)
+		for _, u := range accounts {
+			p.People = append(p.People, personRow{u.ID, u.Username, u.Email, d.Members[u.ID], u.ID == d.Admin, d.Inactive[u.ID]})
+			grants := d.Effective[u.ID]
+			if len(grants.Act)+len(grants.Delegate) > 0 {
+				p.Holders = append(p.Holders, holderRow{u.Username, grants.Act, grants.Delegate})
+			}
+		}
+	}
+	if p.CanManage || p.CanInvite {
+		for _, id := range slices.Sorted(maps.Keys(d.Invitations)) {
+			i := d.Invitations[id]
+			p.Invites = append(p.Invites, inviteRow{id, i.Email, i.Role, time.Unix(i.Expires, 0).UTC().Format("2 Jan, 15:04 UTC")})
+		}
+	}
+	return ctx.Err()
+}
+
+// The site socket is public. This private stream sends only the same filtered
+// view as a normal directory read. KV messages are invalidations, never data.
+func (m Management) live(nc *nats.Conn) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		privateAccess(w)
+		actor := userIDFromRequest(r)
+		expiry, ok := r.Context().Value(sessionExpiryKey{}).(int64)
+		if actor == "" || !ok {
+			http.Error(w, "Sign in to manage access.", http.StatusUnauthorized)
+			return
+		}
+		if m.Users == nil || m.Grants == nil {
+			accessError(w, rights.ErrDenied)
+			return
+		}
+		ctx, cancel := context.WithDeadline(r.Context(), time.Unix(expiry, 0))
+		defer cancel()
+		// Subscribe before reading. Coalesce bursts while a snapshot is in flight.
+		changed := make(chan struct{}, 1)
+		invalidate := func(*nats.Msg) {
+			select {
+			case changed <- struct{}{}:
+			default:
+			}
+		}
+		for _, subject := range []string{"$KV.jst_access.authority", "$KV.who_users.*"} {
+			sub, err := nc.Subscribe(subject, invalidate)
+			if err != nil {
+				accessError(w, err)
+				return
+			}
+			defer sub.Unsubscribe()
+		}
+		reconnects := nc.Stats().Reconnects
+		var previous []byte
+		keepalive := time.NewTicker(25 * time.Second)
+		defer keepalive.Stop()
+		ctl := http.NewResponseController(w)
+		w.Header().Set("Content-Type", "text/event-stream")
+		invalidate(nil)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-keepalive.C:
+				if !nc.IsConnected() || nc.Stats().Reconnects != reconnects {
+					return // Reopen with a fresh snapshot after a broker gap.
+				}
+				if _, err := io.WriteString(w, ": keepalive\n\n"); err != nil {
+					return
+				}
+			case <-changed:
+				p := managementPage{Subject: actor, Tab: r.URL.Query().Get("tab")}
+				read, stop := context.WithTimeout(ctx, 8*time.Second)
+				err := m.directory(r.WithContext(read), &p)
+				stop()
+				if err != nil && previous == nil {
+					accessError(w, err)
+					return
+				}
+				if errors.Is(err, rights.ErrDenied) {
+					_, _ = io.WriteString(w, "event: denied\ndata: denied\n\n")
+					return
+				}
+				if err != nil || ctx.Err() != nil {
+					return
+				}
+				data, err := json.Marshal(p)
+				if err != nil {
+					return
+				}
+				if bytes.Equal(data, previous) {
+					continue
+				}
+				previous = data
+				if _, err = fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
+					return
+				}
+			}
+			if err := ctl.Flush(); err != nil {
+				return
+			}
+		}
+	}
 }
 
 func safeTab(value string) string {
-	if value == "roles" || value == "invites" {
+	if value == "roles" || value == "invites" || value == "actions" {
 		return value
 	}
 	return "people"
@@ -182,24 +326,34 @@ func (m Management) change(ctx context.Context, actor string, r *http.Request) (
 		return "", rights.ErrInvalid
 	}
 	role := f.Get("role")
+	// An operation grant gates the HTTP request. Scion still checks actual
+	// delegation, revocation and ownership in the CAS transaction.
+	check := func(action string) error {
+		return m.authorize(r, "directory", []byte(f.Encode()), action)
+	}
 	switch f.Get("op") {
 	case "assign":
+		if err := check(rights.ManageUsers); err != nil {
+			return "", err
+		}
 		id := f.Get("id")
 		if !m.Users.Active(ctx, id) {
 			return "", rights.ErrInvalid
 		}
 		return "", m.Grants.Assign(ctx, actor, revision, id, role)
 	case "role":
-		return "", m.Grants.AddRole(ctx, actor, revision, rights.Role{Name: role, Act: f["act"], Delegate: f["delegate"]})
-	case "remove":
-		return "", m.Grants.RemoveRole(ctx, actor, revision, role)
-	case "invite":
-		d, err := m.Grants.Directory(ctx, actor)
-		if err != nil {
+		if err := check(rights.ManageRoles); err != nil {
 			return "", err
 		}
-		if !slices.Contains(d.Actions, rights.Invite) {
-			return "", rights.ErrDenied
+		return "", m.Grants.AddRole(ctx, actor, revision, rights.Role{Name: role, Act: f["act"], Delegate: f["delegate"]})
+	case "remove":
+		if err := check(rights.ManageRoles); err != nil {
+			return "", err
+		}
+		return "", m.Grants.RemoveRole(ctx, actor, revision, role)
+	case "invite":
+		if err := check(rights.Invite); err != nil {
+			return "", err
 		}
 		users, err := m.Users.Accounts(ctx)
 		if err != nil {
@@ -212,36 +366,41 @@ func (m Management) change(ctx context.Context, actor string, r *http.Request) (
 		}
 		return m.Grants.Invite(ctx, actor, revision, f.Get("email"), role)
 	case "cancel":
+		err := check(rights.ManageUsers)
+		if errors.Is(err, rights.ErrDenied) {
+			err = check(rights.Invite)
+		}
+		if err != nil {
+			return "", err
+		}
 		return "", m.Grants.Cancel(ctx, actor, revision, f.Get("id"))
 	}
 	return "", rights.ErrInvalid
 }
 
 func (m Management) join(ctx context.Context, w http.ResponseWriter, r *http.Request) {
-	p := managementPage{}
-	status := 200
-	if r.Method == http.MethodPost {
-		f := r.PostForm
-		email := strings.ToLower(strings.TrimSpace(f.Get("email")))
-		err := m.Grants.Accept(ctx, f.Get("token"), email, func(id, issuer string) (func() error, error) {
-			if !m.Users.Active(ctx, issuer) {
-				return nil, rights.ErrInvite
-			}
-			return m.Users.PrepareRegistration(ctx, id, whoAPI.UserCreateRequest{Username: strings.TrimSpace(f.Get("username")), Email: email, Password: f.Get("password")})
-		})
-		switch {
-		case err == nil:
-			p.Notice = "Account created. You can now sign in."
-		case errors.Is(err, whoAPI.ErrRegistration):
-			status, p.Problem = 400, "Check your details or try another username. Reopen your invitation to try again."
-		case errors.Is(err, rights.ErrConflict):
-			status, p.Problem = 409, "Access changed. Reopen your invitation and try again."
-		case errors.Is(err, rights.ErrInvite):
-			status, p.Problem = 400, "This link is invalid, expired, already used or intended for a different email address."
-		default:
-			accessError(w, err)
-			return
+	p := managementPage{Tab: "join"}
+	status := http.StatusOK
+	f := r.PostForm
+	email := strings.ToLower(strings.TrimSpace(f.Get("email")))
+	err := m.Grants.Accept(ctx, f.Get("token"), email, func(id, issuer string) (func() error, error) {
+		if !m.Users.Active(ctx, issuer) {
+			return nil, rights.ErrInvite
 		}
+		return m.Users.PrepareRegistration(ctx, id, whoAPI.UserCreateRequest{Username: strings.TrimSpace(f.Get("username")), Email: email, Password: f.Get("password")})
+	})
+	switch {
+	case err == nil:
+		p.Notice = "Account created. You can now sign in."
+	case errors.Is(err, whoAPI.ErrRegistration):
+		status, p.Problem = 400, "Check your details or try another username. Reopen your invitation to try again."
+	case errors.Is(err, rights.ErrConflict):
+		status, p.Problem = 409, "Access changed. Reopen your invitation and try again."
+	case errors.Is(err, rights.ErrInvite):
+		status, p.Problem = 400, "This link is invalid, expired, already used or intended for a different email address."
+	default:
+		accessError(w, err)
+		return
 	}
-	renderAccess(w, status, "join", p)
+	writeAccess(w, status, p)
 }

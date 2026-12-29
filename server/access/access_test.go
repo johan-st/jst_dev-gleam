@@ -19,6 +19,19 @@ import (
 
 func fixture(t *testing.T) (*Store, jetstream.JetStream, string) {
 	t.Helper()
+	js := broker(t)
+	var key, seed [32]byte
+	rand.Read(key[:])
+	rand.Read(seed[:])
+	id := uuid.NewString()
+	check(t, Bootstrap(t.Context(), js, key, seed, id))
+	s, err := Open(t.Context(), js, key)
+	check(t, err)
+	return s, js, id
+}
+
+func broker(t *testing.T) jetstream.JetStream {
+	t.Helper()
 	n, err := ns.NewServer(&ns.Options{JetStream: true, StoreDir: t.TempDir(), DontListen: true, NoSigs: true, NoLog: true})
 	check(t, err)
 	go n.Start()
@@ -31,14 +44,7 @@ func fixture(t *testing.T) (*Store, jetstream.JetStream, string) {
 	t.Cleanup(nc.Close)
 	js, err := jetstream.New(nc)
 	check(t, err)
-	var key, seed [32]byte
-	rand.Read(key[:])
-	rand.Read(seed[:])
-	id := uuid.NewString()
-	check(t, Bootstrap(t.Context(), js, key, seed, id))
-	s, err := Open(t.Context(), js, key)
-	check(t, err)
-	return s, js, id
+	return js
 }
 
 func check(t *testing.T, err error) {
@@ -80,7 +86,8 @@ func TestRolesAndRevocation(t *testing.T) {
 	other, err := Open(ctx, js, s.key)
 	check(t, err)
 	lead, writer := uuid.NewString(), uuid.NewString()
-	check(t, s.AddRole(ctx, id, 1, api.Role{Name: "Team lead", Act: []string{api.Invite, api.ManageUsers}, Delegate: []string{api.Edit, api.Create}}))
+	author := presets()["Author"].Act
+	check(t, s.AddRole(ctx, id, 1, api.Role{Name: "Team lead", Act: []string{api.Invite, api.ManageUsers}, Delegate: author}))
 	check(t, s.Assign(ctx, id, 2, lead, "Team lead"))
 	if err = s.Assign(ctx, id, 2, writer, "Editor"); !errors.Is(err, api.ErrConflict) {
 		t.Fatal("stale revision", err)
@@ -97,6 +104,12 @@ func TestRolesAndRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(t, other.Assign(ctx, lead, 3, writer, "Author"))
+	report, err := s.ActionDirectory(ctx, id)
+	check(t, err)
+	if report.Revision != 4 || !slices.Equal(report.Effective[writer].Act, author) ||
+		slices.Contains(report.Effective[lead].Act, api.Edit) || !slices.Contains(report.Effective[lead].Delegate, api.Edit) {
+		t.Fatal("actions and delegations must be evaluated separately", report.Effective)
+	}
 	if _, err = s.Invite(ctx, lead, 4, "editor@example.test", "Admin"); !errors.Is(err, api.ErrDenied) {
 		t.Fatal(err)
 	}
@@ -105,12 +118,18 @@ func TestRolesAndRevocation(t *testing.T) {
 	}
 	p, err := s.Permissions(ctx, writer)
 	check(t, err)
-	if !slices.Equal(p, []string{api.Create, api.Edit}) {
+	if !slices.Equal(p, author) {
 		t.Fatal(p)
 	}
 	link, err := s.Invite(ctx, lead, 4, "writer@example.test", "Author")
 	check(t, err)
 	check(t, s.Assign(ctx, id, 5, lead, "Member"))
+	report, err = other.ActionDirectory(ctx, id)
+	check(t, err)
+	if report.Members[writer] != "Author" || len(report.Effective[writer].Act) != 0 ||
+		len(report.Effective[lead].Delegate) != 0 {
+		t.Fatal("revoked authority shown as effective", report.Effective)
+	}
 	p, err = other.Permissions(ctx, writer)
 	check(t, err)
 	if len(p) != 0 {
@@ -118,6 +137,23 @@ func TestRolesAndRevocation(t *testing.T) {
 	}
 	if err = other.Accept(ctx, link, "writer@example.test", nil); !errors.Is(err, api.ErrInvite) {
 		t.Fatal(err)
+	}
+}
+
+func TestActionDirectoryPrivacy(t *testing.T) {
+	s, _, admin := fixture(t)
+	ctx := t.Context()
+	inviter := uuid.NewString()
+	check(t, s.AddRole(ctx, admin, 1, api.Role{Name: "Inviter", Act: []string{api.Invite}, Delegate: []string{api.ViewPhos}}))
+	check(t, s.Assign(ctx, admin, 2, inviter, "Inviter"))
+	report, err := s.ActionDirectory(ctx, inviter)
+	check(t, err)
+	if len(report.Members) != 0 || len(report.Effective) != 0 || report.Admin != "" ||
+		!slices.Equal(report.Actions, []string{api.Invite}) || !slices.Equal(report.Delegations, []string{api.ViewPhos}) {
+		t.Fatal("inviter should see only their own effective rights")
+	}
+	if _, err := s.ActionDirectory(ctx, uuid.NewString()); !errors.Is(err, api.ErrDenied) {
+		t.Fatalf("unexpected directory access: %v", err)
 	}
 }
 

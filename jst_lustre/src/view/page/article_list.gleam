@@ -81,10 +81,10 @@ pub fn view(
     [] -> [
       ui.empty_state(
         "No articles yet",
-        case sess {
-          session.Authenticated(_) ->
+          case session.permission_any(sess, ["articles.create"]) {
+            True ->
             "Ready to share your thoughts? Create your first article to get started."
-          _ ->
+            False ->
             "No published articles are available yet. Check back later for new content!"
         },
         None,

@@ -21,18 +21,34 @@ const root = "scion-root"
 const admin = "Admin"
 const initialGrant = "bootstrap-admin"
 
+// GameGuest is a non-account subject. Only the game session boundary uses it.
+const GameGuest = "hnefatafl-guest"
+
+func gameActions() []string {
+	return []string{api.GameCreate, api.GameJoin, api.GameLive, api.GameMove, api.GameRematch, api.GameWatch}
+}
+
 // Catalog lists every permission in Scion's canonical order.
 func Catalog() []string {
-	return []string{api.Create, api.Delete, api.Edit, api.Publish, api.ViewPhos, api.ManageRoles, api.Invite, api.ManageUsers}
+	return slices.Concat(
+		[]string{api.Create, api.Delete, api.Edit, api.Publish}, gameActions(),
+		[]string{api.ViewPhos, api.ProfileEdit, api.ProfilePassword, api.ProfileRead,
+			api.ManageRoles, api.URLCreate, api.URLDelete, api.URLEdit, api.Invite, api.ManageUsers})
 }
 
 func presets() map[string]api.Role {
+	member := func(name string, extra ...string) api.Role {
+		act := append(gameActions(), api.ProfileEdit, api.ProfilePassword, api.ProfileRead, api.URLCreate, api.URLDelete, api.URLEdit)
+		act = append(act, extra...)
+		slices.Sort(act)
+		return api.Role{Name: name, Act: act}
+	}
 	return map[string]api.Role{
 		admin:      {Name: admin, Act: Catalog(), Delegate: Catalog()},
-		"Editor":   {Name: "Editor", Act: []string{api.Create, api.Delete, api.Edit, api.Publish}},
-		"Author":   {Name: "Author", Act: []string{api.Create, api.Edit}},
-		"Observer": {Name: "Observer", Act: []string{api.ViewPhos}},
-		"Member":   {Name: "Member"},
+		"Editor":   member("Editor", api.Create, api.Delete, api.Edit, api.Publish),
+		"Author":   member("Author", api.Create, api.Edit),
+		"Observer": member("Observer", api.ViewPhos),
+		"Member":   member("Member"),
 	}
 }
 
@@ -82,15 +98,19 @@ func (t *transaction) apply(tr *scion.Transition, err error) error {
 }
 
 func (t *transaction) enroll(id string) error {
-	if _, ok := t.Authority.Subjects[id]; ok {
-		return nil
-	}
 	if u, err := uuid.Parse(id); err != nil || u.String() != id || u == uuid.Nil {
 		return api.ErrInvalid
 	}
+	if _, ok := t.Authority.Subjects[id]; ok {
+		return nil
+	}
+	return t.register(id, "who")
+}
+
+func (t *transaction) register(id, authorizer string) error {
 	return t.apply(scion.ChangeTrust(t.snap, scion.TrustChange{
 		Kind: "register_subject", SubjectID: id, KeyID: id, PublicKey: t.signer(id).Public().(ed25519.PublicKey),
-		Authorizer: "who", Reference: id,
+		Authorizer: authorizer, Reference: id,
 	}))
 }
 
@@ -162,7 +182,7 @@ func (t *transaction) assign(ctx context.Context, actor, id, name string) error 
 	return nil
 }
 
-// Permissions returns a fresh projection for session display and guarded routes.
+// Permissions returns current UI hints. Protected operations verify grants separately.
 func (s *Store) Permissions(ctx context.Context, id string) ([]string, error) {
 	t, err := s.read(ctx)
 	if err != nil {

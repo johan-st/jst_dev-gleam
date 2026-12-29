@@ -3,12 +3,14 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -42,13 +44,14 @@ func routes(
 	dev bool,
 	slow time.Duration,
 	lookup permissionLookup,
+	check authorize,
 ) {
 	// Add routes with their respective handlers
 	mux.Handle("GET /api/article", handleArticleList(l, repo))
-	mux.Handle("POST /api/article", lookup.current(handleArticleNew(l, repo, nc)))
+	mux.Handle("POST /api/article", handleArticleNew(l, repo, nc, check))
 	mux.Handle("GET /api/article/{id}", handleArticle(l, repo))
-	mux.Handle("PUT /api/article/{id}", lookup.current(handleArticleUpdate(l, repo)))
-	mux.Handle("DELETE /api/article/{id}", lookup.current(handleArticleDelete(l, repo)))
+	mux.Handle("PUT /api/article/{id}", handleArticleUpdate(l, repo, check))
+	mux.Handle("DELETE /api/article/{id}", handleArticleDelete(l, repo, check))
 	mux.Handle("GET /api/article/{id}/revisions", handleArticleRevisions(l, repo))
 	mux.Handle("GET /api/article/{id}/revisions/{revision}", handleArticleRevision(l, repo))
 
@@ -58,16 +61,16 @@ func routes(
 	mux.Handle("GET /api/auth/logout", handleAuthLogout(l, nc))
 	mux.Handle("GET /api/auth", lookup.current(handleAuthCheck(l, nc, jwtSecret)))
 
-	// user profile by id (use JWT subject to authorize)
-	mux.Handle("GET /api/users/{id}", lookup.current(handleUserGetByID(l, nc)))
-	mux.Handle("PUT /api/users/{id}", handleUserUpdateByID(l, nc))
+	// Profile rights apply only to the authenticated subject.
+	mux.Handle("GET /api/users/{id}", lookup.current(handleUserGetByID(l, nc, check)))
+	mux.Handle("PUT /api/users/{id}", handleUserUpdateByID(l, nc, check))
 
 	// short urls
 	mux.Handle("GET /api/url", handleShortUrlList(l, nc))
-	mux.Handle("POST /api/url", handleShortUrlCreate(l, nc))
-	mux.Handle("GET /api/url/{id}", handleShortUrlGet(l, nc))
-	mux.Handle("PUT /api/url/{id}", handleShortUrlUpdate(l, nc))
-	mux.Handle("DELETE /api/url/{id}", handleShortUrlDelete(l, nc))
+	mux.Handle("POST /api/url", handleShortUrlCreate(l, nc, check))
+	mux.Handle("GET /api/url/{id}", handleShortUrlGet(nc))
+	mux.Handle("PUT /api/url/{id}", handleShortUrlUpdate(l, nc, check))
+	mux.Handle("DELETE /api/url/{id}", handleShortUrlDelete(l, nc, check))
 	mux.Handle("GET /u/{shortCode}", handleShortUrlRedirect(l, nc))
 	mux.Handle("GET u.jst.dev/{shortCode}", handleShortUrlRedirect(l, nc))
 	mux.Handle("GET url.jst.dev/{shortCode}", handleShortUrlRedirect(l, nc))
@@ -83,20 +86,35 @@ func routes(
 		HandleRealtimeWebSocket(l.WithBreadcrumb("ws"), nc, slow, w, r)
 	}))
 
-	// web
+	var frontend http.Handler
 	if dev {
-		// DEV routes
-		mux.Handle("GET /favicon.ico", handleStaticFsFile(l, embeddedFS, "favicon.ico"))
-		mux.Handle("/", handleProxy(l.WithBreadcrumb("proxy_frontend"), "http://127.0.0.1:1234"))
+		frontend = handleProxy(l.WithBreadcrumb("proxy_frontend"), "http://127.0.0.1:1234")
 
 		// convo
 		mux.Handle("POST /convo/room", handleConvoRoom(l, nc))
 		mux.Handle("POST /convo/room/{room_id}", handleConvoMessage(l, nc))
 	} else {
-		mux.Handle("GET /", handleStaticFsFile(l, embeddedFS, "index.html"))
-		mux.Handle("GET /favicon.ico", handleStaticFsFile(l, embeddedFS, "favicon.ico"))
+		frontend = handleStaticFsFile(l, embeddedFS, "index.html")
 		mux.Handle("GET /static/", handleStaticFs(l, embeddedFS))
 	}
+	mux.Handle("GET /favicon.ico", handleStaticFsFile(l, embeddedFS, "favicon.ico"))
+	pages := spa(frontend)
+	mux.Handle("GET /", pages)
+	// Reserve the page itself from the Phos proxy under /dashboard/.
+	mux.Handle("GET /dashboard", pages)
+	mux.Handle("GET /dashboard/{$}", pages)
+}
+
+// Every page uses the same SPA, even before sign-in. Keep privacy headers
+// on sensitive links without gating the document.
+func spa(frontend http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch strings.TrimSuffix(r.URL.Path, "/") {
+		case "/admin/users", "/join", "/join/accept", "/dashboard":
+			privateAccess(w)
+		}
+		frontend.ServeHTTP(w, r)
+	})
 }
 
 // --- MIDDLEWARE ---
@@ -447,7 +465,7 @@ func handleAuthCheck(l *jst_log.Logger, _ *nats.Conn, _ string) http.Handler {
 
 // - user (me)
 
-func handleUserGetByID(l *jst_log.Logger, nc *nats.Conn) http.Handler {
+func handleUserGetByID(l *jst_log.Logger, nc *nats.Conn, check authorize) http.Handler {
 	type Resp whoApi.UserFullResponse
 
 	logger := l.WithBreadcrumb("user").WithBreadcrumb("get")
@@ -487,6 +505,9 @@ func handleUserGetByID(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 			return
 		}
 
+		if !check.require(w, r, id, reqBytes, rights.ProfileRead) {
+			return
+		}
 		msg, err = tracing.Request(r.Context(), nc, whoApi.Subj.UserGroup+"."+whoApi.Subj.UserGet, reqBytes, 4*time.Second)
 		if err != nil {
 			if err == nats.ErrTimeout {
@@ -509,7 +530,7 @@ func handleUserGetByID(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 	})
 }
 
-func handleUserUpdateByID(l *jst_log.Logger, nc *nats.Conn) http.Handler {
+func handleUserUpdateByID(l *jst_log.Logger, nc *nats.Conn, check authorize) http.Handler {
 	type Req struct {
 		Username    string `json:"username,omitempty"`
 		Email       string `json:"email,omitempty"`
@@ -565,6 +586,24 @@ func handleUserUpdateByID(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 			return
 		}
 
+		var actions []string
+		if req.Username != "" || req.Email != "" {
+			actions = append(actions, rights.ProfileEdit)
+		}
+		if req.Password != "" || req.OldPassword != "" {
+			if req.Password == "" || req.OldPassword == "" {
+				http.Error(w, "Both passwords are required.", http.StatusBadRequest)
+				return
+			}
+			actions = append(actions, rights.ProfilePassword)
+		}
+		if len(actions) == 0 {
+			http.Error(w, "No changes supplied.", http.StatusBadRequest)
+			return
+		}
+		if !check.require(w, r, id, reqBytes, actions...) {
+			return
+		}
 		msg, err = tracing.Request(r.Context(), nc, whoApi.Subj.UserGroup+"."+whoApi.Subj.UserUpdate, reqBytes, 4*time.Second)
 		if err != nil {
 			if err == nats.ErrTimeout {
@@ -576,12 +615,22 @@ func handleUserUpdateByID(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 			http.Error(w, "server error", http.StatusInternalServerError)
 			return
 		}
+		if msg.Header.Get("Nats-Service-Error") != "" {
+			http.Error(w, "Account update rejected.", http.StatusBadRequest)
+			return
+		}
 		if err := json.Unmarshal(msg.Data, &whoRes); err != nil {
 			logger.Error("failed to unmarshal who response: %v", err)
 			http.Error(w, "server error", http.StatusInternalServerError)
 			return
 		}
-
+		// A write-only grant must not implicitly read unchanged profile fields.
+		if req.Username == "" {
+			whoRes.Username = ""
+		}
+		if req.Email == "" {
+			whoRes.Email = ""
+		}
 		respJson(w, whoRes, http.StatusOK)
 	})
 }
@@ -654,25 +703,16 @@ func handleArticle(l *jst_log.Logger, repo core.Repo[articles.Article]) http.Han
 // handleArticleNew creates a handler for creating a new article
 // We do not use any information from the Post request body when
 // creating the new article.
-func handleArticleNew(l *jst_log.Logger, repo core.Repo[articles.Article], nc *nats.Conn) http.Handler {
+func handleArticleNew(l *jst_log.Logger, repo core.Repo[articles.Article], nc *nats.Conn, check authorize) http.Handler {
 	logger := l.WithBreadcrumb("article").WithBreadcrumb("new")
 	logger.Debug("ready")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var (
-			art articles.Article
-			// whoResp whoApi.UserFullResponse
-		)
+		var art articles.Article
 		logger.Debug("called")
 
-		// get and check user permissions
 		user, ok := r.Context().Value(who.ContextKey).(whoApi.User)
 		if !ok {
 			logger.Warn("user not found in context")
-			http.Error(w, "not allowed", http.StatusForbidden)
-			return
-		}
-		if !slices.Contains(user.Permissions, rights.Create) {
-			logger.Warn("user does not have create_article permission")
 			http.Error(w, "not allowed", http.StatusForbidden)
 			return
 		}
@@ -717,6 +757,14 @@ func handleArticleNew(l *jst_log.Logger, repo core.Repo[articles.Article], nc *n
 		art.Title = "new article"
 		art.Subtitle = ""
 		art.Leading = "One paragraph summary/ eyecatching synopsis."
+		data, err := json.Marshal(art)
+		if err != nil {
+			accessError(w, err)
+			return
+		}
+		if !check.require(w, r, art.Id.String(), data, rights.Create) {
+			return
+		}
 		err = repo.Put(art.Id.String(), art)
 		if err != nil {
 			logger.Error("failed to Create new article in repo: %v", err)
@@ -736,7 +784,7 @@ func handleArticleNew(l *jst_log.Logger, repo core.Repo[articles.Article], nc *n
 }
 
 // handleArticleUpdate creates a handler for updating an existing article
-func handleArticleUpdate(l *jst_log.Logger, repo core.Repo[articles.Article]) http.Handler {
+func handleArticleUpdate(l *jst_log.Logger, repo core.Repo[articles.Article], check authorize) http.Handler {
 	logger := l.WithBreadcrumb("article").WithBreadcrumb("save")
 	logger.Debug("ready")
 
@@ -751,21 +799,11 @@ func handleArticleUpdate(l *jst_log.Logger, repo core.Repo[articles.Article]) ht
 			return
 		}
 		logger.Debug("idUuid: %s", idUuid)
-		// Check user permissions
-		user, ok := r.Context().Value(who.ContextKey).(whoApi.User)
-		if !ok {
+		if userIDFromRequest(r) == "" {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		hasPermission := slices.Contains(user.Permissions, rights.Edit) || slices.Contains(user.Permissions, rights.Publish)
-		if !hasPermission {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-
-		logger.Debug("permissions ok")
-		// Get current article to verify it exists.
-		// TODO: not necessary as we can check the update error
+		// The publication state used for authorization must still hold at Put.
 		art, err = repo.Get(idUuid.String())
 		if err != nil {
 			logger.Error("failed to get current article: %s", err.Error())
@@ -779,31 +817,28 @@ func handleArticleUpdate(l *jst_log.Logger, repo core.Repo[articles.Article]) ht
 		}
 
 		before := art
-		before.Tags = slices.Clone(art.Tags)
+		art.Tags = slices.Clone(art.Tags)
 		if err := json.NewDecoder(r.Body).Decode(&art); err != nil {
 			logger.Warn("Failed to decode request", "error", err)
 			http.Error(w, "Invalid request body", http.StatusBadRequest)
 			return
 		}
 
-		if !canUpdateArticle(user.Permissions, before, art) {
-			http.Error(w, "forbidden", http.StatusForbidden)
+		// Bind the normalized article. Its storage revision comes only from Get.
+		art.Id, art.StructVersion = idUuid, 1
+		data, err := json.Marshal(art)
+		if err != nil {
+			accessError(w, err)
 			return
 		}
-		// Update article using client's revision - preserve all fields
-		err = repo.Put(idUuid.String(), articles.Article{
-			Id:            idUuid,
-			StructVersion: 1,
-			Rev:           uint64(art.Rev), // Use client's revision, NATS will handle CAS (Compare and Swap)
-			Slug:          art.Slug,
-			Title:         art.Title,
-			Subtitle:      art.Subtitle,
-			Leading:       art.Leading,
-			Author:        art.Author,      // Preserve author
-			PublishedAt:   art.PublishedAt, // Preserve published date
-			Tags:          art.Tags,        // Preserve tags
-			Content:       art.Content,
-		})
+		if !check.require(w, r, idUuid.String(), data, articleActions(before, art)...) {
+			return
+		}
+		err = repo.Put(idUuid.String(), art)
+		if errors.Is(err, articles.ErrConflict) {
+			http.Error(w, "Article changed. Reload and try again.", http.StatusConflict)
+			return
+		}
 		if err != nil {
 			logger.Error("failed to save article in repo: %v", err)
 			http.Error(w, fmt.Sprintf("failed to save article in repo: %s", err.Error()), http.StatusInternalServerError)
@@ -811,13 +846,12 @@ func handleArticleUpdate(l *jst_log.Logger, repo core.Repo[articles.Article]) ht
 		}
 
 		logger.Debug("updated article with slug: %s", art.Slug)
-		// Return the new revision number
 		respJson(w, art, http.StatusOK)
 	})
 }
 
 // handleArticleDelete creates a handler for deleting an article
-func handleArticleDelete(l *jst_log.Logger, repo core.Repo[articles.Article]) http.Handler {
+func handleArticleDelete(l *jst_log.Logger, repo core.Repo[articles.Article], check authorize) http.Handler {
 	logger := l.WithBreadcrumb("article").WithBreadcrumb("delete")
 	logger.Debug("ready")
 
@@ -831,18 +865,9 @@ func handleArticleDelete(l *jst_log.Logger, repo core.Repo[articles.Article]) ht
 			return
 		}
 		logger.Debug("idUuid: %s", idUuid)
-		// Check user permissions
-		user, ok := r.Context().Value(who.ContextKey).(whoApi.User)
-		if !ok {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		if !check.require(w, r, idUuid.String(), nil, rights.Delete) {
 			return
 		}
-		hasPermission := slices.Contains(user.Permissions, rights.Delete)
-		if !hasPermission {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		logger.Debug("permissions ok")
 		err = repo.Delete(idUuid.String())
 		if err != nil {
 			logger.Error("failed to delete article: %s", err.Error())
@@ -1057,7 +1082,7 @@ func handleShortUrlList(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 }
 
 // handleShortUrlCreate creates a handler for creating new short URLs
-func handleShortUrlCreate(l *jst_log.Logger, nc *nats.Conn) http.Handler {
+func handleShortUrlCreate(l *jst_log.Logger, nc *nats.Conn, check authorize) http.Handler {
 	logger := l.WithBreadcrumb("shorturls").WithBreadcrumb("create")
 	logger.Debug("ready")
 
@@ -1072,14 +1097,8 @@ func handleShortUrlCreate(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 			return
 		}
 
-		// Get user from context and set created by
-		user, ok := r.Context().Value(who.ContextKey).(whoApi.User)
-		if ok && user.ID != "" {
-			req.CreatedBy = user.ID
-			logger.Debug("using authenticated user: %s", user.ID)
-		} else {
-			logger.Debug("no authenticated user, createdBy will be empty")
-		}
+		// An anonymous request must never claim a Who identity.
+		req.CreatedBy = userIDFromRequest(r)
 
 		// Validate required fields
 		if req.TargetURL == "" {
@@ -1094,7 +1113,9 @@ func handleShortUrlCreate(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 			return
 		}
 
-		// Send request to short URL service
+		if req.CreatedBy != "" && !check.require(w, r, req.CreatedBy, reqBytes, rights.URLCreate) {
+			return
+		}
 		msg, err := tracing.Request(r.Context(), nc,
 			shortUrlApi.Subj.ShortUrlGroup+"."+shortUrlApi.Subj.ShortUrlCreate,
 			reqBytes,
@@ -1141,75 +1162,75 @@ func handleShortUrlCreate(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 	})
 }
 
-// handleShortUrlGet creates a handler for getting a single short URL
-func handleShortUrlGet(l *jst_log.Logger, nc *nats.Conn) http.Handler {
-	logger := l.WithBreadcrumb("shorturls").WithBreadcrumb("get")
-	logger.Debug("ready")
+func getShortURL(w http.ResponseWriter, r *http.Request, nc *nats.Conn, id string) (shortUrlApi.ShortUrl, bool) {
+	var resp shortUrlApi.ShortUrl
+	if id == "" {
+		http.Error(w, "id is required", http.StatusBadRequest)
+		return resp, false
+	}
 
+	reqBytes, err := json.Marshal(shortUrlApi.ShortUrlGetRequest{ID: id})
+	if err != nil {
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return resp, false
+	}
+
+	msg, err := tracing.Request(r.Context(), nc,
+		shortUrlApi.Subj.ShortUrlGroup+"."+shortUrlApi.Subj.ShortUrlGet,
+		reqBytes,
+		4*time.Second,
+	)
+	if err != nil {
+		if err == nats.ErrTimeout {
+			http.Error(w, "gateway timeout while fetching short url", http.StatusGatewayTimeout)
+			return resp, false
+		}
+
+		http.Error(w, "failed to get short url", http.StatusInternalServerError)
+		return resp, false
+	}
+
+	if msg.Header.Get("Nats-Service-Error") != "" {
+		errorCode := msg.Header.Get("Nats-Service-Error-Code")
+		if errorCode == "NOT_FOUND" {
+			http.NotFound(w, r)
+			return resp, false
+		}
+		http.Error(w, "service error", http.StatusInternalServerError)
+		return resp, false
+	}
+
+	if err := json.Unmarshal(msg.Data, &resp); err != nil || resp.ID != id {
+		http.Error(w, "failed to parse response", http.StatusInternalServerError)
+		return resp, false
+	}
+
+	return resp, true
+}
+
+func handleShortUrlGet(nc *nats.Conn) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		logger.Debug("called")
-
-		id := r.PathValue("id")
-		if id == "" {
-			http.Error(w, "id is required", http.StatusBadRequest)
-			return
+		if link, ok := getShortURL(w, r, nc, r.PathValue("id")); ok {
+			respJson(w, link, http.StatusOK)
 		}
-
-		// Create request
-		req := shortUrlApi.ShortUrlGetRequest{
-			ID: id,
-		}
-
-		reqBytes, err := json.Marshal(req)
-		if err != nil {
-			logger.Error("failed to marshal request: %v", err)
-			http.Error(w, "internal server error", http.StatusInternalServerError)
-			return
-		}
-
-		// Send request to short URL service
-		msg, err := tracing.Request(r.Context(), nc,
-			shortUrlApi.Subj.ShortUrlGroup+"."+shortUrlApi.Subj.ShortUrlGet,
-			reqBytes,
-			4*time.Second,
-		)
-		if err != nil {
-			if err == nats.ErrTimeout {
-				logger.Error("failed to get short url: timeout")
-				http.Error(w, "gateway timeout while fetching short url", http.StatusGatewayTimeout)
-				return
-			}
-			logger.Error("failed to get short url: %v", err)
-			http.Error(w, "failed to get short url", http.StatusInternalServerError)
-			return
-		}
-
-		// Check for service errors
-		if msg.Header.Get("Nats-Service-Error") != "" {
-			errorCode := msg.Header.Get("Nats-Service-Error-Code")
-			if errorCode == "NOT_FOUND" {
-				http.NotFound(w, r)
-				return
-			}
-			http.Error(w, "service error", http.StatusInternalServerError)
-			return
-		}
-
-		// Parse response
-		var resp shortUrlApi.ShortUrl
-		if err := json.Unmarshal(msg.Data, &resp); err != nil {
-			logger.Error("failed to unmarshal response: %v", err)
-			http.Error(w, "failed to parse response", http.StatusInternalServerError)
-			return
-		}
-
-		logger.Debug("found short url: %s", resp.ShortCode)
-		respJson(w, resp, http.StatusOK)
 	})
 }
 
+// CreatedBy is immutable. No role, including Admin, transfers ownership.
+func ownsShortURL(w http.ResponseWriter, r *http.Request, nc *nats.Conn, id string) bool {
+	link, ok := getShortURL(w, r, nc, id)
+	if !ok {
+		return false
+	}
+	if link.CreatedBy == "" || link.CreatedBy != userIDFromRequest(r) {
+		accessError(w, rights.ErrDenied)
+		return false
+	}
+	return true
+}
+
 // handleShortUrlUpdate creates a handler for updating short URLs
-func handleShortUrlUpdate(l *jst_log.Logger, nc *nats.Conn) http.Handler {
+func handleShortUrlUpdate(l *jst_log.Logger, nc *nats.Conn, check authorize) http.Handler {
 	logger := l.WithBreadcrumb("shorturls").WithBreadcrumb("update")
 	logger.Debug("ready")
 
@@ -1247,7 +1268,9 @@ func handleShortUrlUpdate(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 			return
 		}
 
-		// Send request to short URL service
+		if !check.require(w, r, id, reqBytes, rights.URLEdit) || !ownsShortURL(w, r, nc, id) {
+			return
+		}
 		msg, err := tracing.Request(r.Context(), nc,
 			shortUrlApi.Subj.ShortUrlGroup+"."+shortUrlApi.Subj.ShortUrlUpdate,
 			reqBytes,
@@ -1297,7 +1320,7 @@ func handleShortUrlUpdate(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 }
 
 // handleShortUrlDelete creates a handler for deleting short URLs
-func handleShortUrlDelete(l *jst_log.Logger, nc *nats.Conn) http.Handler {
+func handleShortUrlDelete(l *jst_log.Logger, nc *nats.Conn, check authorize) http.Handler {
 	logger := l.WithBreadcrumb("shorturls").WithBreadcrumb("delete")
 	logger.Debug("ready")
 
@@ -1330,7 +1353,9 @@ func handleShortUrlDelete(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 			return
 		}
 
-		// Send request to short URL service
+		if !check.require(w, r, id, reqBytes, rights.URLDelete) || !ownsShortURL(w, r, nc, id) {
+			return
+		}
 		msg, err := tracing.Request(r.Context(), nc,
 			shortUrlApi.Subj.ShortUrlGroup+"."+shortUrlApi.Subj.ShortUrlDelete,
 			reqBytes,
@@ -1480,6 +1505,8 @@ func handleShortUrlRedirect(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 
 // --- NOTIFICATION HANDLERS ---
 
+const guestNotificationID = "-"
+
 func handleNotificationSend(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 	type Req struct {
 		Message string `json:"message"`
@@ -1501,7 +1528,7 @@ func handleNotificationSend(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 		user, ok := r.Context().Value(who.ContextKey).(whoApi.User)
 		if !ok {
 			user = whoApi.User{
-				ID:       "-",
+				ID:       guestNotificationID,
 				Username: "guest",
 			}
 		} else {
@@ -1766,7 +1793,7 @@ func handleChatRequest(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 			return
 		}
 
-		_, err = kv.Put(roomID, roomBytes)
+		revision, err := kv.Put(roomID, roomBytes)
 		if err != nil {
 			logger.Error("failed to store room in KV: %v", err)
 			http.Error(w, "failed to create room", http.StatusInternalServerError)
@@ -1776,7 +1803,7 @@ func handleChatRequest(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 		// 4. Send ntfy notification via ntfy service
 		notification := ntfy.Notification{
 			ID:        uuid.New().String(),
-			UserID:    "", // Anonymous request
+			UserID:    guestNotificationID,
 			Title:     "New Chat Request",
 			Message:   fmt.Sprintf("New chat request: https://jst.dev/chat/%s", roomID),
 			Category:  "jst.dev",
@@ -1792,7 +1819,7 @@ func handleChatRequest(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 			http.Error(w, "failed to marshal notification", http.StatusInternalServerError)
 			return
 		}
-		_, err = tracing.Request(r.Context(), nc, ntfy.SubjectNotification, notificationBytes, 4*time.Second)
+		reply, err := tracing.Request(r.Context(), nc, ntfy.SubjectNotification, notificationBytes, 4*time.Second)
 		if err != nil {
 			if err == nats.ErrTimeout {
 				logger.Error("failed to send notification: timeout")
@@ -1801,6 +1828,14 @@ func handleChatRequest(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 			}
 			logger.Error("failed to send notification: %v", err)
 			http.Error(w, "failed to send notification", http.StatusInternalServerError)
+			return
+		}
+		if reply.Header.Get(micro.ErrorHeader) != "" {
+			// Remove only the untouched room when delivery was explicitly rejected.
+			if err := kv.Delete(roomID, nats.LastRevision(revision)); err != nil {
+				logger.Error("failed to remove unannounced room: %v", err)
+			}
+			http.Error(w, "notification service error", http.StatusBadGateway)
 			return
 		}
 		logger.Debug("notification sent successfully")

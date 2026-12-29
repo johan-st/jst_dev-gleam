@@ -16,6 +16,16 @@
 
 ## Code Style Guidelines
 
+### Frontend
+- Serve the same SPA shell for every page URL, including direct links and refreshes, regardless of session. Render sign-in, permission and error states in Lustre. Protect data, streams and writes at the server boundary. Test signed-out deep links and sign-in on the requested route.
+- Keep internal navigation in the existing Lustre model and Modem router. Transition on primary mouse-down, preserve keyboard and modified link behavior, and add one history entry per transition. Reuse loaded data across tabs. Check that warm switches cause no document reload, network request, or loading placeholder. Clear private data on logout or scope changes and verify protected operations on the server.
+- Keep all interactive state in the Lustre model. Bind inputs, selections, checkboxes and expanded panels to model values and messages. Read current values in update on submit. Test unrelated clock and live updates, rapid input followed by submit, and clearing private state on navigation or sign-out.
+- Treat the UI screen at `/ui-components` as the component catalog and visual standard for every jst.dev screen, including admin, invitations, dialogs and error states.
+- Build views with the shared Gleam/Lustre components in `jst_lustre/src/view/ui.gleam`. Check the catalog before starting. Keep page code focused on data, behavior and layout.
+- If an existing component falls short, fix or extend it in place. If a control is missing, add it to the shared module. Show the real component and its relevant states in `view_ui_components` in `jst_lustre/src/jst_lustre.gleam` in the same change.
+- Always preserve the existing typography, colors, spacing, borders, interaction states and responsive behavior. Avoid page-specific copies, CSS overrides and separate HTML implementations of controls.
+- Test shared changes with `gleam test`. Check the UI screen and affected pages at narrow and wide widths, including keyboard interaction.
+
 ### Go
 - Use error handling with explicit returns (`if err != nil { return err }`)
 - Follow standard Go naming: CamelCase for exported, camelCase for private

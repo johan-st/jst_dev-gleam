@@ -57,12 +57,12 @@ func New(ctx context.Context, nc, gameNC *nats.Conn, jwtSecret string, l *jst_lo
 		host = "127.0.0.1"
 	}
 	s.listenAddr = net.JoinHostPort(host, port)
-	if err := gameRoutes(s.mux, gameNC); err != nil {
+	if err := gameRoutes(s.mux, gameNC, management.authorizeGame); err != nil {
 		return nil, err
 	}
-	management.routes(s.mux)
-	dashboardRoutes(s.mux, dashboard, management.permissions)
-	routes(s.mux, l.WithBreadcrumb("route"), s.articleRepo, nc, s.embedFs, jwtSecret, dev, s.slow, management.permissions)
+	management.routes(s.mux, nc)
+	dashboardRoutes(s.mux, dashboard, management.authorize)
+	routes(s.mux, l.WithBreadcrumb("route"), s.articleRepo, nc, s.embedFs, jwtSecret, dev, s.slow, management.permissions, management.authorize)
 
 	// Apply global middleware to create the final handler
 	// note: last added is first called

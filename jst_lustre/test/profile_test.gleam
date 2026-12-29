@@ -9,7 +9,7 @@ import utils/user
 fn viewer() -> session.Session {
   let assert Ok(auth) =
     json.parse(
-      "{\"subject\":\"viewer\",\"expiresAt\":1900000000,\"permissions\":[]}",
+      "{\"subject\":\"viewer\",\"expiresAt\":1900000000,\"permissions\":[\"profile.read\"]}",
       session.session_decoder(),
     )
   auth
@@ -17,6 +17,22 @@ fn viewer() -> session.Session {
 
 fn profile() -> user.UserFull {
   user.UserFull("viewer", 1, "viewer", "viewer@example.invalid", [])
+}
+
+pub fn password_only_cannot_fetch_personal_details_test() {
+  let assert Ok(base) = uri.parse("https://example.invalid/profile")
+  let assert Ok(auth) =
+    json.parse(
+      "{\"subject\":\"viewer\",\"expiresAt\":1900000000,\"permissions\":[\"profile.password\"]}",
+      session.session_decoder(),
+    )
+  let assert #(rd.Loaded(profile, _, _), fetch) =
+    user.load_profile(NotInitialized, auth, base, fn(id, result) {
+      #(id, result)
+    })
+  profile.id |> should.equal("viewer")
+  profile.email |> should.equal("")
+  fetch |> should.equal(effect.none())
 }
 
 pub fn profile_waits_for_session_then_loads_once_test() {

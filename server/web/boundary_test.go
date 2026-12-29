@@ -1,0 +1,153 @@
+package web
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	rights "jst_dev/server/access/api"
+	"jst_dev/server/articles"
+	links "jst_dev/server/urlShort/api"
+	whoAPI "jst_dev/server/who/api"
+)
+
+// Keep one browser session alive while a manager repeatedly changes its role.
+// Every request runs through the real HTTP boundary and local services.
+func TestServiceBoundaries(t *testing.T) {
+	site, m, _ := accessSite(t)
+	request, login := testBrowser(t, site)
+	admin, owner := login("johan-st")
+	ctx, id := t.Context(), uuid.NewString()
+	save, err := m.Users.PrepareRegistration(ctx, id, whoAPI.UserCreateRequest{
+		Username: "visitor", Email: "visitor@example.test", Password: samplePassword,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := save(); err != nil {
+		t.Fatal(err)
+	}
+	user, subject := login("visitor")
+	if subject != id {
+		t.Fatal("wrong test identity")
+	}
+	revision := uint64(1)
+	set := func(name string, actions ...string) {
+		t.Helper()
+		if len(actions) > 0 {
+			if err := m.Grants.AddRole(ctx, owner, revision, rights.Role{Name: name, Act: actions}); err != nil {
+				t.Fatal(err)
+			}
+			revision++
+		}
+		if err := m.Grants.Assign(ctx, owner, revision, id, name); err != nil {
+			t.Fatal(err)
+		}
+		revision++
+	}
+
+	profile := "/api/users/" + id
+	request("GET", profile, nil, "", 401)
+	request("GET", profile, admin, "", 403)
+	request("GET", profile, user, "", 403)
+	request("PUT", profile, admin, `{"username":"no"}`, 403)
+	set("Reader", rights.ProfileRead)
+	request("GET", profile, user, "", 200)
+	request("PUT", profile, user, `{"username":"updated"}`, 403)
+	set("Editor of own profile", rights.ProfileEdit)
+	request("GET", profile, user, "", 403)
+	password := `"oldPassword":"` + samplePassword + `","password":"replacement-password"`
+	request("PUT", profile, user, `{"username":"updated",`+password+`}`, 403)
+	w := request("PUT", profile, user, `{"username":"updated"}`, 200)
+	if strings.Contains(w.Body.String(), "visitor@example.test") {
+		t.Fatal("write leaked unchanged profile fields")
+	}
+	set("Password", rights.ProfilePassword)
+	request("PUT", profile, user, `{"email":"changed@example.test",`+password+`}`, 403)
+	request("PUT", profile, user, `{"oldPassword":"incorrect","password":"other-password"}`, 400)
+	w = request("PUT", profile, user, "{"+password+"}", 200)
+	if !strings.Contains(w.Body.String(), `"passwordChanged":true`) || strings.Contains(w.Body.String(), "updated") {
+		t.Fatal("password response")
+	}
+
+	create := func(cookie *http.Cookie, code string, status int) links.ShortUrl {
+		t.Helper()
+		body := `{"targetUrl":"https://example.test","shortCode":"` + code + `","createdBy":"` + owner + `"}`
+		w := request("POST", "/api/url", cookie, body, status)
+		var link links.ShortUrl
+		if status == 201 && (json.Unmarshal(w.Body.Bytes(), &link) != nil || link.ID == "") {
+			t.Fatal("missing short link")
+		}
+		return link
+	}
+	guest := create(nil, "anon", 201)
+	if guest.CreatedBy != "" {
+		t.Fatal("guest forged the owner")
+	}
+	request("DELETE", "/api/url/"+guest.ID, admin, "", 403)
+	create(user, "mine", 403)
+	set("Link creator", rights.URLCreate)
+	link := create(user, "mine", 201)
+	if link.CreatedBy != id {
+		t.Fatal("incorrect link owner")
+	}
+	url := "/api/url/" + link.ID
+	toggle := `{"isActive":false}`
+	request("PUT", url, nil, toggle, 401)
+	request("PUT", url, admin, toggle, 403)
+	request("DELETE", url, admin, "", 403)
+	request("PUT", url, user, toggle, 403)
+	set("Link editor", rights.URLEdit)
+	request("PUT", url, user, toggle, 200)
+	request("DELETE", url, user, "", 403)
+	set("Link remover", rights.URLDelete)
+	request("PUT", url, user, toggle, 403)
+	request("DELETE", url, user, "", 200)
+
+	w = request("POST", "/api/article", admin, "", 200)
+	var draft articles.Article
+	if json.Unmarshal(w.Body.Bytes(), &draft) != nil || draft.Id == uuid.Nil {
+		t.Fatal("missing article")
+	}
+	article := "/api/article/" + draft.Id.String()
+	request("GET", article, nil, "", 200)
+	request("PUT", article, user, `{"title":"blocked"}`, 403)
+	set("Publisher", rights.Publish)
+	request("PUT", article, user, `{"title":"changed","published_at":1}`, 403)
+	stale, err := site.articleRepo.Get(draft.Id.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	request("PUT", article, user, `{"published_at":1}`, 200)
+	stale.Title, stale.Rev = "old draft", 999
+	if err := site.articleRepo.Put(draft.Id.String(), stale); !errors.Is(err, articles.ErrConflict) {
+		t.Fatal("stale draft could overwrite a concurrent publication", err)
+	}
+	set("Draft editor", rights.Edit)
+	request("PUT", article, user, `{"title":"changed"}`, 403)
+	request("DELETE", article, user, "", 403)
+	set("Editor")
+	request("PUT", article, user, `{"title":"changed"}`, 200)
+	request("DELETE", article, user, "", 200)
+
+	// A game session survives a role change. A signed-in user can never
+	// fall back to the guest grant when their account lacks an action.
+	request("POST", gamePath+"session", nil, "{}", 204)
+	w = request("POST", gamePath+"create", user, `{"side":"defenders"}`, 200)
+	var game struct{ ID string }
+	if json.Unmarshal(w.Body.Bytes(), &game) != nil || game.ID == "" {
+		t.Fatal("missing game")
+	}
+	set("")
+	request("POST", gamePath+"create", user, `{"side":"defenders"}`, 403)
+	for _, action := range []string{"join", "watch", "move", "rematch"} {
+		request("POST", gamePath+game.ID+"/"+action, user, "{}", 403)
+	}
+	request("GET", gamePath+game.ID+"/live", user, "", 403)
+	request("POST", gamePath+"create", nil, `{"side":"defenders"}`, 200)
+	request("POST", gamePath+"create", &http.Cookie{Name: cookieAuth, Value: "invalid"}, `{"side":"defenders"}`, 403)
+}

@@ -26,8 +26,8 @@ fn heading(value: String) -> Element(msg) {
   h.h2([a.class("text-lg font-semibold")], [text(value)])
 }
 
-fn resume() -> Element(msg) {
-  case game.last_room() {
+fn resume(model: game.Model) -> Element(msg) {
+  case model.last_room {
     "" -> element.none()
     id ->
       h.a([a.class("hf-link text-sm"), a.href("/games/hnefatafl/" <> id)], [
@@ -37,7 +37,7 @@ fn resume() -> Element(msg) {
 }
 
 /// Games is accessible to guests in the main navigation.
-pub fn games() -> Element(game.Msg) {
+pub fn games(model: game.Model) -> Element(game.Msg) {
   h.div([], [
     ui.page_header("Games", Some("Play a friend in a private room.")),
     ui.card("hnefatafl", [
@@ -63,7 +63,7 @@ pub fn games() -> Element(game.Msg) {
         ]),
       ]),
     ]),
-    resume(),
+    resume(model),
   ])
 }
 
@@ -150,25 +150,36 @@ fn setup(model: game.Model) -> Element(game.Msg) {
             False -> "Create private game"
           },
           ui.ColorTeal,
-          case model.pending {
-            True -> ui.ButtonStatePending
-            False -> ui.ButtonStateNormal
+          case model.pending, game.allowed(model, "create") {
+            True, _ -> ui.ButtonStatePending
+            _, False -> ui.ButtonStateDisabled
+            False, True -> ui.ButtonStateNormal
           },
           game.Create,
         ),
-        note("Share the invitation with a friend. No account needed."),
-        resume(),
+        case game.allowed(model, "create") {
+          True -> note("Share the invitation with a friend. No account needed.")
+          False -> note("Your role cannot create games.")
+        },
+        resume(model),
         notice(model),
       ]
       _, True -> [
         ui.flex_between(heading("Join the game"), sound_button(model.sound)),
-        note(
-          "Claim the open seat in this browser. You can return here to finish the game later.",
-        ),
+        case game.allowed(model, "join") {
+          True ->
+            note(
+              "Claim the open seat in this browser. You can return here to finish the game later.",
+            )
+          False -> note("Your role cannot join games.")
+        },
         ui.button_on_click(
           "Join game",
           ui.ColorTeal,
-          ui.ButtonStateNormal,
+          case game.allowed(model, "join") {
+            True -> ui.ButtonStateNormal
+            False -> ui.ButtonStateDisabled
+          },
           game.Join,
         ),
       ]
@@ -359,14 +370,19 @@ fn status(
       case room.watch {
         "" -> element.none()
         token ->
-          h.details([a.class("hf-links text-sm text-zinc-400")], [
-            h.summary([], [text("Show private links")]),
-            case room.invite {
-              "" -> element.none()
-              invite -> link_field("Player invite", "join", invite)
-            },
-            link_field("Spectator link", "watch", token),
-          ])
+          ui.disclosure(
+            "Show private links",
+            ui.Plain("hf-links text-sm text-zinc-400"),
+            model.links_open,
+            game.ToggleLinks,
+            [
+              case room.invite {
+                "" -> element.none()
+                invite -> link_field("Player invite", "join", invite)
+              },
+              link_field("Spectator link", "watch", token),
+            ],
+          )
       },
     ]),
   ])
@@ -460,32 +476,29 @@ fn entry(frame: game.Frame, i: Int, cursor: Int) -> Element(game.Msg) {
   ])
 }
 
-fn round_picker(room: game.Room) -> Element(game.Msg) {
+fn round_picker(model: game.Model, room: game.Room) -> Element(game.Msg) {
   case room.current_round {
     1 -> element.none()
-    _ ->
-      h.select(
-        [
-          a.class(
-            "w-full text-sm text-zinc-200 bg-zinc-800 border-l-4 border-zinc-600 p-2 focus:border-teal-400",
-          ),
-          a.attribute("aria-label", "Game in this room"),
-          event.on_input(fn(v) {
-            game.ChooseRound(int.parse(v) |> result.unwrap(room.current_round))
-          }),
-        ],
+    _ -> {
+      let options =
         list.range(room.current_round, 1)
-          |> list.map(fn(number) {
-            let suffix = case number == room.current_round {
-              True -> " · Current"
-              False -> " · Replay"
-            }
-            h.option(
-              [a.value(int.to_string(number)), a.selected(number == room.round)],
-              "Game " <> int.to_string(number) <> suffix,
-            )
-          }),
+        |> list.map(fn(number) {
+          let suffix = case number == room.current_round {
+            True -> " · Current"
+            False -> " · Replay"
+          }
+          let value = int.to_string(number)
+          #(value, "Game " <> value <> suffix)
+        })
+      ui.compact_select(
+        "Game in this room",
+        options,
+        int.to_string(game.selected_round(model, room)),
+        fn(v) {
+          game.ChooseRound(int.parse(v) |> result.unwrap(room.current_round))
+        },
       )
+    }
   }
 }
 
@@ -494,7 +507,7 @@ fn timeline(model: game.Model, room: game.Room) -> Element(game.Msg) {
   let latest = game.latest(room)
   ui.card("timeline", [
     h.section([a.class("grid gap-3")], [
-      round_picker(room),
+      round_picker(model, room),
       ui.flex_between(
         heading(
           "Move " <> int.to_string(cursor) <> " of " <> int.to_string(latest),
@@ -533,11 +546,13 @@ fn timeline(model: game.Model, room: game.Room) -> Element(game.Msg) {
   ])
 }
 
-fn instructions() -> Element(msg) {
-  h.details(
-    [a.class("hf-rules text-sm leading-relaxed space-y-3 text-zinc-400")],
+fn instructions(model: game.Model) -> Element(game.Msg) {
+  ui.disclosure(
+    "How to play",
+    ui.Plain("hf-rules text-sm leading-relaxed space-y-3 text-zinc-400"),
+    model.rules_open,
+    game.ToggleRules,
     [
-      h.summary([], [text("How to play")]),
       h.p([], [
         text(
           "The eight teal defenders move first. Help the crowned king reach an edge outside a camp. The sixteen pink attackers win by surrounding the king on all four sides.",
@@ -569,6 +584,19 @@ fn instructions() -> Element(msg) {
 
 /// Render the creation screen, invitation or private room.
 pub fn view(model: game.Model) -> Element(game.Msg) {
+  case game.can_open(model) {
+    True -> room_view(model)
+    False ->
+      ui.error_state(
+        ui.ErrorPermission,
+        "Game access unavailable",
+        "Your role does not allow this game view.",
+        None,
+      )
+  }
+}
+
+fn room_view(model: game.Model) -> Element(game.Msg) {
   let #(surface, panel) = case model.room {
     None -> #(board.preview(), [setup(model)])
     Some(room) -> {
@@ -601,7 +629,7 @@ pub fn view(model: game.Model) -> Element(game.Msg) {
     ),
     h.div([a.class("hf-play")], [
       surface,
-      h.aside([a.class("min-w-0")], list.append(panel, [instructions()])),
+      h.aside([a.class("min-w-0")], list.append(panel, [instructions(model)])),
     ]),
   ])
 }
