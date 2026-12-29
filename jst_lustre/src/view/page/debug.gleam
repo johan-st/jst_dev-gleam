@@ -4,7 +4,7 @@ import chat.{type TimeMsg}
 import gleam/dict
 import gleam/int
 import gleam/list
-import gleam/option
+import gleam/option.{type Option, None, Some}
 import gleam/string
 import lustre/attribute as attr
 import lustre/element.{type Element}
@@ -72,7 +72,7 @@ pub fn phos_panel(auth: Session) -> List(Element(msg)) {
                 "text-sm text-teal-300 underline-offset-4 hover:underline",
               ),
             ],
-            [html.text("Open in new tab ↗")],
+            [html.text("Open in new tab â†—")],
           ),
         ]),
         phos_frame(auth, None),
