@@ -110,7 +110,11 @@ func handle[T any](call func(T) (any, error)) micro.HandlerFunc {
 			return
 		}
 		code := "SERVER_ERROR"
+		var apiErr *jetstream.APIError
+		const messageExceedsMaximum = 10054 // JetStream JSStreamMessageExceedsMaximumErr
 		switch {
+		case errors.As(err, &apiErr) && apiErr.ErrorCode == messageExceedsMaximum:
+			code = "LINK_TOO_LARGE"
 		case errors.Is(err, errTaken):
 			code = "SHORT_CODE_TAKEN"
 		case errors.Is(err, errMissing):

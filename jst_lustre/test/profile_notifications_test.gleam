@@ -63,3 +63,13 @@ pub fn unsaved_topic_cannot_receive_tests_test() {
     step(changed, alerts.Test)
   render(changed) |> string.contains("existing") |> should.be_false
 }
+
+pub fn stale_preferences_require_reload_test() {
+  let prefs = Preferences("original", False, 7)
+  let stale =
+    step(alerts.Loading, alerts.Loaded(Ok(prefs)))
+    |> step(alerts.Save(True))
+    |> step(alerts.Saved(Error(http.OtherError(409, "settings changed"))))
+  stale |> should.equal(alerts.Unavailable)
+  step(stale, alerts.Load) |> should.equal(alerts.Loading)
+}

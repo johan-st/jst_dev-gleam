@@ -221,6 +221,11 @@ func TestUserManagement(t *testing.T) {
 	request("GET", "/admin/users/live", writer, "", 403)
 	request("GET", "/dashboard/stream", writer, "", 403)
 	request("POST", path, writer, "op=assign&revision=4&id="+writerID+"&role=Admin", 403)
+	// A signed-in author without profile permissions cannot use the personal topic.
+	settings := "/api/users/" + writerID + "/notifications"
+	request("GET", settings, writer, "", 403)
+	request("PUT", settings, writer, "{}", 403)
+	request("POST", settings+"/test", writer, "{}", 403)
 	request("POST", "/api/article", writer, "", 200)
 	request("POST", path, admin, "op=assign&revision=4&id="+writerID+"&role=", http.StatusOK)
 	if strings.Contains(request("GET", actions, admin, "", 200).Body.String(), `"Name":"writer"`) {

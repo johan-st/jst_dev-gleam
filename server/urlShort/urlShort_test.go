@@ -299,3 +299,38 @@ func waitLink(t *testing.T, s *ShortUrlService, code string, n int64) api.ShortU
 		time.Sleep(time.Millisecond)
 	}
 }
+
+func TestLegacyAliasRepair(t *testing.T) {
+	nc := testbroker.Start(t)()
+	kv, err := setupShortUrlKV(t.Context(), nc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, code := range map[string]string{"a": "Example", "b": " example ", "c": "  ", "d": "safe"} {
+		value := ShortUrlRepoValue{ShortUrl: api.ShortUrl{ID: id, ShortCode: code, CreatedBy: id, TargetURL: "https://example.test/" + id, IsActive: true}}
+		if _, err := kv.Put(t.Context(), id, value.Bytes()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := linksForTest(t, nc, "kv")
+	for _, code := range []string{"example", " "} {
+		if link, err := s.Resolve(code); err != nil || link.ID != "" {
+			t.Fatal("resolved invalid alias", link.ID, err)
+		}
+	}
+	if row, err := s.Resolve("safe"); err != nil || row.ID != "d" {
+		t.Fatal("unaffected link lost", err)
+	}
+	if _, err := s.create("example", "https://example.test", "other"); !errors.Is(err, errTaken) {
+		t.Fatal("ambiguous alias claimed", err)
+	}
+	for _, id := range []string{"a", "c"} {
+		row, err := s.edit(api.ShortUrlUpdateRequest{ID: id, ShortCode: "fixed-" + id})
+		if err != nil || row.CreatedBy != id {
+			t.Fatal("owner repair failed", err)
+		}
+	}
+	if row, err := s.Resolve("example"); err != nil || row.ID != "b" {
+		t.Fatal("remaining code not restored", err)
+	}
+}

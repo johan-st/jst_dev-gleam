@@ -8,7 +8,7 @@
 
 **Turn off** stops future personal alerts and keeps the saved topic. If you change the topic, subscribe to the new name on your devices. Changing the setting in jst.dev does not manage subscriptions in the ntfy app.
 
-Only the signed-in owner can access these settings through jst.dev. On ntfy.sh, anyone who knows a public topic can read or publish messages. Keep the generated name secret. [Topic names](https://docs.ntfy.sh/publish/#picking-a-topic) are case-sensitive and use 1–64 ASCII letters, digits, hyphens or underscores. The service rejects reserved routes.
+The signed-in owner needs both `profile.read` and `profile.edit` for every settings endpoint. On ntfy.sh, anyone who knows a public topic can read or publish messages. Keep the generated name secret. [Topic names](https://docs.ntfy.sh/publish/#picking-a-topic) are case-sensitive and use 1–64 ASCII letters, digits, hyphens or underscores. The service rejects reserved routes.
 
 ## HTTP API
 
@@ -17,7 +17,7 @@ All three endpoints require a session whose subject matches `{id}`. Responses us
 | Method | Path | Action |
 | --- | --- | --- |
 | GET | `/api/users/{id}/notifications` | Read the topic and opt-in. The initial setting is off. |
-| PUT | `/api/users/{id}/notifications` | Replace both fields with `{"topic":"…","enabled":true}`. |
+| PUT | `/api/users/{id}/notifications` | Send the topic, enabled flag and revision from the last read. A stale revision returns 409. Reload before saving again. |
 | POST | `/api/users/{id}/notifications/test` | Send a fixed message to the saved topic. Returns 204 on acceptance or 409 when disabled. |
 
 The public `POST /api/notifications` form still contacts the site owner.

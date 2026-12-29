@@ -1133,6 +1133,8 @@ func handleShortUrlCreate(l *jst_log.Logger, nc *nats.Conn, check authorize) htt
 			logger.Error("service error: %s - %s", errorCode, errorMsg)
 
 			switch errorCode {
+			case "LINK_TOO_LARGE":
+				http.Error(w, "Short link exceeds the storage limit. Shorten the destination or alias.", http.StatusRequestEntityTooLarge)
 			case "SHORT_CODE_TAKEN":
 				http.Error(w, "short code already exists", http.StatusConflict)
 			case "INVALID_REQUEST":
@@ -1290,6 +1292,8 @@ func handleShortUrlUpdate(l *jst_log.Logger, nc *nats.Conn, check authorize) htt
 			switch errorCode {
 			case "NOT_FOUND":
 				http.NotFound(w, r)
+			case "LINK_TOO_LARGE":
+				http.Error(w, "Short link exceeds the storage limit. Shorten the destination or alias.", http.StatusRequestEntityTooLarge)
 			case "SHORT_CODE_TAKEN":
 				http.Error(w, "short code already exists", http.StatusConflict)
 			case "INVALID_REQUEST":

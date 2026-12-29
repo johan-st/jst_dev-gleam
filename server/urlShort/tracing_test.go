@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"strings"
 	"testing"
 	"time"
 
@@ -37,7 +38,7 @@ func testURLService(t *testing.T) (*ShortUrlService, createURL) {
 	t.Cleanup(broker.Shutdown)
 	t.Cleanup(nc.Close)
 	log.Connect(nc)
-	service, err := New(ctx, &Conf{NatsConn: nc, Logger: log})
+	service, err := New(ctx, &Conf{NatsConn: nc, Logger: log, Store: "kv"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,4 +99,5 @@ func TestURLCreationTraces(t *testing.T) {
 	create("fixed", "https://example.com", "owner", "")
 	create("fixed", "https://duplicate.example", "owner", "SHORT_CODE_TAKEN")
 	create("invalid", "", "owner", "INVALID_REQUEST")
+	create("large", "https://example.test/"+strings.Repeat("x", 1024), "owner", "LINK_TOO_LARGE")
 }

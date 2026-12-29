@@ -16,13 +16,13 @@ A runner keeps active keys in Go memory. The JetStream journal is authoritative.
 3. Call `Update(ctx, key, decide)` with a verified actor and typed input. Return a proposed event, an error, or nil for a no-op. The runner validates the encoded candidate with `Apply` and installs it after PubAck. It serializes local decisions in 64 lock stripes. Other servers compete through the expected last sequence on that exact subject.
 4. Use `Read` for the local view and `Current` to check the broker head. Call the feature's authorization and view logic before responding. Keep credential hashes, internal events and checkpoint data private.
 
-A conflict requires a domain decision. Games re-evaluate a competing move once. Articles retain the user's edit base and return HTTP 409 for conflicting content. A timeout can follow a successful append. Reconcile against a recorded move ID or the exact saved revision before retrying. Each feature defines its own retry horizon.
+A conflict requires a domain decision. Games re-evaluate a competing move once. A timeout can follow a successful append. Reconcile against a recorded move ID or the exact saved revision before retrying. Each feature defines its own retry horizon.
 
 ## Recovery and live delivery
 
 - The live consumer starts before a cold read captures the subject head. Recovery installs a matching checkpoint and replays the suffix through that head. Long suffixes and explicit history requests use a temporary filtered consumer. A lost session discards the entire in-memory cache. Reads fail while the feed recovers.
 - The checkpoint worker has two pending slots. It skips work under pressure and uses KV revision checks to avoid regression. The namespace binds the stream, creation time, schema and key. A digest detects accidental corruption. A missing, incompatible, oversized or corrupt checkpoint can be rebuilt from the retained journal.
-- Subscribe with `Changes` before enumerating a view. An update carries only a key and version. Filter the new value and deduplicate versions. A closed channel requires a fresh snapshot. The [article gateway](../web/WEBSOCKET_ARTICLES.md) shares one index per audience and accepts short reconnects with a cursor.
+- Subscribe with `Changes` before enumerating a view. An update carries only a key and version. Filter the new value and deduplicate versions. A closed channel requires a fresh snapshot.
 - Protect journal subjects and `PROJECTION_SNAPSHOTS` with service-only credentials. This runner assumes permanent events. A journal with expiring records needs separate retained-head and durable-version checks before adoption.
 
 ## Rollout
@@ -32,9 +32,12 @@ The server works with hosted or embedded JetStream. Check stream and consumer qu
 | Feature | Source | Checkpoint interval | Warm cache |
 | --- | --- | ---: | ---: |
 | [Hnefatafl](../games/hnefatafl/service.go) | Existing `GAMES_HNEFATAFL` | 12 events per room | 8 MiB |
+| [Short links](../urlShort/projection.go) | KV_url_short | Latest value per ID | ID and short-code indexes |
 | [Chat](../convo/convo.go) | CHAT | Complete room metadata and expiring posts | Latest 50 posts per room |
 
 Hnefatafl uses the existing 128 MiB journal and a shared 64 MiB snapshot bucket. The bucket requires an additional stream. Check storage and subscription quotas before deployment. Notification destinations remain in the private ntfy bucket. Only account IDs are recorded for seat notifications. Replaying a game never sends a notification.
+
+Short links stay in the existing KV bucket. Check the largest records before deploying. The 1 KiB value limit includes JetStream concurrency headers. Near-limit legacy destinations can still redirect, but edits and access counts can fail until the record is shortened or the bucket limit is raised. Empty or ambiguous aliases cannot redirect. Owners can still repair the records by ID.
 
 See the [chat deployment notes](../../CHAT_REQUEST_FEATURE.md) for private chat migration. The permission directory uses committed-change signals, and article and short-link WebSockets share one KV watcher per bucket per server.
 

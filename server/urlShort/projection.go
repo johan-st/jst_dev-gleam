@@ -75,12 +75,30 @@ func applyLink(r projection.Item[api.ShortUrl], e linkEvent) (api.ShortUrl, erro
 // stream head. Counts and destination edits use per-ID concurrency.
 type directory struct {
 	links map[string]projection.Item[api.ShortUrl]
-	codes map[string]string
+	codes map[string]map[string]struct{}
 	last  projection.Item[api.ShortUrl]
 }
 
 func newDirectory() directory {
-	return directory{links: make(map[string]projection.Item[api.ShortUrl]), codes: make(map[string]string)}
+	return directory{links: make(map[string]projection.Item[api.ShortUrl]), codes: make(map[string]map[string]struct{})}
+}
+
+// Legacy edits could leave duplicate aliases. Keep both records manageable
+// by ID, but never guess a redirect target while the alias is ambiguous.
+func (d directory) resolve(code string) string {
+	ids := d.codes[code]
+	if len(ids) == 1 {
+		for id := range ids {
+			return id
+		}
+	}
+	return ""
+}
+
+func (d directory) taken(code, id string) bool {
+	ids := d.codes[code]
+	_, own := ids[id]
+	return len(ids) > 1 || len(ids) == 1 && !own
 }
 
 func (d *directory) change(m jetstream.Msg, seq uint64) error {
@@ -92,7 +110,7 @@ func (d *directory) change(m jetstream.Msg, seq uint64) error {
 				return err
 			}
 			link.ShortCode = canonical(link.ShortCode)
-			if link.ID != key || link.ShortCode == "" {
+			if link.ID != key {
 				return errInvalid
 			}
 		}
@@ -113,16 +131,25 @@ func (d *directory) change(m jetstream.Msg, seq uint64) error {
 			return err
 		}
 	}
-	if other := d.codes[link.ShortCode]; other != "" && other != key {
+	if !legacy && d.taken(link.ShortCode, key) {
 		return errTaken
 	}
-	delete(d.codes, d.links[key].State.ShortCode)
+	old := d.links[key].State.ShortCode
+	delete(d.codes[old], key)
+	if len(d.codes[old]) == 0 {
+		delete(d.codes, old)
+	}
 	d.last = projection.Item[api.ShortUrl]{Key: key, Version: seq, State: link}
 	if link.ID == "" {
 		delete(d.links, key)
 	} else {
 		d.links[key] = d.last
-		d.codes[link.ShortCode] = key
+		if code := link.ShortCode; code != "" {
+			if d.codes[code] == nil {
+				d.codes[code] = make(map[string]struct{})
+			}
+			d.codes[code][key] = struct{}{}
+		}
 	}
 	return nil
 }
@@ -180,7 +207,7 @@ func (s *ShortUrlService) lookup(id, code string) (api.ShortUrl, error) {
 	var link api.ShortUrl
 	err := s.view.Read(s.ctx, 0, func(d directory, _ uint64) {
 		if id == "" {
-			id = d.codes[canonical(code)]
+			id = d.resolve(canonical(code))
 		}
 		link = d.links[id].State
 	})
@@ -267,14 +294,13 @@ func (s *ShortUrlService) change(kind, id, code string, decide func(api.ShortUrl
 		err := s.view.Read(ctx, 0, func(d directory, through uint64) {
 			key := id
 			if key == "" && code != "" {
-				key = d.codes[code]
+				key = d.resolve(code)
 			}
 			before = d.links[key]
 			before.Key = key
 			head = through
 			event = linkEvent{Kind: kind, Previous: before.Version, Value: decide(before.State)}
-			owner := d.codes[event.Value.ShortCode]
-			taken = owner != "" && owner != key
+			taken = d.taken(event.Value.ShortCode, key)
 		})
 		if err != nil {
 			return zero, err
