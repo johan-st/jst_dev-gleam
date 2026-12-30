@@ -57,6 +57,7 @@ func TestOperationGrants(t *testing.T) {
 	}
 	guest := opgrant.Principal{SubjectID: GameGuest, SessionExpiresAt: p.SessionExpiresAt}
 	check(t, s.Authorize(ctx, guest, []string{"game", "hnefatafl", "room"}, []byte("session"), gameActions()...))
+	reject(s.Authorize(ctx, guest, []string{"game", "hnefatafl", "room"}, nil, api.GameCreate))
 	reject(s.Authorize(ctx, guest, op.Resource, nil, api.Edit))
 	reject(s.Assign(ctx, id, 1, GameGuest, "User"))
 	room := []string{"chat", "room", "one"}
@@ -125,6 +126,7 @@ func checkOfflineUpgrade(t *testing.T, withGuests, withChat bool) {
 	check(t, err)
 	old := []string{"articles.create", "articles.delete", "articles.edit", "articles.publish", "phos.view", "roles.manage", "users.invite", "users.manage"}
 	if withGuests {
+		old = append(old, api.GameCreate)
 		old = append(old, gameActions()...)
 		if withChat {
 			old = append(old, chatActions()...)
@@ -147,7 +149,7 @@ func checkOfflineUpgrade(t *testing.T, withGuests, withChat bool) {
 	legacyScope := scion.Scope{Path: []string{}, Subtree: true}
 	if withGuests {
 		check(t, tx.register(GameGuest, "operator"))
-		check(t, tx.apply(tx.issue(ctx, root, GameGuest, "guest-games", grantPart{scope: legacyScope, act: gameActions()}, signer)))
+		check(t, tx.apply(tx.issue(ctx, root, GameGuest, "guest-games", grantPart{scope: legacyScope, act: append([]string{api.GameCreate}, gameActions()...)}, signer)))
 	}
 	if withChat {
 		check(t, tx.register(ChatGuest, "operator"))

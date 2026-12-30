@@ -32,7 +32,13 @@ func chatActions() []string {
 }
 
 func gameActions() []string {
-	return []string{api.GameCreate, api.GameJoin, api.GameLive, api.GameMove, api.GameRematch, api.GameWatch}
+	return []string{api.GameJoin, api.GameLive, api.GameMove, api.GameRematch, api.GameWatch}
+}
+
+// Older realms issued creation rights to guests. Cap those grants at the
+// current guest policy both when authorizing and when displaying permissions.
+func guestActionAllowed(id, action string) bool {
+	return id != GameGuest || slices.Contains(gameActions(), action)
 }
 
 type assignment struct {
@@ -114,7 +120,7 @@ func (t *transaction) register(id, authorizer string) error {
 }
 
 func (t *transaction) can(ctx context.Context, id, permission string) bool {
-	return t.on(ctx, id, permission, scopeFor(choices[permission].acting(false), id).Path)
+	return guestActionAllowed(id, permission) && t.on(ctx, id, permission, scopeFor(choices[permission].acting(false), id).Path)
 }
 
 func (t *transaction) on(ctx context.Context, id, permission string, path []string) bool {

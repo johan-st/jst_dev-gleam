@@ -11,6 +11,32 @@ import routes
 import session
 import view/page/hnefatafl as room_view
 
+pub fn guests_need_a_link_and_cannot_create_test() {
+  let guest = game.init("", None)
+  let render = fn(model) {
+    room_view.view(model, fn(msg) { msg }, None, 0) |> element.to_string
+  }
+  game.allowed(guest, "create") |> should.be_false
+  game.allowed(guest, "unknown") |> should.be_false
+  send(guest, game.Create) |> should.equal(guest)
+  string.contains(render(guest), "Sign In") |> should.be_true
+  string.contains(render(guest), "Create private game") |> should.be_false
+  let invited = game.init("ABCD2345", Some("join=secret"))
+  string.contains(render(invited), "Join game") |> should.be_true
+  string.contains(render(invited), "New game") |> should.be_false
+  let watch = game.init("ABCD2345", Some("watch=secret"))
+  game.can_open(watch) |> should.be_true
+  string.contains(render(watch), "Create private game") |> should.be_false
+  let assert Ok(auth) =
+    json.parse(
+      "{\"subject\":\"player\",\"expiresAt\":1900000000,\"permissions\":[\"hnefatafl.live\",\"hnefatafl.create\"]}",
+      session.session_decoder(),
+    )
+  let member = game.Model(..guest, auth:)
+  string.contains(render(member), "Create private game") |> should.be_true
+  send(member, game.Create).pending |> should.be_true
+}
+
 pub fn signed_in_players_use_their_own_actions_test() {
   let assert Ok(auth) =
     json.parse(

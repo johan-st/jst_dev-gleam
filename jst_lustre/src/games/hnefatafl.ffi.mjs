@@ -52,9 +52,7 @@ export function members(receive) {
 export function create(side, username, member_key, created, failed) {
   const request = {};
   current = request;
-  ensureSession().then(async () => {
-    if (request !== current) return;
-    const {id} = await post("create", { side, username, member_key });
+  post("create", { side, username, member_key }).then(({id}) => {
     if (request === current) created(id);
   }).catch(error => {
     if (request !== current) return;
@@ -145,7 +143,7 @@ export function acknowledge(id, round, ply) {
   }
 }
 
-// Starting the directory and a room at once must issue only one guest cookie.
+// Coalesce overlapping room requests while establishing a guest cookie.
 let opening;
 function ensureSession() {
   return opening ??= ensureVisitor(post).finally(() => { opening = undefined; });
@@ -169,9 +167,8 @@ export function mine(receive, offline, changed) {
     stream.timer = setTimeout(open, stream.delay);
     stream.delay = Math.min(8000, stream.delay * 2);
   };
-  const open = async () => {
+  const open = () => {
     try {
-      await ensureSession();
       if (directory !== stream) return;
       const url = new URL(api + "mine", location.href);
       url.protocol = location.protocol === "https:" ? "wss:" : "ws:";

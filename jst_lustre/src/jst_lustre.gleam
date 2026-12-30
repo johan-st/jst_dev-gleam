@@ -391,9 +391,7 @@ fn update_site(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
   let #(games, listen) =
     lobby.sync(
       next.lobby,
-      next.route == routes.Games
-        && next.session != session.Pending
-        && game.allowed(next.game, "live"),
+      next.route == routes.Games && lobby.can_list(next.session),
       changed,
       model.session != next.session,
     )

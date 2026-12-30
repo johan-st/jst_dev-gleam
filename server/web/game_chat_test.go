@@ -47,13 +47,24 @@ func chatSend(t *testing.T, c *websocket.Conn, text, role string) chatPost {
 	return f.Messages[0]
 }
 
+func memberHost(t *testing.T, m Management, srv *httptest.Server, actor string, login func(string) (*http.Cookie, string)) browser {
+	t.Helper()
+	registerGameHost(t, m.Users)
+	if err := m.Grants.Assign(t.Context(), actor, 1, gameHostID, "User"); err != nil {
+		t.Fatal(err)
+	}
+	cookie, _ := login("game-host")
+	return signedInGameBrowser(t, srv, cookie)
+}
+
 func TestGameChatLiveReplayAndRevoke(t *testing.T) {
-	site, _, _ := accessSite(t)
+	site, m, _ := accessSite(t)
 	request, login := testBrowser(t, site)
-	admin, _ := login("johan-st")
+	admin, actor := login("johan-st")
 	srv := httptest.NewServer(site.handler)
 	defer srv.Close()
-	host, other, viewer, outsider := guest(t, srv), guest(t, srv), guest(t, srv), guest(t, srv)
+	host := memberHost(t, m, srv, actor, login)
+	other, viewer, outsider := guest(t, srv), guest(t, srv), guest(t, srv)
 	var room struct{ ID string }
 	if err := json.Unmarshal([]byte(host.post(t, "create", `{"side":"defenders"}`, 200)), &room); err != nil {
 		t.Fatal(err)
@@ -148,11 +159,12 @@ func TestGameChatLiveReplayAndRevoke(t *testing.T) {
 }
 
 func TestSharedGuestMigration(t *testing.T) {
-	site, _, _ := accessSite(t)
+	site, m, _ := accessSite(t)
 	request, login := testBrowser(t, site)
-	admin, _ := login("johan-st")
+	admin, actor := login("johan-st")
 	srv := httptest.NewServer(site.handler)
 	defer srv.Close()
+	creator := memberHost(t, m, srv, actor, login)
 	base, _ := url.Parse(srv.URL)
 	for _, first := range []string{gamePath, chatPath} {
 		t.Run(first, func(t *testing.T) {
@@ -160,11 +172,12 @@ func TestSharedGuestMigration(t *testing.T) {
 			jar := host.client.Jar
 			gameProof := jar.Cookies(base)[0].Value
 			var room struct{ ID string }
-			if err := json.Unmarshal([]byte(host.post(t, "create", `{"side":"defenders"}`, 200)), &room); err != nil {
+			if err := json.Unmarshal([]byte(creator.post(t, "create", `{"side":"defenders"}`, 200)), &room); err != nil {
 				t.Fatal(err)
 			}
 			id := room.ID
-			original := readGame(t, host.connect(t, id))
+			original := readGame(t, creator.connect(t, id))
+			host.post(t, id+"/join", `{"token":"`+original.Invite+`"}`, 200)
 			priv := uuid.NewString()
 			chatProof := request("POST", chatPath+"session", nil, "{}", 204).Result().Cookies()[0]
 			request("POST", chatPath+"request", chatProof, `{"id":"`+priv+`","name":"Legacy"}`, 200)
@@ -193,12 +206,10 @@ func TestSharedGuestMigration(t *testing.T) {
 				}
 			}
 			shared := jar.Cookies(base)[0].Value
-			if got := readGame(t, host.connect(t, id)); !got.Host || got.Watch != original.Watch || got.Invite != original.Invite {
-				t.Fatal("lost guest links")
+			if got := readGame(t, host.connect(t, id)); got.Host || got.Role != "attackers" || got.Watch != "" || got.Invite != "" {
+				t.Fatal("wrong guest seat after migration")
 			}
-			if _, rows := host.games(t); len(rows) != 1 || rows[0].ID != id {
-				t.Fatal("lost guest list")
-			}
+			host.expectGamesDenied(t, http.StatusUnauthorized)
 			if f := chatRead(t, host.chatSocket(t, priv), "ready"); !f.CanSend {
 				t.Fatal(f)
 			}
@@ -207,8 +218,11 @@ func TestSharedGuestMigration(t *testing.T) {
 			host.post(t, "create", `{"side":"attackers"}`, 403)
 			chatRead(t, host.chatSocket(t, priv), "denied")
 			jar.SetCookies(base, []*http.Cookie{{Name: admin.Name, Value: admin.Value, Path: "/"}})
-			if got := readGame(t, host.connect(t, id)); got.Invite != original.Invite {
+			if got := readGame(t, host.connect(t, id)); got.Role != "attackers" || got.Host {
 				t.Fatal("lost ownership proof after login")
+			}
+			if _, rows := host.games(t); len(rows) != 0 {
+				t.Fatal("signed-in directory inherited browser seats")
 			}
 			jar.SetCookies(base, []*http.Cookie{{Name: cookieAuth, Path: "/", MaxAge: -1}})
 			if cs := jar.Cookies(base); len(cs) != 1 || cs[0].Value != shared {

@@ -61,7 +61,7 @@ func TestRoomRecoveryAtEveryCut(t *testing.T) {
 			t.Fatalf("different room after cut %d", cut)
 		}
 		zero := 0
-		retry := api.Request{Round: 1, Principal: "host", ExpectedMove: &zero, CommandID: "cmd", Move: next.Move}
+		retry := api.Request{Round: 1, Principal: api.Member("host-user"), UserID: "host-user", Browser: "host", ExpectedMove: &zero, CommandID: "cmd", Move: next.Move}
 		if e, why := got.State.decide(api.Move, retry); e.Kind != "" || why != "" {
 			t.Fatal("lost move receipt", why)
 		}
@@ -82,6 +82,10 @@ func TestGuestSeatAndMemberReservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := api.Request{Principal: api.Member("alice"), UserID: "alice"}
+	guest := api.Request{Principal: "browser"}
+	if _, why := r.decide(api.Report, guest); why != "private game" || r.view(guest).View != nil {
+		t.Fatal("old host cookie retained guest access")
+	}
 	if r.player(host) == "browser" {
 		t.Fatal("alert recipient inherited an old seat")
 	}
@@ -102,12 +106,13 @@ func TestGuestSeatAndMemberReservation(t *testing.T) {
 		t.Fatal("lost invitation in checkpoint", err)
 	}
 	row := listing{seats: restored.seats, round: 1, sequence: 2}
-	asGuest := api.Request{Principal: "browser", Browser: "browser"}
-	if result, ok := row.summary("ABCD2345", asGuest); !ok || result.Other != "" {
-		t.Fatal("guest saw private recipient")
+	for _, id := range []string{"", "browser", "alice"} {
+		if _, ok := row.summary("ABCD2345", id); ok {
+			t.Fatal("guest seat appeared in account directory", id)
+		}
 	}
 	invitee := api.Request{Principal: api.Member("bob"), UserID: "bob", Browser: "browser", InviteVersion: 1}
-	if result, ok := row.summary("ABCD2345", invitee); !ok || result.Status != "invitation" || result.Other != "Alice" {
+	if result, ok := row.summary("ABCD2345", invitee.UserID); !ok || result.Status != "invitation" || result.Other != "Alice" {
 		t.Fatal("shared device hid invitation", result)
 	}
 	invitee.Action = api.Withdraw
@@ -122,11 +127,11 @@ func TestGuestSeatAndMemberReservation(t *testing.T) {
 
 func TestDirectoryTracksRematchesAndClosure(t *testing.T) {
 	l := listing{round: 1, sequence: 5, ended: true, winner: rules.Defenders}
-	l.change(event{Kind: created, Player: "host", Side: rules.Defenders})
-	l.change(event{Kind: joined, Player: "opponent"})
+	l.change(event{Kind: created, Player: api.Member("host"), Side: rules.Defenders})
+	l.change(event{Kind: joined, Player: api.Member("opponent")})
 	check := func(player, status string, side rules.Side) {
 		t.Helper()
-		row, ok := l.summary("ABCD2345", api.Request{Principal: player})
+		row, ok := l.summary("ABCD2345", player)
 		if ok != (status != "") || row.Status != status || row.Role != side {
 			t.Fatalf("%s got %+v visible %t", player, row, ok)
 		}
@@ -134,7 +139,7 @@ func TestDirectoryTracksRematchesAndClosure(t *testing.T) {
 	check("host", "won", rules.Defenders)
 	check("opponent", "lost", rules.Attackers)
 	check("spectator", "", "")
-	l.offer = "host"
+	l.offer = api.Member("host")
 	check("host", "offered", rules.Defenders)
 	check("opponent", "rematch", rules.Attackers)
 	l.round, l.ended, l.offer, l.turn = 2, false, "", rules.Defenders

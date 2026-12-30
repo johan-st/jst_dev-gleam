@@ -5,6 +5,7 @@ import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import lustre/effect.{type Effect}
+import session
 
 pub type Game {
   Game(
@@ -54,6 +55,11 @@ fn answer(
 
 pub fn init() -> Model {
   Model(False, None, "", "")
+}
+
+/// Only an account with live access can list games, even on a guest browser.
+pub fn can_list(auth: session.Session) -> Bool {
+  session.permission_any(auth, ["hnefatafl.live"])
 }
 
 /// Subscribe on first use and keep the list warm across internal navigation.

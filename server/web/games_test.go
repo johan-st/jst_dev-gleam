@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	nserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
@@ -24,7 +24,12 @@ import (
 	"jst_dev/server/games/hnefatafl"
 	"jst_dev/server/games/hnefatafl/api"
 	"jst_dev/server/games/hnefatafl/rules"
+	"jst_dev/server/jst_log"
+	"jst_dev/server/who"
+	whoAPI "jst_dev/server/who/api"
 )
+
+const gameHostID = "9a04e722-fd41-47df-aa8f-a83523e39933"
 
 func testGameServer(t *testing.T, dir string) *httptest.Server {
 	t.Helper()
@@ -93,7 +98,7 @@ func testGameManagement(t *testing.T, nc *nats.Conn) Management {
 	key := [32]byte{1}
 	store, err := access.Open(t.Context(), js, key)
 	if errors.Is(err, jetstream.ErrBucketNotFound) {
-		if err = access.Bootstrap(t.Context(), js, key, [32]byte{2}, uuid.NewString()); err != nil {
+		if err = access.Bootstrap(t.Context(), js, key, [32]byte{2}, gameHostID); err != nil {
 			t.Fatal(err)
 		}
 		store, err = access.Open(t.Context(), js, key)
@@ -101,7 +106,43 @@ func testGameManagement(t *testing.T, nc *nats.Conn) Management {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Management{Grants: store}
+	users, err := who.New(t.Context(), &who.Conf{
+		NatsConn: nc, Logger: jst_log.NewLogger("test", jst_log.DefaultSubjects()),
+		JwtSecret: []byte(dashboardTestSecret), Pepper: base64.StdEncoding.EncodeToString(make([]byte, 32)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !users.Active(t.Context(), gameHostID) {
+		registerGameHost(t, users)
+	}
+	return Management{Grants: store, Users: users}
+}
+
+func registerGameHost(t *testing.T, users *who.Who) {
+	t.Helper()
+	create, err := users.PrepareRegistration(t.Context(), gameHostID, whoAPI.UserCreateRequest{
+		Username: "game-host", Email: "game-host@example.test", Password: samplePassword,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := create(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func signedInGameBrowser(t *testing.T, srv *httptest.Server, cookie *http.Cookie) browser {
+	t.Helper()
+	b := guest(t, srv)
+	base, _ := url.Parse(srv.URL)
+	b.client.Jar.SetCookies(base, []*http.Cookie{{Name: cookie.Name, Value: cookie.Value, Path: "/"}})
+	return b
+}
+
+func gameHost(t *testing.T, srv *httptest.Server) browser {
+	t.Helper()
+	return signedInGameBrowser(t, srv, dashboardCookie(t, gameHostID, audience, time.Now().Add(time.Hour).Unix()))
 }
 
 func testGameGateway(t *testing.T, nc *nats.Conn) *httptest.Server {
@@ -110,7 +151,7 @@ func testGameGateway(t *testing.T, nc *nats.Conn) *httptest.Server {
 	if err := (gameBoundary{testGameManagement(t, nc), nc, "test-secret"}).routes(t.Context(), mux, newGameUpdates()); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewServer(authJwt(dashboardTestSecret, mux))
 	t.Cleanup(srv.Close)
 	return srv
 }
@@ -120,7 +161,7 @@ func testGameGateway(t *testing.T, nc *nats.Conn) *httptest.Server {
 func TestGameSocketSubscriptionLimit(t *testing.T) {
 	const limit = 40
 	srv, _ := gameServerWithLimit(t, t.TempDir(), limit)
-	host, other := guest(t, srv), guest(t, srv)
+	host, other := gameHost(t, srv), guest(t, srv)
 	var room struct{ ID string }
 	if err := json.Unmarshal([]byte(host.post(t, "create", `{"side":"defenders"}`, 200)), &room); err != nil {
 		t.Fatal(err)
@@ -153,7 +194,7 @@ func TestGameSocketSubscriptionLimit(t *testing.T) {
 func TestGameMoveDeliveryAcrossGateways(t *testing.T) {
 	first, nc := gameServerWithLimit(t, t.TempDir(), 0)
 	second := testGameGateway(t, nc)
-	host, other := guest(t, first), guest(t, second)
+	host, other := gameHost(t, first), guest(t, second)
 	var room struct{ ID string }
 	if err := json.Unmarshal([]byte(host.post(t, "create", `{"side":"defenders"}`, 200)), &room); err != nil {
 		t.Fatal(err)
@@ -294,13 +335,72 @@ func readGame(t *testing.T, c *websocket.Conn) gameSnapshot {
 	return view
 }
 
+func TestGuestGameEndpoints(t *testing.T) {
+	srv, nc := gameServerWithLimit(t, t.TempDir(), 0)
+	host, visitor := gameHost(t, srv), guest(t, srv)
+	const setup = `{"side":"attackers"}`
+	var room struct{ ID string }
+	if err := json.Unmarshal([]byte(host.post(t, "create", setup, 200)), &room); err != nil {
+		t.Fatal(err)
+	}
+	id := room.ID
+	start := readGame(t, host.connect(t, id))
+	player := `{"token":"` + start.Invite + `"}`
+	watch := `{"token":"` + start.Watch + `"}`
+	noCookie := browser{srv.Client(), srv}
+	noCookie.post(t, "create", setup, 401)
+	noCookie.post(t, id+"/join", player, 401)
+	noCookie.post(t, id+"/watch", watch, 401)
+	visitor.expectGamesDenied(t, http.StatusUnauthorized)
+	resp, err := visitor.client.Get(srv.URL + gamePath + "members")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatal("guest member directory", resp.StatusCode)
+	}
+	denied := func(b browser) {
+		t.Helper()
+		b.post(t, "create", setup, 403)
+		for _, action := range []string{"invite", "withdraw", "accept", "decline", "close", "revoke_links"} {
+			b.post(t, id+"/"+action, "{}", 403)
+		}
+	}
+	denied(visitor)
+	for _, action := range []string{"join", "watch", "move", "report", "rematch"} {
+		visitor.post(t, id+"/"+action, "{}", 403)
+	}
+	var result api.Response
+	if err := visitor.connectRound(t, id, 1).ReadJSON(&result); err != nil || result.Error != "private game" {
+		t.Fatal("uninvited guest replay", err)
+	}
+	visitor.post(t, id+"/watch", player, 403)
+	visitor.post(t, id+"/join", watch, 403)
+	visitor.post(t, id+"/watch", watch, 200)
+	denied(visitor)
+	for _, action := range []string{"move", "report", "rematch"} {
+		visitor.post(t, id+"/"+action, "{}", 403)
+	}
+	visitor.post(t, id+"/join", player, 200)
+	denied(visitor)
+	if got := readGame(t, visitor.connect(t, id)); got.Role != "defenders" || got.Host || got.Watch != "" || got.Invite != "" {
+		t.Fatal("unexpected linked player privileges")
+	}
+	// The service must reject browser-hosted creation even on an older gateway.
+	req := api.Request{ID: "ABCD2345", Principal: "guest", Side: rules.Attackers, InviteHash: "invite", WatchHash: "watch"}
+	if res, err := api.Call(t.Context(), nc, api.Create, req); err != nil || res.Error != "private game" {
+		t.Fatal("guest creation reached journal", res.Error, err)
+	}
+}
+
 func TestPrivateGame(t *testing.T) {
 	dir := t.TempDir()
 	var host browser
 	var id string
 	t.Run("play", func(t *testing.T) {
 		srv := testGameServer(t, dir)
-		host = guest(t, srv)
+		host = gameHost(t, srv)
 		other, watcher := guest(t, srv), guest(t, srv)
 		var result struct{ ID string }
 		data := host.post(t, "create", `{"side":"defenders"}`, 200)
@@ -368,7 +468,7 @@ func TestPrivateGame(t *testing.T) {
 
 func TestSeatRace(t *testing.T) {
 	srv := testGameServer(t, t.TempDir())
-	host := guest(t, srv)
+	host := gameHost(t, srv)
 	var result struct{ ID string }
 	if err := json.Unmarshal([]byte(host.post(t, "create", `{"side":"attackers"}`, 200)), &result); err != nil {
 		t.Fatal(err)
@@ -386,7 +486,7 @@ func TestSeatRace(t *testing.T) {
 
 func TestCompetingMoves(t *testing.T) {
 	srv := testGameServer(t, t.TempDir())
-	host, other := guest(t, srv), guest(t, srv)
+	host, other := gameHost(t, srv), guest(t, srv)
 	var room struct{ ID string }
 	if err := json.Unmarshal([]byte(host.post(t, "create", `{"side":"defenders"}`, 200)), &room); err != nil {
 		t.Fatal(err)
@@ -429,7 +529,7 @@ func playDraw(t *testing.T, id string, round int, defender, attacker browser) []
 
 func TestFinishedGameReplay(t *testing.T) {
 	srv := testGameServer(t, t.TempDir())
-	host, other, spectator := guest(t, srv), guest(t, srv), guest(t, srv)
+	host, other, spectator := gameHost(t, srv), guest(t, srv), guest(t, srv)
 	var room struct{ ID string }
 	if err := json.Unmarshal([]byte(host.post(t, "create", `{"side":"attackers"}`, 200)), &room); err != nil {
 		t.Fatal(err)
@@ -458,7 +558,7 @@ func TestRematch(t *testing.T) {
 	var room struct{ ID string }
 	t.Run("offers and swapped seats", func(t *testing.T) {
 		srv := testGameServer(t, dir)
-		host, other, viewer = guest(t, srv), guest(t, srv), guest(t, srv)
+		host, other, viewer = gameHost(t, srv), guest(t, srv), guest(t, srv)
 		if err := json.Unmarshal([]byte(host.post(t, "create", `{"side":"defenders"}`, 200)), &room); err != nil {
 			t.Fatal(err)
 		}

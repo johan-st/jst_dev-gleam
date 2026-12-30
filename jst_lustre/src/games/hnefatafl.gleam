@@ -260,15 +260,19 @@ pub fn clear_session(model: Model) -> Model {
 pub fn allowed(model: Model, action: String) -> Bool {
   case model.auth {
     session.Pending -> False
-    session.Unauthenticated -> True
+    session.Unauthenticated ->
+      case action {
+        "join" | "watch" | "live" | "move" | "rematch" -> True
+        _ -> False
+      }
     session.Authenticated(_) ->
       session.permission_any(model.auth, ["hnefatafl." <> action])
   }
 }
 
-/// Only members can address another account. Guests can still share a link.
+/// Creating a room and inviting members require access to the board.
 pub fn can_invite(model: Model) -> Bool {
-  session.subject(model.auth) != None && allowed(model, "create")
+  allowed(model, "create") && allowed(model, "live")
 }
 
 @external(javascript, "./hnefatafl.ffi.mjs", "members")
@@ -691,22 +695,25 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       }),
       effect.none(),
     )
-    Create if model.pending -> #(model, effect.none())
-    Create -> #(
-      Model(..model, pending: True, notice: ""),
-      effect.batch([
-        sound(model, "select"),
-        effect.from(fn(dispatch) {
-          create(
-            model.side,
-            string.trim(model.username),
-            member_key(model, model.username),
-            fn(id) { dispatch(Created(id)) },
-            fn(reason) { dispatch(Status(reason)) },
-          )
-        }),
-      ]),
-    )
+    Create ->
+      case model.pending || model.id != "" || !can_invite(model) {
+        True -> #(model, effect.none())
+        False -> #(
+          Model(..model, pending: True, notice: ""),
+          effect.batch([
+            sound(model, "select"),
+            effect.from(fn(dispatch) {
+              create(
+                model.side,
+                string.trim(model.username),
+                member_key(model, model.username),
+                fn(id) { dispatch(Created(id)) },
+                fn(reason) { dispatch(Status(reason)) },
+              )
+            }),
+          ]),
+        )
+      }
     SignIn | Created(_) -> #(model, effect.none())
     Join -> {
       let next = Model(..model, invited: False, notice: "")

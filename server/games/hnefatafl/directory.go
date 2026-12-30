@@ -35,14 +35,15 @@ type listing struct {
 	sequence      uint64
 }
 
-func (l listing) summary(id string, req api.Request) (Summary, bool) {
-	if l.closed || l.sequence == 0 {
+func (l listing) summary(id, userID string) (Summary, bool) {
+	if userID == "" || l.closed || l.sequence == 0 {
 		return Summary{}, false
 	}
-	player := l.player(req)
+	// A browser proof can resume a specific guest room, never list rooms.
+	player := api.Member(userID)
 	row := Summary{ID: id, Role: l.role(player, l.round), Round: l.round, sequence: l.sequence}
 	if row.Role == "" {
-		if req.UserID == "" || l.Invitation == nil || l.Invitation.ID != req.UserID {
+		if l.Invitation == nil || l.Invitation.ID != userID {
 			return Summary{}, false
 		}
 		row.Status, row.Other, row.InviteVersion = "invitation", l.Invitation.From, l.InviteVersion
@@ -56,7 +57,7 @@ func (l listing) summary(id string, req api.Request) (Summary, bool) {
 	switch {
 	case l.Invitation != nil:
 		row.Status = "sent"
-		if l.Invitation.SenderID == req.UserID {
+		if l.Invitation.SenderID == userID {
 			row.Other = l.Invitation.Name
 		}
 	case l.Opponent == "":
@@ -138,13 +139,13 @@ func OpenDirectory(ctx context.Context, nc *nats.Conn) (*Directory, error) {
 	return &Directory{view}, nil
 }
 
-// Subscribe snapshots the caller's seats and reservations before live changes.
+// Subscribe snapshots the authenticated account's seats and reservations before live changes.
 // An invitation disappearing sends only its former room ID to the invitee.
-func (d *Directory) Subscribe(ctx context.Context, req api.Request) ([]Summary, <-chan Summary, error) {
+func (d *Directory) Subscribe(ctx context.Context, userID string) ([]Summary, <-chan Summary, error) {
 	rows, tail, err := projection.Subscribe(ctx, d.view, func(state directory) []Summary {
 		out := []Summary{}
 		for id, room := range state.rooms {
-			if row, ok := room.summary(id, req); ok {
+			if row, ok := room.summary(id, userID); ok {
 				out = append(out, row)
 			}
 		}
@@ -154,10 +155,10 @@ func (d *Directory) Subscribe(ctx context.Context, req api.Request) ([]Summary, 
 		if id == "" {
 			return Summary{}, false
 		}
-		if row, ok := state.rooms[id].summary(id, req); ok {
+		if row, ok := state.rooms[id].summary(id, userID); ok {
 			return row, true
 		}
-		_, wasVisible := state.before.summary(id, req)
+		_, wasVisible := state.before.summary(id, userID)
 		return Summary{ID: id, Status: "removed"}, wasVisible
 	})
 	if err != nil {
