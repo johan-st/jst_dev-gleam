@@ -41,9 +41,7 @@ pub fn phos_frame(auth: Session, query: Option(String)) -> Element(msg) {
       html.iframe([
         attr.src(src),
         attr.title("Phos trace dashboard"),
-        attr.class(
-          "block h-[80vh] min-h-[560px] w-full rounded-lg border border-zinc-700 bg-zinc-950",
-        ),
+        attr.class("block h-full w-full border-0 bg-zinc-950"),
       ])
     }
   }
@@ -75,7 +73,14 @@ pub fn phos_panel(auth: Session) -> List(Element(msg)) {
             [html.text("Open in new tab ↗")],
           ),
         ]),
-        phos_frame(auth, None),
+        html.div(
+          [
+            attr.class(
+              "h-[80vh] min-h-[560px] overflow-hidden rounded-lg border border-zinc-700",
+            ),
+          ],
+          [phos_frame(auth, None)],
+        ),
       ]),
     ]
     False -> []

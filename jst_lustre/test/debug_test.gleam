@@ -27,6 +27,7 @@ pub fn phos_needs_an_active_permission_test() {
     |> element.fragment
     |> element.to_string
   string.contains(html, "<iframe") |> should.be_true
+  string.contains(html, "h-[80vh]") |> should.be_true
   string.contains(html, "src=\"/dashboard/frame\"") |> should.be_true
   string.contains(html, "href=\"/dashboard\"") |> should.be_true
   string.contains(html, "target=\"_blank\"") |> should.be_true
@@ -53,6 +54,8 @@ pub fn dashboard_link_preserves_filters_and_protects_the_frame_test() {
       session.session_decoder(),
     )
   let html = debug.phos_frame(viewer, query) |> element.to_string
+  string.contains(html, "h-full w-full") |> should.be_true
+  string.contains(html, "h-[80vh]") |> should.be_false
   string.contains(html, "src=\"/dashboard/frame?trace_id=abc\"")
   |> should.be_true
 }

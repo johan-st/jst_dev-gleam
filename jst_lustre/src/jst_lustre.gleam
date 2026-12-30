@@ -1847,11 +1847,21 @@ fn view(model: Model) -> Element(Msg) {
       articles: model.article_kv,
       kv_url: model.short_url_kv,
     )
+  case page, session.permission_any(model.session, ["phos.view"]) {
+    page.PageDashboard(query), True ->
+      html.main([attr.class("fixed inset-0")], [
+        page_debug.phos_frame(model.session, query),
+      ])
+    _, _ -> view_site(page, model)
+  }
+}
+
+fn view_site(page: page.Page, model: Model) -> Element(Msg) {
   let content = [save_feedback(model.notice), ..page_content(page, model)]
   // The board and trace waterfall use the available width on large screens.
   let layout = case page {
     page.PageHnefatafl(_) -> "hf-game py-4"
-    page.PageDebug | page.PageDashboard(_) -> page_debug.layout(model.session)
+    page.PageDebug -> page_debug.layout(model.session)
     _ -> "max-w-screen-md py-6 sm:py-8 md:py-10"
   }
   html.div(
