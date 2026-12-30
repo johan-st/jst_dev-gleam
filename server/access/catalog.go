@@ -30,14 +30,14 @@ func Services() []Service {
 			{"Delete articles", api.Delete, "", "article.*", "article.*"},
 		}},
 		{"Games", "Hnefatafl checks invitations, seats and turns on each room. Closing a reported game or revoking links grants no seat.", []Choice{
-			{"Start a game", api.GameCreate, "game.hnefatafl.*", "", "game.hnefatafl.*"},
-			{"Join by invitation", api.GameJoin, "game.hnefatafl.*", "", "game.hnefatafl.*"},
-			{"View board or replay", api.GameLive, "game.hnefatafl.*", "", "game.hnefatafl.*"},
+			{"Start games and invite members", api.GameCreate, "game.hnefatafl.*", "", "game.hnefatafl.*"},
+			{"Join games and reply to invitations", api.GameJoin, "game.hnefatafl.*", "", "game.hnefatafl.*"},
+			{"View games, invitations and replays", api.GameLive, "game.hnefatafl.*", "", "game.hnefatafl.*"},
 			{"Move on your turn", api.GameMove, "game.hnefatafl.*", "", "game.hnefatafl.*"},
 			{"Request or reply to a rematch", api.GameRematch, "game.hnefatafl.*", "", "game.hnefatafl.*"},
 			{"Use a spectator link", api.GameWatch, "game.hnefatafl.*", "", "game.hnefatafl.*"},
 			{"Close a reported game", api.GameClose, "", "game.hnefatafl.*", "game.hnefatafl.*"},
-			{"Revoke invite links", api.GameRevoke, "", "game.hnefatafl.*", "game.hnefatafl.*"},
+			{"Revoke links and pending invitations", api.GameRevoke, "", "game.hnefatafl.*", "game.hnefatafl.*"},
 		}},
 		{"URLs", "Use covers your own links. Manage covers links from every owner. Only a moderator can lift a moderation hold.", []Choice{
 			{"Create links", api.URLCreate, "url.{subject}.*", "url.*", "url.*"},

@@ -1,0 +1,248 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
+
+	"jst_dev/server/games/hnefatafl"
+	"jst_dev/server/games/hnefatafl/api"
+	whoAPI "jst_dev/server/who/api"
+)
+
+func (b browser) games(t *testing.T) (*websocket.Conn, []hnefatafl.Summary) {
+	t.Helper()
+	target, _ := url.Parse(b.server.URL + gamePath + "mine")
+	socket := b.socket(t, target)
+	_ = socket.SetReadDeadline(time.Now().Add(4 * time.Second))
+	var rows []hnefatafl.Summary
+	if err := socket.ReadJSON(&rows); err != nil || rows == nil {
+		t.Fatalf("missing list: %v", err)
+	}
+	return socket, rows
+}
+
+func TestMemberGameInvitations(t *testing.T) {
+	site, m, _ := accessSite(t)
+	_, login := testBrowser(t, site)
+	admin, actor := login("johan-st")
+	srv := httptest.NewServer(site.handler)
+	t.Cleanup(srv.Close)
+	base, _ := url.Parse(srv.URL)
+	signedIn := func(cookie *http.Cookie) browser {
+		b := guest(t, srv)
+		b.client.Jar.SetCookies(base, []*http.Cookie{{Name: cookie.Name, Value: cookie.Value, Path: "/"}})
+		return b
+	}
+	user := func(name string, revision uint64) *http.Cookie {
+		t.Helper()
+		id := uuid.NewString()
+		create, err := m.Users.PrepareRegistration(t.Context(), id, whoAPI.UserCreateRequest{Username: name, Email: name + "@example.test", Password: samplePassword})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = create(); err != nil {
+			t.Fatal(err)
+		}
+		if err = m.Grants.Assign(t.Context(), actor, revision, id, "User"); err != nil {
+			t.Fatal(err)
+		}
+		cookie, _ := login(name)
+		return cookie
+	}
+	alice, bob := user("alice", 1), user("bob", 2)
+	host, other, outsider := signedIn(alice), signedIn(bob), signedIn(admin)
+	visitor := guest(t, srv)
+	visitor.post(t, "create", `{"side":"attackers","username":"bob"}`, 403)
+	host.post(t, "create", `{"side":"attackers","username":"alice"}`, 409)
+	host.post(t, "create", `{"side":"attackers","username":"unknown"}`, 409)
+	mine, rows := host.games(t)
+	inbox, invites := other.games(t)
+	if len(rows)+len(invites) != 0 {
+		t.Fatal("failed invite created a room")
+	}
+	var room struct{ ID string }
+	body := host.post(t, "create", `{"side":"attackers"}`, 200)
+	if err := json.Unmarshal([]byte(body), &room); err != nil || !api.ValidID(room.ID) {
+		t.Fatal(body)
+	}
+	id := room.ID
+	next := func(s *websocket.Conn, status string) hnefatafl.Summary {
+		t.Helper()
+		_ = s.SetReadDeadline(time.Now().Add(4 * time.Second))
+		var row hnefatafl.Summary
+		_, data, err := s.ReadMessage()
+		if err != nil || json.Unmarshal(data, &row) != nil || row.ID != id || row.Status != status {
+			t.Fatalf("want %s, got %s: %v", status, data, err)
+		}
+		if strings.Contains(string(data), "member/") || strings.Contains(string(data), "@") || strings.Contains(string(data), "hash") {
+			t.Fatal("private details in list")
+		}
+		return row
+	}
+	next(mine, "waiting")
+	board := host.connect(t, id)
+	open := readGame(t, board)
+	if open.Invite == "" {
+		t.Fatal("no share link")
+	}
+	link := `{"token":"` + open.Invite + `"}`
+	const target = `{"username":"bob"}`
+	const first = `{"invite_version":1}`
+	const second = `{"invite_version":2}`
+	outsider.post(t, id+"/invite", target, 403)
+	host.post(t, id+"/invite", target, 200)
+	if got := readGame(t, board); got.Invite != "" || got.Invited != "bob" || got.InviteVersion != 1 {
+		t.Fatal("seat not reserved")
+	}
+	next(mine, "sent")
+	if row := next(inbox, "invitation"); row.Other != "alice" || row.Role != "defenders" || row.InviteVersion != 1 {
+		t.Fatal(row)
+	}
+	if _, rows := outsider.games(t); len(rows) != 0 {
+		t.Fatal("admin saw another player's game")
+	}
+	var denied api.Response
+	if err := other.connect(t, id).ReadJSON(&denied); err != nil || denied.Error != "private game" {
+		t.Fatal("invite alone granted board access")
+	}
+	visitor.post(t, id+"/join", link, 403)
+	visitor.post(t, id+"/accept", first, 403)
+	outsider.post(t, id+"/accept", first, 403)
+	host.post(t, id+"/accept", first, 403)
+	other.post(t, id+"/withdraw", first, 403)
+	other.post(t, id+"/decline", first, 200)
+	next(inbox, "removed")
+	next(mine, "waiting")
+	host.post(t, id+"/invite", target, 200)
+	next(mine, "sent")
+	next(inbox, "invitation")
+	other.post(t, id+"/accept", first, 409)
+	host.post(t, id+"/withdraw", first, 409)
+	other.post(t, id+"/accept", second, 200)
+	if row := next(inbox, "turn"); row.Other != "alice" || row.Role != "defenders" {
+		t.Fatal(row)
+	}
+	if row := next(mine, "playing"); row.Other != "bob" {
+		t.Fatal(row)
+	}
+	host.post(t, id+"/invite", target, 409)
+	other.post(t, id+"/accept", second, 409)
+	// A second browser needs only the account. Logging out of it loses the seat.
+	device := signedIn(bob)
+	if got := readGame(t, device.connect(t, id)); !got.Ready || got.Role != "defenders" || len(got.Legal) == 0 {
+		t.Fatal("account did not resume")
+	}
+	device.post(t, id+"/move", `{"round":1,"expected_move":0,"command_id":"move","from":"E3","to":"D3"}`, 200)
+	next(mine, "turn")
+	next(inbox, "playing")
+	device.client.Jar.SetCookies(base, []*http.Cookie{{Name: cookieAuth, Path: "/", MaxAge: -1}})
+	if _, rows := device.games(t); len(rows) != 0 {
+		t.Fatal("logout retained private game")
+	}
+	if err := device.connect(t, id).ReadJSON(&denied); err != nil || denied.Error != "private game" {
+		t.Fatal("guest inherited member seat")
+	}
+	// A fresh projection must reconstruct the accepted invitation and the turn.
+	dir, err := hnefatafl.OpenDirectory(t.Context(), site.nc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	u, err := m.Users.MemberID(ctx, "bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, _, err := dir.Subscribe(ctx, api.Request{UserID: u, Principal: api.Member(u)})
+	if err != nil || len(replayed) != 1 || replayed[0].Status != "playing" {
+		t.Fatal("recovery", replayed, err)
+	}
+
+	// A live account losing its role must not receive the next directory row.
+	if err = m.Grants.Assign(ctx, actor, 3, u, ""); err != nil {
+		t.Fatal(err)
+	}
+	host.post(t, "create", `{"side":"attackers","username":"bob"}`, 200)
+	_ = inbox.SetReadDeadline(time.Now().Add(4 * time.Second))
+	if _, _, err = inbox.ReadMessage(); !websocket.IsCloseError(err, websocket.ClosePolicyViolation) {
+		t.Fatalf("revoked game feed stayed open: %v", err)
+	}
+}
+
+func TestCreateWithInvitationAndRevoke(t *testing.T) {
+	site, m, _ := accessSite(t)
+	request, login := testBrowser(t, site)
+	admin, actor := login("johan-st")
+	id := uuid.NewString()
+	create, err := m.Users.PrepareRegistration(t.Context(), id, whoAPI.UserCreateRequest{Username: "player", Email: "player@example.test", Password: samplePassword})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = create(); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.Grants.Assign(t.Context(), actor, 1, id, "User"); err != nil {
+		t.Fatal(err)
+	}
+	member, _ := login("player")
+	request("POST", gamePath+"session", nil, "{}", 204)
+	w := request("POST", gamePath+"create", admin, `{"side":"defenders","username":"player"}`, 200)
+	var game struct{ ID string }
+	if err = json.Unmarshal(w.Body.Bytes(), &game); err != nil {
+		t.Fatal(err)
+	}
+	path := gamePath + game.ID + "/"
+	request("POST", path+"withdraw", admin, `{"invite_version":1}`, 200)
+	request("POST", path+"accept", member, `{"invite_version":1}`, 409)
+	request("POST", path+"invite", admin, `{"username":"player"}`, 200)
+	request("POST", path+"revoke_links", admin, "{}", 200)
+	request("POST", path+"accept", member, `{"invite_version":2}`, 409)
+	request("POST", path+"invite", admin, `{"username":"player"}`, 403)
+}
+
+// Two service replicas may handle a copied player link and a member invite
+// concurrently. Only one can acquire the same empty seat.
+func TestMemberInviteRacesPlayerLink(t *testing.T) {
+	_, nc := gameServerWithLimit(t, t.TempDir(), 0)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	for i := range 8 {
+		id := fmt.Sprintf("AAAAAAA%c", 'A'+i)
+		host := api.Request{ID: id, Principal: api.Member("alice"), UserID: "alice", Name: "Alice", Side: "defenders", InviteHash: "link", WatchHash: "watch"}
+		if res, err := api.Call(ctx, nc, api.Create, host); err != nil || res.Error != "" {
+			t.Fatal(res.Error, err)
+		}
+		reserve := host
+		reserve.Action = api.Invite
+		reserve.Invitation = &api.Invitation{ID: "bob", Name: "Bob", SenderID: "alice", From: "Alice"}
+		guest := api.Request{ID: id, Principal: "guest", InviteHash: "link"}
+		done := make(chan string, 2)
+		for _, req := range []api.Request{guest, reserve} {
+			go func() {
+				res, err := api.Call(ctx, nc, api.Join, req)
+				if err != nil {
+					done <- err.Error()
+					return
+				}
+				done <- res.Error
+			}()
+		}
+		a, b := <-done, <-done
+		if (a == "") == (b == "") || (a+b != "seat taken" && a+b != "private game") {
+			t.Fatalf("expected one winner, got %q and %q", a, b)
+		}
+		got, err := api.Call(ctx, nc, api.Get, host)
+		if err != nil || got.View == nil || got.View.Ready == (got.View.Invited == "Bob") {
+			t.Fatalf("inconsistent seat after race: %v %v", got.View, err)
+		}
+	}
+}

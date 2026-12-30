@@ -73,3 +73,73 @@ func TestRoomRecoveryAtEveryCut(t *testing.T) {
 		}
 	}
 }
+
+func TestGuestSeatAndMemberReservation(t *testing.T) {
+	// This is the JSON shape of a pre-membership checkpoint. A notification
+	// address is not proof of ownership, even if it matches the logged-in user.
+	var r room
+	if err := json.Unmarshal([]byte(`{"Creation":{"Player":"browser","Side":"defenders","InviteHash":"link"},"NotifyUsers":{"browser":"alice"}}`), &r); err != nil {
+		t.Fatal(err)
+	}
+	host := api.Request{Principal: api.Member("alice"), UserID: "alice"}
+	if r.player(host) == "browser" {
+		t.Fatal("alert recipient inherited an old seat")
+	}
+	host.Browser = "browser"
+	host.Invitation = &api.Invitation{ID: "bob", Name: "Bob", SenderID: "alice", From: "Alice"}
+	host.Action = api.Invite
+	e, why := r.decide(api.Join, host)
+	if why != "" || e.Kind != invited {
+		t.Fatal("original browser could not invite", why)
+	}
+	r.seats.change(e)
+	checkpoint, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored room
+	if err = json.Unmarshal(checkpoint, &restored); err != nil || !reflect.DeepEqual(r, restored) {
+		t.Fatal("lost invitation in checkpoint", err)
+	}
+	row := listing{seats: restored.seats, round: 1, sequence: 2}
+	asGuest := api.Request{Principal: "browser", Browser: "browser"}
+	if result, ok := row.summary("ABCD2345", asGuest); !ok || result.Other != "" {
+		t.Fatal("guest saw private recipient")
+	}
+	invitee := api.Request{Principal: api.Member("bob"), UserID: "bob", Browser: "browser", InviteVersion: 1}
+	if result, ok := row.summary("ABCD2345", invitee); !ok || result.Status != "invitation" || result.Other != "Alice" {
+		t.Fatal("shared device hid invitation", result)
+	}
+	invitee.Action = api.Withdraw
+	if _, why := restored.decide(api.Join, invitee); why == "" {
+		t.Fatal("recipient used shared cookie to withdraw")
+	}
+	invitee.Action = api.Accept
+	if e, why := restored.decide(api.Join, invitee); why != "" || e.Kind != joined || e.Player != invitee.Principal {
+		t.Fatal("wrong account joined", why)
+	}
+}
+
+func TestDirectoryTracksRematchesAndClosure(t *testing.T) {
+	l := listing{round: 1, sequence: 5, ended: true, winner: rules.Defenders}
+	l.change(event{Kind: created, Player: "host", Side: rules.Defenders})
+	l.change(event{Kind: joined, Player: "opponent"})
+	check := func(player, status string, side rules.Side) {
+		t.Helper()
+		row, ok := l.summary("ABCD2345", api.Request{Principal: player})
+		if ok != (status != "") || row.Status != status || row.Role != side {
+			t.Fatalf("%s got %+v visible %t", player, row, ok)
+		}
+	}
+	check("host", "won", rules.Defenders)
+	check("opponent", "lost", rules.Attackers)
+	check("spectator", "", "")
+	l.offer = "host"
+	check("host", "offered", rules.Defenders)
+	check("opponent", "rematch", rules.Attackers)
+	l.round, l.ended, l.offer, l.turn = 2, false, "", rules.Defenders
+	check("host", "playing", rules.Attackers)
+	check("opponent", "turn", rules.Defenders)
+	l.closed = true
+	check("host", "", "")
+}

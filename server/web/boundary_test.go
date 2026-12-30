@@ -185,10 +185,11 @@ func TestServiceBoundaries(t *testing.T) {
 	}
 	set("")
 	request("POST", gamePath+"create", user, `{"side":"defenders"}`, 403)
-	for _, action := range []string{"join", "watch", "move", "rematch"} {
+	for _, action := range []string{"join", "watch", "move", "rematch", "invite", "accept", "decline", "withdraw"} {
 		request("POST", gamePath+game.ID+"/"+action, user, "{}", 403)
 	}
 	request("GET", gamePath+game.ID+"/live", user, "", 403)
+	request("GET", gamePath+"mine", user, "", 403)
 	request("POST", gamePath+"create", nil, `{"side":"defenders"}`, 200)
 	request("POST", gamePath+"create", &http.Cookie{Name: cookieAuth, Value: "invalid"}, `{"side":"defenders"}`, 403)
 }

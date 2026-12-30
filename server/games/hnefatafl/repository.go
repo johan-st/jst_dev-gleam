@@ -6,16 +6,20 @@ import (
 	"maps"
 	"slices"
 
+	"jst_dev/server/games/hnefatafl/api"
 	"jst_dev/server/games/hnefatafl/rules"
 	"jst_dev/server/projection"
 )
 
+const stream = "GAMES_HNEFATAFL"
 const subject = "game.hnefatafl."
 const (
 	reported     = "GameReported"
 	terminated   = "GameTerminated"
 	linksRevoked = "LinksRevoked"
 	created      = "GameCreated"
+	invited      = "MemberInvited"
+	dismissed    = "InvitationDismissed"
 	joined       = "PlayerJoined"
 	moved        = "MoveAccepted"
 	offered      = "RematchOffered"
@@ -29,23 +33,72 @@ type event struct {
 	Kind         string
 	Previous     uint64
 	Player       string
-	NotifyUserID string       `json:",omitempty"`
-	Side         rules.Side   `json:",omitempty"`
-	InviteHash   string       `json:",omitempty"`
-	WatchHash    string       `json:",omitempty"`
-	CommandID    string       `json:",omitempty"`
-	Frame        *rules.Frame `json:",omitempty"`
+	Name         string          `json:",omitempty"`
+	Invitation   *api.Invitation `json:",omitempty"`
+	NotifyUserID string          `json:",omitempty"`
+	Side         rules.Side      `json:",omitempty"`
+	InviteHash   string          `json:",omitempty"`
+	WatchHash    string          `json:",omitempty"`
+	CommandID    string          `json:",omitempty"`
+	Frame        *rules.Frame    `json:",omitempty"`
 }
 
 func (e event) Base() uint64 { return e.Previous }
 
+// Seat changes are folded identically for the board and the private game list.
+type seats struct {
+	Creation               event
+	Opponent, OpponentName string
+	Invitation             *api.Invitation
+	InviteVersion          int
+}
+
+func (s *seats) change(e event) {
+	switch e.Kind {
+	case created:
+		s.Creation = e
+		s.Creation.Invitation = nil
+	case joined:
+		s.Opponent, s.OpponentName = e.Player, e.Name
+		s.Invitation = nil
+	case linksRevoked:
+		s.Creation.WatchHash, s.Creation.InviteHash = "", ""
+		s.Invitation = nil
+	case dismissed, terminated:
+		s.Invitation = nil
+	}
+	if e.Invitation != nil {
+		s.Invitation = e.Invitation
+		s.InviteVersion++
+	}
+}
+
+func (s seats) player(req api.Request) string {
+	// An addressed invitation takes precedence over an old guest cookie
+	// when two different members use the same device.
+	if s.Invitation != nil && s.Invitation.ID == req.UserID {
+		return req.Principal
+	}
+	if req.Principal != s.Creation.Player && req.Principal != s.Opponent &&
+		req.Browser != "" && (req.Browser == s.Creation.Player || req.Browser == s.Opponent) {
+		return req.Browser
+	}
+	return req.Principal
+}
+
+func (s seats) opponent(player string) string {
+	if player == s.Creation.Player {
+		return s.OpponentName
+	}
+	return s.Creation.Name
+}
+
 // Only the current round stays in memory. Finished holds the last sequence
 // before each rematch, so a replay can read exactly one earlier round.
 type room struct {
-	Reported, Terminated   bool
-	NotifyUsers            map[string]string
-	Creation               event
-	Opponent               string
+	Reported, Terminated bool
+	NotifyUsers          map[string]string
+	seats
 	History                []rules.Frame
 	Commands               map[string]int
 	Finished               []uint64
@@ -66,20 +119,18 @@ func apply(item projection.Item[room], e event) (room, error) {
 		if item.Version != 0 || e.Frame == nil {
 			return room{}, errors.New("bad creation event")
 		}
-		r.Creation = e
 		r.Commands = make(map[string]int)
 		r.History = append(slices.Clip(r.History), *e.Frame)
 	case reported:
 		r.Reported = true
 	case terminated:
 		r.Terminated = true
-	case linksRevoked:
-		r.Creation.WatchHash, r.Creation.InviteHash = "", ""
+	case linksRevoked, invited, dismissed:
+		// Applied with the other seat changes below.
 	case joined:
 		if item.Version == 0 || r.Opponent != "" {
 			return room{}, errors.New("bad join event")
 		}
-		r.Opponent = e.Player
 	case moved:
 		if r.Opponent == "" || e.Frame == nil {
 			return room{}, errors.New("bad move event")
@@ -114,6 +165,7 @@ func apply(item projection.Item[room], e event) (room, error) {
 	default:
 		return room{}, fmt.Errorf("unknown event %q", e.Kind)
 	}
+	r.seats.change(e)
 	if e.NotifyUserID != "" && r.NotifyUsers[e.Player] == "" {
 		r.NotifyUsers = maps.Clone(r.NotifyUsers)
 		if r.NotifyUsers == nil {

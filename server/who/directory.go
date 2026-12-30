@@ -44,6 +44,32 @@ func (w *Who) Accounts(ctx context.Context) ([]api.UserFullResponse, error) {
 	}
 }
 
+// MemberID resolves an exact username against the live account. An outdated
+// name index must never redirect a private invitation to a different person.
+func (w *Who) MemberID(ctx context.Context, name string) (string, error) {
+	id := w.userRepo.lookupID("", name)
+	if id == "" {
+		return "", nil
+	}
+	user, err := w.userRepo.get(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if user.Username != name || user.ID != id {
+		return "", nil
+	}
+	return id, nil
+}
+
+// Username reads the current public handle for a verified account.
+func (w *Who) Username(ctx context.Context, id string) (string, error) {
+	user, err := w.userRepo.get(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	return user.Username, nil
+}
+
 // Active checks a subject against Who rather than relying on an old login.
 func (w *Who) Active(ctx context.Context, id string) bool {
 	if id == "" {

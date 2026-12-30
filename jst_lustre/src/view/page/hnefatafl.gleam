@@ -2,6 +2,7 @@
 
 import games/board
 import games/hnefatafl as game
+import games/lobby
 import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
@@ -12,6 +13,7 @@ import lustre/element.{type Element}
 import lustre/element/html as h
 import lustre/element/svg
 import lustre/event
+import session
 import view/ui
 
 fn text(value: String) -> Element(msg) {
@@ -26,44 +28,214 @@ fn heading(value: String) -> Element(msg) {
   h.h2([a.class("text-lg font-semibold")], [text(value)])
 }
 
-fn resume(model: game.Model) -> Element(msg) {
-  case model.last_room {
-    "" -> element.none()
-    id ->
-      h.a([a.class("hf-link text-sm"), a.href("/games/hnefatafl/" <> id)], [
-        text("Return to room " <> id <> " →"),
+fn game_status(status: String) -> #(String, ui.Color, String) {
+  case status {
+    "turn" -> #("Your turn", ui.ColorTeal, "Play")
+    "playing" -> #("Opponent’s turn", ui.ColorNeutral, "Open")
+    "sent" -> #("Invitation sent", ui.ColorOrange, "Open")
+    "rematch" -> #("Rematch requested", ui.ColorTeal, "Respond")
+    "offered" -> #("Rematch offered", ui.ColorNeutral, "Open")
+    "won" -> #("You won", ui.ColorTeal, "Replay")
+    "lost" -> #("You lost", ui.ColorNeutral, "Replay")
+    "draw" -> #("Draw", ui.ColorNeutral, "Replay")
+    _ -> #("Waiting for opponent", ui.ColorOrange, "Open")
+  }
+}
+
+fn game_row(
+  row: lobby.Game,
+  pending: String,
+  can_join: Bool,
+) -> Element(lobby.Msg) {
+  let #(status, color, label) = game_status(row.status)
+  let title = case row.status, row.other {
+    "invitation", name -> "Hnefatafl · From " <> name
+    _, "" -> "Hnefatafl"
+    "sent", name -> "Hnefatafl · To " <> name
+    _, name -> "Hnefatafl · " <> name
+  }
+  let detail = case row.status {
+    "invitation" ->
+      case row.role {
+        "defenders" -> "Defenders · You move first"
+        _ -> "Attackers · Opponent moves first"
+      }
+    _ ->
+      string.capitalise(row.role)
+      <> " · Game "
+      <> int.to_string(row.round)
+      <> " · Room "
+      <> row.id
+  }
+  h.div(
+    [
+      a.class(
+        "flex flex-wrap items-center justify-between gap-3 py-4 first:pt-0 last:pb-0",
+      ),
+    ],
+    [
+      h.div([a.class("grid gap-1 min-w-0")], [
+        h.p([a.class("font-semibold break-words")], [text(title)]),
+        ui.help_text(detail),
+        case row.status {
+          "invitation" -> ui.help_text("Room " <> row.id)
+          _ -> element.none()
+        },
+      ]),
+      h.div([a.class("flex flex-wrap gap-2 items-center")], case row.status {
+        "invitation" ->
+          case can_join {
+            False -> [ui.help_text("Your role cannot join games.")]
+            True -> {
+              let state = case pending {
+                "" -> ui.ButtonStateNormal
+                _ -> ui.ButtonStateDisabled
+              }
+              [
+                ui.button_on_click(
+                  "Accept",
+                  ui.ColorTeal,
+                  state,
+                  lobby.Reply(row, True),
+                ),
+                ui.button_on_click(
+                  "Decline",
+                  ui.ColorNeutral,
+                  state,
+                  lobby.Reply(row, False),
+                ),
+              ]
+            }
+          }
+        _ -> [
+          ui.status_badge(status, color),
+          ui.button_link(
+            label,
+            "/games/hnefatafl/" <> row.id,
+            ui.ColorNeutral,
+            False,
+          ),
+        ]
+      }),
+    ],
+  )
+}
+
+fn group(
+  title: String,
+  rows: List(lobby.Game),
+  games: lobby.Model,
+  can_join: Bool,
+) -> Element(lobby.Msg) {
+  case rows {
+    [] -> element.none()
+    _ ->
+      ui.card_with_title(title, title, [
+        element.keyed(
+          h.div([a.class("divide-y divide-zinc-700")], _),
+          list.map(rows, fn(row) {
+            #(
+              row.id <> "-" <> int.to_string(row.version),
+              game_row(row, games.pending, can_join),
+            )
+          }),
+        ),
       ])
   }
 }
 
-/// Games is accessible to guests in the main navigation.
-pub fn games(model: game.Model) -> Element(game.Msg) {
+fn directory(model: game.Model, games: lobby.Model) -> Element(lobby.Msg) {
+  let can_join = game.allowed(model, "join")
+  case model.auth, game.allowed(model, "live"), games.rows {
+    session.Pending, _, _ -> element.none()
+    _, False, _ -> ui.help_text("Your role does not allow access to games.")
+    _, True, None ->
+      case games.error {
+        "" -> ui.loading("Loading your games…", ui.ColorTeal)
+        _ -> element.none()
+      }
+    session.Authenticated(_), _, Some([]) ->
+      ui.help_text(case game.allowed(model, "create") {
+        True ->
+          "No games or invitations yet. Start a game and invite a member by username or share a private link."
+        False -> "No games or invitations yet."
+      })
+    _, _, Some(rows) -> {
+      let #(invites, joined) =
+        list.partition(rows, fn(row) { row.status == "invitation" })
+      let #(now, later) =
+        list.partition(joined, fn(row) {
+          row.status == "turn" || row.status == "rematch"
+        })
+      h.div([], [
+        case rows, game.allowed(model, "create") {
+          [_, _, _, ..], True ->
+            ui.button_link("New game", "/games/hnefatafl", ui.ColorTeal, False)
+          _, _ -> element.none()
+        },
+        group("Invitations", invites, games, can_join),
+        group("Your games", list.append(now, later), games, can_join),
+      ])
+    }
+  }
+}
+
+/// Private invitations and seats share the guest-accessible Games page.
+pub fn games(
+  model: game.Model,
+  games: lobby.Model,
+  sign_in: msg,
+  wrap: fn(lobby.Msg) -> msg,
+) -> Element(msg) {
   h.div([], [
-    ui.page_header("Games", Some("Play a friend in a private room.")),
-    ui.card("hnefatafl", [
-      h.a([a.href("/games/hnefatafl"), a.class("hf-feature")], [
-        h.div([a.class("space-y-4")], [
-          h.div([], [
-            h.h2([a.class("text-2xl font-semibold")], [text("Hnefatafl")]),
-            h.p([a.class("font-light italic text-zinc-400")], [
-              text("Viking chess"),
-            ]),
+    ui.page_header("Games", None),
+    case model.auth {
+      session.Unauthenticated ->
+        h.div([a.class("flex flex-wrap gap-3 justify-between items-center")], [
+          ui.help_text(
+            "Play by link as a guest. Sign in to invite members and play across devices.",
+          ),
+          ui.button_on_click(
+            "Sign In",
+            ui.ColorTeal,
+            ui.ButtonStateNormal,
+            sign_in,
+          ),
+        ])
+      _ -> element.none()
+    },
+    case games.error {
+      "" -> element.none()
+      reason -> ui.notice(reason, ui.ColorOrange, False, None)
+    },
+    element.map(directory(model, games), wrap),
+  ])
+}
+
+/// The short rules preview links to setup without creating an empty room.
+pub fn new_game() -> Element(game.Msg) {
+  ui.card("hnefatafl", [
+    h.a([a.href("/games/hnefatafl"), a.class("hf-feature")], [
+      h.div([a.class("space-y-4")], [
+        h.div([], [
+          h.h2([a.class("text-2xl font-semibold")], [text("Hnefatafl")]),
+          h.p([a.class("font-light italic text-zinc-400")], [
+            text("Viking chess"),
           ]),
-          h.div([a.class("flex gap-2")], [
-            ui.status_badge("2 players", ui.ColorTeal),
-            ui.status_badge("9 × 9", ui.ColorNeutral),
-          ]),
-          h.p([a.class("text-zinc-300")], [
-            text("Guide the king to the edge or command the army closing in."),
-          ]),
-          h.span([a.class("hf-link inline-block")], [text("Play Hnefatafl →")]),
         ]),
-        h.div([a.class("hf-mini"), a.attribute("aria-hidden", "true")], [
-          board.preview(),
+        h.div([a.class("flex gap-2")], [
+          ui.status_badge("2 players", ui.ColorTeal),
+          ui.status_badge("9 × 9", ui.ColorNeutral),
         ]),
+        h.p([a.class("text-zinc-300")], [
+          text("Guide the king to the edge or command the army closing in."),
+        ]),
+        h.span([a.class("hf-link inline-block")], [text("Start a game →")]),
+      ]),
+      h.div([a.class("hf-mini"), a.attribute("aria-hidden", "true")], [
+        board.preview(),
       ]),
     ]),
-    resume(model),
   ])
 }
 
@@ -135,6 +307,113 @@ fn sound_button(enabled: Bool) -> Element(game.Msg) {
   )
 }
 
+fn member_field(model: game.Model, required: Bool) -> Element(game.Msg) {
+  ui.form_field(
+    case required {
+      True -> "Member username"
+      False -> "Member username (optional)"
+    },
+    "game-member",
+    "username",
+    "text",
+    required,
+    model.username,
+    Some(game.Username),
+    [
+      a.attribute("autocomplete", "off"),
+      a.attribute("autocapitalize", "none"),
+      a.attribute("spellcheck", "false"),
+      a.attribute("maxlength", "40"),
+      a.disabled(model.pending || model.inviting),
+    ],
+  )
+}
+
+fn create_game(model: game.Model) -> Element(game.Msg) {
+  let can_create = game.allowed(model, "create")
+  ui.action_form(game.Create, [
+    h.div([a.class("grid gap-3")], [
+      case game.can_invite(model) {
+        True -> member_field(model, False)
+        False -> element.none()
+      },
+      ui.submit(
+        case model.pending, string.trim(model.username) {
+          True, _ -> "Creating…"
+          False, "" -> "Create private game"
+          False, _ -> "Create and invite"
+        },
+        ui.ColorTeal,
+        case model.pending, can_create {
+          True, _ -> ui.ButtonStatePending
+          _, False -> ui.ButtonStateDisabled
+          _, True -> ui.ButtonStateNormal
+        },
+      ),
+      ui.help_text(case can_create, game.can_invite(model) {
+        False, _ -> "Your role cannot create games."
+        _, True ->
+          "A username reserves the seat. Leave it blank to share a player link."
+        _, False ->
+          "Share the player link with a friend. Your seat stays in this browser."
+      }),
+    ]),
+  ])
+}
+
+fn invite_member(model: game.Model, room: game.Room) -> Element(game.Msg) {
+  let state = case model.inviting, model.online {
+    True, _ -> ui.ButtonStatePending
+    _, False -> ui.ButtonStateDisabled
+    _, True -> ui.ButtonStateNormal
+  }
+  case game.can_invite(model), room.invited_member, room.invite {
+    True, "", token if token != "" ->
+      ui.action_form(game.Invite, [
+        h.div([a.class("grid gap-3")], [
+          member_field(model, True),
+          ui.submit(
+            "Invite member",
+            ui.ColorTeal,
+            case string.trim(model.username) {
+              "" -> ui.ButtonStateDisabled
+              _ -> state
+            },
+          ),
+          ui.help_text(
+            "Or share a one-use link. A member invitation pauses the player link.",
+          ),
+        ]),
+      ])
+    True, name, _ if name != "" ->
+      h.div([a.class("grid gap-3")], [
+        ui.help_text(
+          "Seat reserved for " <> name <> ". They can accept on Games.",
+        ),
+        ui.button_on_click(
+          "Withdraw invitation",
+          ui.ColorNeutral,
+          state,
+          game.Withdraw,
+        ),
+      ])
+    _, _, _ -> element.none()
+  }
+}
+
+fn sign_in(model: game.Model) -> Element(game.Msg) {
+  case model.auth {
+    session.Unauthenticated ->
+      ui.button_on_click(
+        "Sign In",
+        ui.ColorNeutral,
+        ui.ButtonStateNormal,
+        game.SignIn,
+      )
+    _ -> element.none()
+  }
+}
+
 fn setup(model: game.Model) -> Element(game.Msg) {
   ui.card("setup", [
     h.section([a.class("grid gap-4")], case model.id, model.invited {
@@ -144,33 +423,20 @@ fn setup(model: game.Model) -> Element(game.Msg) {
           side_button("defenders", "Protect the king · First move", model),
           side_button("attackers", "Surround the king", model),
         ]),
-        ui.button_on_click(
-          case model.pending {
-            True -> "Creating…"
-            False -> "Create private game"
-          },
-          ui.ColorTeal,
-          case model.pending, game.allowed(model, "create") {
-            True, _ -> ui.ButtonStatePending
-            _, False -> ui.ButtonStateDisabled
-            False, True -> ui.ButtonStateNormal
-          },
-          game.Create,
-        ),
-        case game.allowed(model, "create") {
-          True -> note("Share the invitation with a friend. No account needed.")
-          False -> note("Your role cannot create games.")
-        },
-        resume(model),
+        create_game(model),
+        sign_in(model),
         notice(model),
       ]
       _, True -> [
         ui.flex_between(heading("Join the game"), sound_button(model.sound)),
         case game.allowed(model, "join") {
           True ->
-            note(
-              "Claim the open seat in this browser. You can return here to finish the game later.",
-            )
+            ui.help_text(case model.auth {
+              session.Authenticated(_) ->
+                "Join with your account. You can return from Games on any device."
+              _ ->
+                "Join as a guest in this browser or sign in first to play across devices."
+            })
           False -> note("Your role cannot join games.")
         },
         ui.button_on_click(
@@ -182,11 +448,16 @@ fn setup(model: game.Model) -> Element(game.Msg) {
           },
           game.Join,
         ),
+        sign_in(model),
       ]
       _, False -> [
         case model.notice {
           "" -> ui.loading("Opening game…", ui.ColorTeal)
           _ -> notice(model)
+        },
+        case model.notice {
+          "" | "offline" -> element.none()
+          _ -> sign_in(model)
         },
       ]
     }),
@@ -302,6 +573,10 @@ fn status(
         ui.status_badge(subtitle, color),
         sound_button(model.sound),
       ),
+      case room.opponent {
+        "" -> element.none()
+        name -> ui.help_text("Playing against " <> name)
+      },
       case delivery {
         game.Sending(move) -> heading(move.from <> " → " <> move.to)
         _ -> heading(title)
@@ -354,10 +629,20 @@ fn status(
         False, _, _, _, _ if room.role == "spectator" ->
           note("Play begins when the second player joins.")
         False, _, _, _, _ ->
-          note("Send the one-use invitation to your opponent.")
+          case room.invite, room.invited_member, game.can_invite(model) {
+            "", "", _ if room.invite_version > 0 ->
+              ui.help_text(
+                "Seat reserved. Sign in as the member who sent the invitation to change it.",
+              )
+            "", "", _ -> ui.help_text("Player invitations have been revoked.")
+            _, "", False ->
+              ui.help_text("Share the one-use player link with your opponent.")
+            _, _, _ -> element.none()
+          }
         _, _, _, _, _ -> element.none()
       },
       notice(model),
+      invite_member(model, room),
       case room.invite {
         "" -> element.none()
         token -> share(model, "join", token, "Copy player invite", ui.ColorTeal)
@@ -597,13 +882,20 @@ pub fn view(model: game.Model) -> Element(game.Msg) {
 }
 
 fn room_view(model: game.Model) -> Element(game.Msg) {
+  let setup_first = case model.room {
+    None -> True
+    Some(room) -> !room.ready && room.role != "spectator"
+  }
   let #(surface, panel) = case model.room {
     None -> #(board.preview(), [setup(model)])
     Some(room) -> {
       let frame = game.frame_at(room, game.position(model, room))
       #(board.view(model, frame), [
         status(model, room, frame),
-        timeline(model, room),
+        case room.current_round == 1 && game.latest(room) == 0 {
+          True -> element.none()
+          False -> timeline(model, room)
+        },
       ])
     }
   }
@@ -629,7 +921,15 @@ fn room_view(model: game.Model) -> Element(game.Msg) {
     ),
     h.div([a.class("hf-play")], [
       surface,
-      h.aside([a.class("min-w-0")], list.append(panel, [instructions(model)])),
+      h.aside(
+        [
+          a.classes([
+            #("min-w-0", True),
+            #("max-[821px]:order-first", setup_first),
+          ]),
+        ],
+        list.append(panel, [instructions(model)]),
+      ),
     ]),
   ])
 }

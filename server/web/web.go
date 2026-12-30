@@ -59,7 +59,7 @@ func New(ctx context.Context, nc *nats.Conn, jwtSecret string, l *jst_log.Logger
 		return nil, err
 	}
 	bridge.articles, bridge.management = articleRepo, management
-	if err := gameRoutes(s.mux, nc, management.authorizeGame); err != nil {
+	if err := (gameBoundary{management, nc, jwtSecret}).routes(ctx, s.mux); err != nil {
 		return nil, err
 	}
 	if management.Grants != nil {

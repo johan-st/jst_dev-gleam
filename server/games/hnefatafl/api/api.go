@@ -19,6 +19,10 @@ const (
 	Close       = "close"
 	RevokeLinks = "revoke_links"
 	Join        = "join"
+	Invite      = "invite"
+	Withdraw    = "withdraw"
+	Accept      = "accept"
+	Decline     = "decline"
 	Move        = "move"
 	Rematch     = "rematch"
 	Get         = "get"
@@ -43,17 +47,38 @@ type Update struct {
 	Delivered bool         `json:"delivered,omitempty"`
 }
 
-// Request uses a server-derived seat hash for authorization. The optional
-// signed-in user ID is only for notifications and grants no game access.
+// Member distinguishes account seats from browser hashes, including legacy seats.
+// Notification bindings alone never grant a seat.
+func Member(id string) string {
+	if id == "" {
+		return ""
+	}
+	return "member/" + id
+}
+
+// Invitation is private journal data. Only the addressed account can reply.
+type Invitation struct {
+	ID       string
+	Name     string
+	From     string
+	SenderID string
+}
+
+// Request carries the authenticated principal plus the original browser hash
+// for games started as a guest. Both come exclusively from the gateway.
 type Request struct {
-	ID           string
-	Principal    string
-	UserID       string `json:",omitempty"`
-	Side         rules.Side
-	InviteHash   string
-	WatchHash    string
-	CommandID    string
-	ExpectedMove *int
+	ID            string
+	Principal     string
+	Browser       string
+	Name          string
+	Invitation    *Invitation `json:",omitempty"`
+	InviteVersion int
+	UserID        string `json:",omitempty"`
+	Side          rules.Side
+	InviteHash    string
+	WatchHash     string
+	CommandID     string
+	ExpectedMove  *int
 	// Get uses zero for the live game. Commands address one specific round.
 	Round          int
 	Action         string
@@ -71,6 +96,10 @@ type View struct {
 	RematchVersion int           `json:"rematch_version"`
 	Role           string        `json:"role"`
 	LinksRevoked   bool          `json:"links_revoked,omitempty"`
+	MemberHost     bool          `json:"member_host,omitempty"`
+	Invited        string        `json:"invited,omitempty"`
+	InviteVersion  int           `json:"invite_version,omitempty"`
+	Opponent       string        `json:"opponent,omitempty"`
 	Host           bool          `json:"host"`
 	Ready          bool          `json:"ready"`
 	History        []rules.Frame `json:"history"`

@@ -245,7 +245,7 @@ pub fn panels_are_independent_and_private_links_follow_the_room_test() {
     |> send(game.ToggleRules)
     |> send(game.ToggleLinks)
     |> send(game.Snapshot(host))
-  room.last_room |> should.equal("ABCD2345")
+  room.id |> should.equal("ABCD2345")
   room.rules_open |> should.be_true
   room.links_open |> should.be_true
   let changed = send(room, snapshot(start))
@@ -269,7 +269,8 @@ pub fn replay_picker_uses_the_requested_round_before_the_socket_replies_test() {
 
 pub fn changed_session_clears_the_board_before_rechecking_test() {
   let opened = game.init("ABCD2345", None) |> send(snapshot(start))
-  let next = game.clear_session(game.Model(..opened, links_open: True, online: True))
+  let next =
+    game.clear_session(game.Model(..opened, links_open: True, online: True))
   next.auth |> should.equal(session.Pending)
   next.id |> should.equal(opened.id)
   next.room |> should.equal(None)
@@ -279,4 +280,46 @@ pub fn changed_session_clears_the_board_before_rechecking_test() {
   game.allowed(next, "move") |> should.be_false
   let invitation = game.init("ABCD2345", Some("join=secret"))
   game.clear_session(invitation).invited |> should.be_true
+}
+
+pub fn member_form_survives_live_snapshots_and_clears_on_logout_test() {
+  let assert Ok(auth) =
+    json.parse(
+      "{\"subject\":\"player\",\"expiresAt\":1900000000,\"permissions\":[\"hnefatafl.live\",\"hnefatafl.create\"]}",
+      session.session_decoder(),
+    )
+  let assert game.Snapshot(raw) = snapshot(start)
+  let open =
+    game.Snapshot(string.replace(
+      raw,
+      "\"invite\":\"\"",
+      "\"invite\":\"player-link\"",
+    ))
+  let host =
+    game.Model(..game.init("ABCD2345", None), auth:)
+    |> send(open)
+    |> send(game.Username("Ol"))
+    |> send(game.ToggleRules)
+    |> send(open)
+    |> send(game.Username("Ola"))
+  host.username |> should.equal("Ola")
+  let pending = send(host, game.Invite)
+  pending.inviting |> should.be_true
+  send(pending, game.Invite) |> should.equal(pending)
+  send(pending, game.InvitationResult("Try again")).username
+  |> should.equal("Ola")
+  send(pending, game.InvitationResult("")).username |> should.equal("")
+  let reset = game.clear_session(pending)
+  reset.username |> should.equal("")
+  reset.inviting |> should.be_false
+  game.can_invite(reset) |> should.be_false
+  game.can_invite(game.init("", None)) |> should.be_false
+}
+
+pub fn closed_game_clears_the_board_and_host_links_test() {
+  let opened = game.init("ABCD2345", None) |> send(snapshot(start))
+  let closed = send(opened, game.Status("closed"))
+  closed.room |> should.equal(None)
+  closed.online |> should.be_false
+  closed.notice |> should.equal("This game has been closed.")
 }

@@ -4,6 +4,7 @@ import article.{type Article, ArticleV1}
 import article_feed
 import birl
 import games/hnefatafl as game
+import games/lobby
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
 import gleam/int
@@ -124,6 +125,7 @@ type Model {
     access: access.Model,
     route: Route,
     game: game.Model,
+    lobby: lobby.Model,
     session: Session,
     session_generation: Int,
     djot_demo_content: String,
@@ -196,6 +198,7 @@ pub type Msg {
   SessionBound(Int, Msg)
   AccessMsg(access.Msg)
   GameMsg(game.Msg)
+  LobbyMsg(lobby.Msg)
   UserNavigatedTo(uri: Uri)
   UserMouseDownNavigation(uri: Uri)
   ProfileMenuToggled
@@ -356,6 +359,22 @@ fn update_site(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     }
     False -> #(next, effects)
   }
+  let #(games, listen) =
+    lobby.sync(
+      next.lobby,
+      next.route == routes.Games
+        && next.session != session.Pending
+        && game.allowed(next.game, "live"),
+      changed,
+      model.session != next.session,
+    )
+  let next = Model(..next, lobby: games)
+  let effects = effect.batch([
+    effects,
+    effect.map(listen, fn(msg) {
+      SessionBound(next.session_generation, LobbyMsg(msg))
+    }),
+  ])
   // A socket reconnect does not retire the timer or pending HTTP responses.
   let effects = case session.expiry(next.session) {
     Some(expiry) if next.session != model.session ->
@@ -404,6 +423,26 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       let #(model, fetch) = load_access(Model(..model, access: screen))
       #(model, effect.batch([effect.map(effects, AccessMsg), fetch]))
     }
+    LobbyMsg(lobby.SessionChanged) | GameMsg(game.Status("session changed")) ->
+      update(model, SessionChanged)
+    LobbyMsg(action) -> {
+      let #(games, effects) = lobby.update(model.lobby, action)
+      let open = case action, model.route {
+        lobby.Answered(id, True, ""), routes.Games if id == model.lobby.pending ->
+          modem.push(routes.to_string(routes.Hnefatafl(id)), None, None)
+        _, _ -> effect.none()
+      }
+      #(
+        Model(..model, lobby: games),
+        effect.batch([
+          open,
+          effect.map(effects, fn(msg) {
+            SessionBound(model.session_generation, LobbyMsg(msg))
+          }),
+        ]),
+      )
+    }
+    GameMsg(game.SignIn) -> update(model, LoginFormToggled)
     GameMsg(game.Created(id)) -> #(
       model,
       modem.push(routes.to_string(routes.Hnefatafl(id)), None, None),
@@ -1890,7 +1929,13 @@ fn page_content(page: page.Page, model: Model) -> List(Element(Msg)) {
       access.view(model.access, model.session)
       |> list.map(element.map(_, AccessMsg))
     page.PageIndex -> index.view(UserMouseDownNavigation)
-    page.PageGames -> [element.map(hnefatafl.games(model.game), GameMsg)]
+    page.PageGames -> [
+      hnefatafl.games(model.game, model.lobby, LoginFormToggled, LobbyMsg),
+      case game.can_open(model.game) && game.allowed(model.game, "create") {
+        True -> element.map(hnefatafl.new_game(), GameMsg)
+        False -> element.none()
+      },
+    ]
     page.PageHnefatafl(id) ->
       case model.session {
         session.Pending -> view_loading()
@@ -4646,6 +4691,7 @@ fn init(_) -> #(Model, Effect(Msg)) {
       access:,
       route:,
       game: game.Model(..game_page(uri), auth: session.Pending),
+      lobby: lobby.init(),
       session: session.Pending,
       session_generation: 0,
       short_url_form_short_code: "",

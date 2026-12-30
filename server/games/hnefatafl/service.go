@@ -30,7 +30,7 @@ type Service struct {
 // earlier positions needed for game recovery and repetition detection.
 func New(ctx context.Context, nc *nats.Conn) (*Service, error) {
 	rooms, err := projection.Open(ctx, nc, projection.Model[room, event]{
-		Stream: "GAMES_HNEFATAFL", Prefix: subject, Schema: 2,
+		Stream: stream, Prefix: subject, Schema: 2,
 		JournalBytes: 128 << 20, CacheBytes: 8 << 20, CheckpointEvery: 12,
 		Size: roomBytes, Apply: apply,
 	})
@@ -78,7 +78,7 @@ func (s *Service) Run(ctx context.Context) error {
 	return nil
 }
 
-func (r room) role(player string, round int) rules.Side {
+func (r seats) role(player string, round int) rules.Side {
 	if player == "" || (player != r.Creation.Player && player != r.Opponent) {
 		return ""
 	}
@@ -104,6 +104,7 @@ func (r room) view(req api.Request) api.Response {
 	if round == 0 {
 		round = r.round()
 	}
+	req.Principal = r.player(req)
 	role := r.role(req.Principal, round)
 	if role == "" && !matches(r.Creation.WatchHash, req.WatchHash) {
 		return api.Response{Error: "private game"}
@@ -123,6 +124,17 @@ func (r room) view(req api.Request) api.Response {
 	}
 	if role == "" {
 		view.Role = "spectator"
+	} else {
+		view.Opponent = r.opponent(req.Principal)
+		if view.Host {
+			view.MemberHost = req.Principal == api.Member(req.UserID)
+			if r.Invitation != nil {
+				view.InviteVersion = r.InviteVersion
+				if r.Invitation.SenderID == req.UserID {
+					view.Invited = r.Invitation.Name
+				}
+			}
+		}
 	}
 	// Only send the selected game's history, even after many rematches.
 	if round != r.round() {
@@ -184,7 +196,59 @@ func (r room) rematch(req api.Request) (event, string) {
 	return e, ""
 }
 
+// All changes to the second seat use the join command and the same room CAS.
+// An empty action is the original one-use player link.
+func (r room) seat(req api.Request) (event, string) {
+	switch req.Action {
+	case api.Invite:
+		if req.Principal != r.Creation.Player || r.Creation.InviteHash == "" {
+			return event{}, "private game"
+		}
+		if r.Opponent != "" || r.Invitation != nil {
+			return event{}, "seat taken"
+		}
+		return event{Kind: invited, Player: req.Principal, Invitation: req.Invitation}, ""
+	case api.Withdraw, api.Accept, api.Decline:
+		if req.UserID == "" || r.Invitation == nil || r.InviteVersion != req.InviteVersion {
+			return event{}, "invitation unavailable"
+		}
+		if req.Action == api.Withdraw {
+			if req.Principal != r.Creation.Player || req.UserID != r.Invitation.SenderID {
+				return event{}, "private game"
+			}
+		} else if req.UserID != r.Invitation.ID || req.Principal != api.Member(req.UserID) {
+			return event{}, "private game"
+		}
+		if req.Action == api.Accept {
+			return event{Kind: joined, Player: req.Principal, Name: req.Name}, ""
+		}
+		return event{Kind: dismissed, Player: req.Principal}, ""
+	case "":
+		if r.Invitation != nil || !matches(r.Creation.InviteHash, req.InviteHash) {
+			return event{}, "private game"
+		}
+		if req.Principal == r.Creation.Player {
+			return event{}, "already host"
+		}
+		if req.Principal == r.Opponent {
+			return event{}, ""
+		}
+		if r.Opponent != "" {
+			return event{}, "seat taken"
+		}
+		return event{Kind: joined, Player: req.Principal, Name: req.Name}, ""
+	}
+
+	return event{}, "invalid request"
+}
+
 func (r room) decide(op string, req api.Request) (event, string) {
+	if op == api.Join && req.Action == api.Invite || op == api.Create && req.Invitation != nil {
+		if req.UserID == "" || req.Invitation == nil || req.Invitation.ID == "" ||
+			req.Invitation.ID == req.UserID || req.Invitation.SenderID != req.UserID || req.Invitation.Name == "" {
+			return event{}, "invalid invitation"
+		}
+	}
 	if op == api.Create {
 		if req.Side != rules.Attackers && req.Side != rules.Defenders || req.InviteHash == "" || req.WatchHash == "" {
 			return event{}, "invalid setup"
@@ -192,6 +256,8 @@ func (r room) decide(op string, req api.Request) (event, string) {
 		g := rules.New()
 		return event{
 			Kind:       created,
+			Name:       req.Name,
+			Invitation: req.Invitation,
 			Player:     req.Principal,
 			Side:       req.Side,
 			Frame:      &g.Frame,
@@ -202,7 +268,10 @@ func (r room) decide(op string, req api.Request) (event, string) {
 	if r.Terminated {
 		return event{}, "room closed"
 	}
+	req.Principal = r.player(req)
 	switch op {
+	case api.Join:
+		return r.seat(req)
 	case api.Report:
 		if req.Principal != r.Creation.Player && req.Principal != r.Opponent {
 			return event{}, "private game"
@@ -218,21 +287,6 @@ func (r room) decide(op string, req api.Request) (event, string) {
 		return event{Kind: terminated, Player: req.Principal}, ""
 	case api.RevokeLinks:
 		return event{Kind: linksRevoked, Player: req.Principal}, ""
-	}
-	if op == api.Join {
-		if !matches(r.Creation.InviteHash, req.InviteHash) {
-			return event{}, "private game"
-		}
-		if req.Principal == r.Creation.Player {
-			return event{}, "already host"
-		}
-		if req.Principal == r.Opponent {
-			return event{}, ""
-		}
-		if r.Opponent != "" {
-			return event{}, "seat taken"
-		}
-		return event{Kind: joined, Player: req.Principal}, ""
 	}
 	role := r.role(req.Principal, r.round())
 	if role == "" {
@@ -336,7 +390,7 @@ func (s *Service) execute(ctx context.Context, op string, req api.Request) (api.
 				return nil, nil
 			}
 			// Bind a guest seat only on its first signed-in command.
-			if (op == api.Create || op == api.Join || op == api.Move || op == api.Rematch) && current.State.NotifyUsers[e.Player] == "" {
+			if (e.Kind == created || e.Kind == joined || op == api.Move || op == api.Rematch) && current.State.NotifyUsers[e.Player] == "" {
 				e.NotifyUserID = req.UserID
 			}
 			e.Previous = current.Version
@@ -376,7 +430,7 @@ func (s *Service) execute(ctx context.Context, op string, req api.Request) (api.
 		if err := s.nc.Publish(api.Updates(req.ID), update); err != nil {
 			log.Printf("hnefatafl update: %v", err)
 		}
-		if err := s.notifyTurn(req.ID, item.State, e, item.Version); err != nil {
+		if err := s.notifyPlayers(req.ID, item.State, e, item.Version); err != nil {
 			log.Printf("hnefatafl turn notification: %v", err)
 		}
 		return api.Response{}, nil
@@ -385,7 +439,10 @@ func (s *Service) execute(ctx context.Context, op string, req api.Request) (api.
 }
 
 // Use the committed projection, including any rematch side swap.
-func (s *Service) notifyTurn(id string, r room, e event, sequence uint64) error {
+func (s *Service) notifyPlayers(id string, r room, e event, sequence uint64) error {
+	if e.Invitation != nil {
+		return s.notify(e.Invitation.ID, sequence, "You have a new Hnefatafl invitation.", "/games")
+	}
 	if e.Kind != joined && e.Kind != moved && e.Kind != restarted {
 		return nil
 	}
@@ -401,11 +458,15 @@ func (s *Service) notifyTurn(id string, r room, e event, sequence uint64) error 
 	if userID == "" {
 		return nil
 	}
+	return s.notify(userID, sequence, fmt.Sprintf("It’s your turn as the %s in game %s.", frame.Turn, id), "/games/hnefatafl/"+id)
+}
+
+func (s *Service) notify(userID string, sequence uint64, message, path string) error {
 	data, err := json.Marshal(ntfy.Notification{
 		ID: fmt.Sprintf("hnefatafl-%d", sequence), UserID: userID,
 		Title: "Hnefatafl", Category: "game",
-		Message:   fmt.Sprintf("It’s your turn as the %s in game %s.", frame.Turn, id),
-		Click:     "https://jst.dev/games/hnefatafl/" + id,
+		Message:   message,
+		Click:     "https://jst.dev" + path,
 		CreatedAt: time.Now(),
 	})
 	if err != nil {

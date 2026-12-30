@@ -107,7 +107,7 @@ func testGameManagement(t *testing.T, nc *nats.Conn) Management {
 func testGameGateway(t *testing.T, nc *nats.Conn) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
-	if err := gameRoutes(mux, nc, testGameManagement(t, nc).authorizeGame); err != nil {
+	if err := (gameBoundary{testGameManagement(t, nc), nc, "test-secret"}).routes(t.Context(), mux); err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(mux)
@@ -265,6 +265,11 @@ func (b browser) connectRound(t *testing.T, id string, round int) *websocket.Con
 	if round > 0 {
 		target.RawQuery = fmt.Sprintf("round=%d", round)
 	}
+	return b.socket(t, target)
+}
+
+func (b browser) socket(t *testing.T, target *url.URL) *websocket.Conn {
+	t.Helper()
 	req := &http.Request{Header: make(http.Header)}
 	for _, c := range b.client.Jar.Cookies(target) {
 		req.AddCookie(c)

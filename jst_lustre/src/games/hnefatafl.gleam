@@ -5,6 +5,7 @@ import gleam/int
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/string
 import lustre/effect.{type Effect}
 import session
 
@@ -33,6 +34,9 @@ pub type Room {
     history: List(Frame),
     legal: List(Move),
     invite: String,
+    invited_member: String,
+    invite_version: Int,
+    opponent: String,
     watch: String,
     round: Int,
     current_round: Int,
@@ -75,14 +79,20 @@ pub type Model {
     copied: String,
     motion: Motion,
     sound: Bool,
-    last_room: String,
+    username: String,
+    inviting: Bool,
     rules_open: Bool,
     links_open: Bool,
   )
 }
 
 pub type Msg {
+  SignIn
   PickSide(String)
+  Username(String)
+  Invite
+  Withdraw
+  InvitationResult(String)
   Create
   Created(String)
   Join
@@ -135,6 +145,7 @@ fn leave() -> Nil
 @external(javascript, "./hnefatafl.ffi.mjs", "create")
 fn create(
   side: String,
+  username: String,
   created: fn(String) -> Nil,
   failed: fn(String) -> Nil,
 ) -> Nil
@@ -165,12 +176,13 @@ fn copy_link(kind: String, token: String, copied: fn(String) -> Nil) -> Nil
 @external(javascript, "./hnefatafl.ffi.mjs", "link")
 pub fn link(kind: String, token: String) -> String
 
-/// The last room code is a navigation shortcut only.
-@external(javascript, "./hnefatafl.ffi.mjs", "last_room")
-fn last_room() -> String
-
-@external(javascript, "./hnefatafl.ffi.mjs", "remember_room")
-fn remember_room(id: String) -> Nil
+@external(javascript, "./hnefatafl.ffi.mjs", "invite")
+fn invite(
+  id: String,
+  username: String,
+  version: Int,
+  done: fn(String) -> Nil,
+) -> Nil
 
 /// Build the page model. Joining a seat requires a deliberate click.
 pub fn init(id: String, fragment: Option(String)) -> Model {
@@ -198,7 +210,8 @@ pub fn init(id: String, fragment: Option(String)) -> Model {
     copied: "",
     motion: Still,
     sound: sound_enabled(),
-    last_room: last_room(),
+    username: "",
+    inviting: False,
     rules_open: False,
     links_open: False,
   )
@@ -212,7 +225,6 @@ pub fn clear_session(model: Model) -> Model {
     auth: session.Pending,
     invited: model.invited,
     watch_link: model.watch_link,
-    last_room: "",
   )
 }
 
@@ -225,6 +237,11 @@ pub fn allowed(model: Model, action: String) -> Bool {
     session.Authenticated(_) ->
       session.permission_any(model.auth, ["hnefatafl." <> action])
   }
+}
+
+/// Only members can address another account. Guests can still share a link.
+pub fn can_invite(model: Model) -> Bool {
+  session.subject(model.auth) != None && allowed(model, "create")
 }
 
 /// Opening a room requires live access in addition to the invitation action.
@@ -284,6 +301,9 @@ fn room_decoder() -> decode.Decoder(Room) {
   use history <- decode.field("history", decode.list(frame_decoder()))
   use legal <- decode.field("legal", decode.list(move_decoder))
   use invite <- decode.field("invite", decode.string)
+  use invited_member <- decode.optional_field("invited", "", decode.string)
+  use invite_version <- decode.optional_field("invite_version", 0, decode.int)
+  use opponent <- decode.optional_field("opponent", "", decode.string)
   use watch <- decode.field("watch", decode.string)
   use round <- decode.field("round", decode.int)
   use current_round <- decode.field("current_round", decode.int)
@@ -295,6 +315,9 @@ fn room_decoder() -> decode.Decoder(Room) {
     history,
     legal,
     invite,
+    invited_member,
+    invite_version,
+    opponent,
     watch,
     round,
     current_round,
@@ -476,6 +499,21 @@ fn square(model: Model, room: Room, name: String) -> #(Model, Effect(Msg)) {
   }
 }
 
+fn send_invitation(
+  model: Model,
+  name: String,
+  version: Int,
+) -> #(Model, Effect(Msg)) {
+  #(
+    Model(..model, inviting: True, notice: ""),
+    effect.from(fn(dispatch) {
+      invite(model.id, name, version, fn(reason) {
+        dispatch(InvitationResult(reason))
+      })
+    }),
+  )
+}
+
 /// Apply user actions and authenticated snapshots without changing past frames.
 pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
   case msg {
@@ -517,21 +555,63 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       effect.from(fn(_) { set_sound(!model.sound) }),
     )
     PickSide(side) -> #(Model(..model, side:), sound(model, "select"))
+    Username(value) -> #(
+      Model(..model, username: value, notice: ""),
+      effect.none(),
+    )
+    Invite | Withdraw -> {
+      let name = string.trim(model.username)
+      case
+        model.room,
+        can_invite(model) && model.online && !model.inviting,
+        msg
+      {
+        Some(room), True, Invite if room.invite != "" && name != "" ->
+          send_invitation(model, name, 0)
+        Some(room), True, Withdraw if room.invited_member != "" ->
+          send_invitation(model, "", room.invite_version)
+        _, _, _ -> #(model, effect.none())
+      }
+    }
+    InvitationResult(reason) -> #(
+      Model(..model, inviting: False, notice: reason, username: case reason {
+        "" -> ""
+        _ -> model.username
+      }),
+      effect.none(),
+    )
+    Create if model.pending -> #(model, effect.none())
     Create -> #(
       Model(..model, pending: True, notice: ""),
       effect.batch([
         sound(model, "select"),
         effect.from(fn(dispatch) {
-          create(model.side, fn(id) { dispatch(Created(id)) }, fn(reason) {
-            dispatch(Status(reason))
-          })
+          create(
+            model.side,
+            string.trim(model.username),
+            fn(id) { dispatch(Created(id)) },
+            fn(reason) { dispatch(Status(reason)) },
+          )
         }),
       ]),
     )
-    Created(_) -> #(model, effect.none())
+    SignIn | Created(_) -> #(model, effect.none())
     Join -> {
       let next = Model(..model, invited: False, notice: "")
       #(next, effect.batch([sound(model, "select"), start(next)]))
+    }
+    Status("closed") | Status("private") -> {
+      let reason = case msg, model.auth {
+        Status("closed"), _ -> "This game has been closed."
+        _, session.Authenticated(_) ->
+          "This game is private. Check Games for your invitation or use the account you joined with."
+        _, _ ->
+          "This game is private. Sign in with your player account or use the browser you joined as a guest."
+      }
+      #(
+        Model(..init(model.id, None), auth: model.auth, notice: reason),
+        effect.none(),
+      )
     }
     Status(reason) -> #(
       Model(
@@ -622,10 +702,6 @@ fn received(model: Model, room: Room) -> #(Model, Effect(Msg)) {
     }
     _, _ -> {
       let #(motion, cue) = feedback(model, room)
-      let remember = case model.id != model.last_room {
-        True -> effect.from(fn(_) { remember_room(model.id) })
-        False -> effect.none()
-      }
       let changed = case model.room {
         Some(old) ->
           old.round != room.round
@@ -658,7 +734,6 @@ fn received(model: Model, room: Room) -> #(Model, Effect(Msg)) {
             True -> room.round
             False -> 0
           },
-          last_room: model.id,
           links_open: case model.room {
             Some(old) if room.watch != "" && room.watch == old.watch ->
               model.links_open
@@ -672,7 +747,7 @@ fn received(model: Model, room: Room) -> #(Model, Effect(Msg)) {
           cursor:,
           motion:,
         ),
-        effect.batch([cue, remember, receipt(model.id, room)]),
+        effect.batch([cue, receipt(model.id, room)]),
       )
     }
   }

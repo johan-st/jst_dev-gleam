@@ -1,6 +1,12 @@
 # Hnefatafl
 
-Open [Games](http://127.0.0.1:8081/games) and choose a side. The host can copy a one-seat player invitation and a separate read-only link. For a local match use another browser profile or private window on the same computer. Two tabs in one profile share the same seat. Bookmark the room to revisit the game. Clearing the browser's game cookie loses the seat.
+Open [Games](http://127.0.0.1:8081/games) to see your invitations and rooms. Games that need your move or a rematch reply appear first. Sign in before creating or joining to resume on another device. Guest seats and older rooms still require the original browser cookie. A previous notification address never grants a seat.
+
+## Invite a player
+
+Choose a side and enter the member’s exact username. **Create and invite** reserves the other seat in one operation. You can also create a room first and use **Invite member** while waiting. The recipient can **Accept** or **Decline** on Games. Accepting opens the board.
+
+Only one player can hold a reservation. The player link pauses until the invitation is withdrawn or declined. Accepting fills the seat. The separate spectator link remains read-only. To invite a guest, leave the username blank and copy the player link. Use a second browser profile for local guest play.
 
 ## Move delivery
 
@@ -12,9 +18,9 @@ The piece slides immediately when you choose a legal destination. Orange squares
 
 Sign in and open **Profile → Notifications**. Subscribe to the displayed topic on ntfy.sh in the ntfy app, then enable notifications and send a test. Keep the topic secret. [Public topics](https://docs.ntfy.sh/publish/#picking-a-topic) are accessible to anyone who knows their name.
 
-The first signed-in action that changes a seat's game links that seat to the account for alerts. This includes creating or joining a room and making a move in a game started as a guest. A rematch keeps the same accounts and swaps their sides. Open the alert in the browser that holds your seat. The room link carries no invitation or session token.
+The first signed-in action that changes a seat's game links that seat to the account for alerts. This includes creating or joining a room and making a move in a game started as a guest. A rematch keeps the same accounts and swaps their sides. For a member seat, sign in with the same account. For a guest seat, open the alert in the original browser. The room link carries no invitation or session token.
 
-The game publishes an alert for the defender when the second player joins or a rematch begins, and for the next player after each non-final move. Only a committed change can trigger an alert. The [notification service](../../ntfy/README.md) checks the current topic and opt-in each time. Delivery is best effort and independent of browser receipts.
+A member invitation sends an alert linking to Games. The game also publishes an alert for the defender when the second player joins or a rematch begins, and for the next player after each non-final move. Only a committed change can trigger an alert. The [notification service](../../ntfy/README.md) checks the current topic and opt-in each time. Delivery is best effort and independent of browser receipts.
 
 ## Rematches
 
@@ -48,7 +54,9 @@ The existing config loader expects the NATS variables even in local mode. The lo
 
 ## Data flow
 
-- HTTP commands go to `svc.game.hnefatafl.{create,join,move,rematch,get}` via the Go gateway. Guest cookies and invite secrets stay out of the event log. The host can recover links from the same browser session.
+- HTTP commands go to `svc.game.hnefatafl.*` via the Go gateway. Member invitations share the existing `join` command so board reads and moves keep their own subscriptions. Guest cookies and raw links stay off NATS. Member links depend on the configured web signing secret. Rotating that secret changes the links a host can reproduce, while account seats remain valid.
+- The gateway resolves the exact username through Who. Reservations bind to an account ID. The names shown are the handles at the time of the event. The service checks the host or recipient and the invitation version on each reply. A moderator revoking links also clears a pending invitation.
+- A shared warm projection follows the same journal. The private WebSocket at `/api/games/hnefatafl/mine` sends an initial list and then one changed or removed row at a time. Spectators receive no listing. A reconnect replaces the list. The board and its links use a separate authorized feed.
 - The service appends one event at a time to `game.hnefatafl.<id>` in `GAMES_HNEFATAFL`. Each append checks the previous sequence on that subject. The 128 MiB stream rejects writes at capacity to preserve replay. Monitor capacity before hosting public matches.
 - The game service and gateway use the application's NATS connection. One subscription per gateway to `sync.game.hnefatafl.*` carries committed frames, refresh signals and delivery receipts. No game subjects are granted through the general WebSocket bridge.
 - Each socket starts with an authorized view. The gateway applies a committed frame only when the round, move number and previous sequence match that view. It refreshes on gaps, joins and rematches, and checks for missed changes every 20 seconds. The default socket follows the current game. Use `?round=1` to pin the first game.

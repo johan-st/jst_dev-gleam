@@ -26,13 +26,17 @@ export function leave() {
   clearTimeout(previous?.copyTimer);
 }
 
-export function create(side, created, failed) {
+export function create(side, username, created, failed) {
   const request = {};
   current = request;
-  post("session").then(() => post("create", { side })).then(({id}) => {
+  ensureSession().then(async () => {
+    if (request !== current) return;
+    const {id} = await post("create", { side, username });
     if (request === current) created(id);
   }).catch(error => {
-    if (request === current) failed(error.message === "access denied"
+    if (request !== current) return;
+    if (error.message === "invalid invitation") return failed(invalidMember);
+    failed(error.message === "access denied"
       ? "Your role cannot create games."
       : "Could not start a game. Check your connection and try again.");
   });
@@ -52,7 +56,7 @@ export function connect(id, round, receive, delivered, status) {
   const open = async () => {
     if (current !== room) return;
     try {
-      await post("session");
+      await ensureSession();
       if (current !== room) return;
       const params = new URLSearchParams(location.hash.slice(1));
       const kind = params.has("join") ? "join" : params.has("watch") ? "watch" : "";
@@ -64,7 +68,7 @@ export function connect(id, round, receive, delivered, status) {
     } catch (e) {
       if (current !== room) return;
       const message = {
-        "already host": "This browser already holds the host’s seat. Open the link in a different browser or private window.",
+        "already host": "You already host this game. Send the player link to your opponent.",
         "seat taken": "Another player has already joined this game.",
         "private game": "This invitation is invalid. Ask the host for a new link.",
         "access denied": "Your role cannot use this game invitation.",
@@ -89,7 +93,7 @@ export function connect(id, round, receive, delivered, status) {
       if (unchanged) return;
       if (error) {
         leave();
-        return status("This game is private. Open your invitation or return in the browser you used to play.");
+        return status(error === "room closed" ? "closed" : "private");
       }
       if (room.move && (room.move.round !== state.round ||
           state.history.length - 1 > room.move.expected_move)) {
@@ -99,10 +103,12 @@ export function connect(id, round, receive, delivered, status) {
       room.delay = 500;
       receive(data);
     };
-    socket.onclose = () => {
+    socket.onclose = ({ code }) => {
+      if (current !== room) return;
       clearTimeout(room.watchdog);
       clearTimeout(room.confirmation);
       room.move = undefined;
+      if (code === 1008) return status("session changed");
       retry();
     };
   };
@@ -116,16 +122,79 @@ export function acknowledge(id, round, ply) {
   }
 }
 
-export function remember_room(id) {
-  try { localStorage.setItem("hnefatafl.last", id); } catch {}
+// Starting the directory and a room at once must issue only one guest cookie.
+let opening;
+function ensureSession() {
+  return opening ??= post("session").finally(() => { opening = undefined; });
 }
 
-export function last_room() {
+let directory;
+export function stop_mine() {
+  const previous = directory;
+  directory = undefined;
+  clearTimeout(previous?.timer);
+  previous?.socket?.close();
+}
+
+export function mine(receive, offline, changed) {
+  stop_mine();
+  const stream = { delay: 500 };
+  directory = stream;
+  const retry = () => {
+    if (directory !== stream) return;
+    offline();
+    stream.timer = setTimeout(open, stream.delay);
+    stream.delay = Math.min(8000, stream.delay * 2);
+  };
+  const open = async () => {
+    try {
+      await ensureSession();
+      if (directory !== stream) return;
+      const url = new URL(api + "mine", location.href);
+      url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+      const socket = stream.socket = new WebSocket(url);
+      socket.onmessage = ({ data }) => {
+        if (directory !== stream) return;
+        stream.delay = 500;
+        receive(data);
+      };
+      socket.onclose = ({ code }) => {
+        if (directory !== stream) return;
+        if (code === 1008) return changed();
+        retry();
+      };
+    } catch { retry(); }
+  };
+  open();
+}
+
+const invalidMember = "Enter another member’s exact username. Check the spelling and try again.";
+
+async function reservation(path, data, done) {
   try {
-    const id = localStorage.getItem("hnefatafl.last");
-    if (/^[A-Z2-7]{8}$/.test(id)) return id;
-  } catch {}
-  return "";
+    await post(path, data);
+    done("");
+  } catch (e) {
+    done({
+      "invalid invitation": invalidMember,
+      "access denied": "Your role does not allow this action.",
+      "invitation unavailable": "This invitation is no longer available.",
+      "private game": "This invitation is no longer available.",
+      "seat taken": "The seat is already reserved or taken.",
+      "room closed": "This game has been closed.",
+    }[e.message] ?? "Could not update the invitation. Check your connection and try again.");
+  }
+}
+
+export function invite(id, username, invite_version, done) {
+  const room = current;
+  if (room?.id !== id) return;
+  reservation(id + (invite_version ? "/withdraw" : "/invite"), { username, invite_version },
+    error => { if (room === current) done(error); });
+}
+
+export function answer(id, invite_version, accept, done) {
+  reservation(id + (accept ? "/accept" : "/decline"), { invite_version }, done);
 }
 
 function command(path, body, failed, message) {
