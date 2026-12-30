@@ -42,14 +42,12 @@ pub type Model {
     typing: Bool,
     error: String,
     confirming: Bool,
-    expanded: Bool,
     unread: Int,
     initialized: Bool,
   )
 }
 
 pub type Msg {
-  Toggle
   Frame(String)
   Changed(String)
   Submit
@@ -92,7 +90,6 @@ pub fn init(room: String) -> Model {
     "",
     False,
     "",
-    False,
     False,
     0,
     False,
@@ -177,9 +174,7 @@ fn reduce(m: Model) -> Decoder(Model) {
           }
         })
       // Count only new replies, never history, our own sends or repeated frames.
-      let unread = case
-        m.expanded || !m.initialized || !string.starts_with(m.room, "game-")
-      {
+      let unread = case !m.initialized || !string.starts_with(m.room, "game-") {
         True -> 0
         False ->
           list.fold(posts, m.unread, fn(n, p) {
@@ -250,6 +245,11 @@ pub fn receive(m: Model, raw: String) -> Model {
   }
 }
 
+/// The game panel is the sole source of truth for whether the chat is visible.
+pub fn mark_read(m: Model) -> Model {
+  Model(..m, unread: 0)
+}
+
 /// Allow Enter and the shared submit button under identical conditions.
 pub fn can_submit(m: Model) -> Bool {
   let text = string.trim(m.draft)
@@ -267,7 +267,6 @@ fn send(kind: String, text: String) -> Effect(Msg) {
 /// Keep the draft until the server confirms the commit.
 pub fn update(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
   case msg {
-    Toggle -> #(Model(..m, expanded: !m.expanded, unread: 0), effect.none())
     Frame(raw) -> #(receive(m, raw), effect.none())
     Changed(text) -> {
       let pulse = case

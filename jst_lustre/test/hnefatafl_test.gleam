@@ -338,3 +338,21 @@ pub fn closed_game_clears_the_board_and_host_links_test() {
   closed.online |> should.be_false
   closed.notice |> should.equal("This game has been closed.")
 }
+
+pub fn room_tabs_do_not_change_the_board_or_open_a_new_session_test() {
+  let board =
+    game.init("ABCD2345", None) |> send(snapshot(start <> "," <> moved))
+  board.panel |> should.equal(game.GameLog)
+  let prior = board |> send(game.Seek(0))
+  let chat = prior |> send(game.SelectPanel(game.RoomChat))
+  chat.panel |> should.equal(game.RoomChat)
+  let updated = chat |> send(snapshot(start <> "," <> moved))
+  updated.panel |> should.equal(game.RoomChat)
+  let log =
+    updated
+    |> send(game.SelectPanel(game.Rules))
+    |> send(game.SelectPanel(game.GameLog))
+  log.cursor |> should.equal(Some(0))
+  log.room |> should.equal(board.room)
+  game.clear_session(chat).panel |> should.equal(game.GameLog)
+}

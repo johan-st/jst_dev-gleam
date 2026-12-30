@@ -1,3 +1,5 @@
+import gleam/dynamic/decode
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
@@ -338,8 +340,8 @@ fn login_label(text: String, visible: Bool) -> Element(msg) {
   ])
 }
 
-fn button_style(variant: Color, state: ButtonState) -> String {
-  let tailwind_classes = case variant, state {
+fn button_colors(variant: Color, state: ButtonState) -> String {
+  case variant, state {
     ColorNeutral, ButtonStateNormal ->
       "text-zinc-400 border-zinc-600 bg-zinc-500/10 hover:bg-zinc-950/50 hover:text-zinc-300 hover:border-zinc-400 cursor-pointer"
     ColorNeutral, ButtonStatePending ->
@@ -382,9 +384,11 @@ fn button_style(variant: Color, state: ButtonState) -> String {
     ColorGreen, ButtonStateDisabled ->
       "text-zinc-400 border-zinc-600 bg-zinc-500/10 opacity-50 cursor-not-allowed"
   }
+}
 
+fn button_style(variant: Color, state: ButtonState) -> String {
   "px-4 py-3 sm:py-2 border-l-4 transition-colors duration-200 min-w-24 min-h-[44px] "
-  <> tailwind_classes
+  <> button_colors(variant, state)
 }
 
 fn render_button(
@@ -495,13 +499,18 @@ pub fn form_input_with_focus(
   ])
 }
 
-fn field_style(error: Option(String)) -> attr.Attribute(msg) {
-  attr.class(case error {
+fn field_colors(error: Option(String)) -> String {
+  "w-full bg-zinc-800 border-l-2 border-r border-t border-b border-zinc-600 text-zinc-100 placeholder-zinc-500 transition-all duration-300 ease-out outline-none focus:ring-2 "
+  <> case error {
     Some(_) ->
-      "w-full bg-zinc-800 border-l-2 border-r border-t border-b border-zinc-600 pl-4 pr-4 py-4 sm:py-3 text-zinc-100 placeholder-zinc-500 transition-all duration-300 ease-out outline-none border-l-red-500 focus:border-l-red-400 focus:bg-red-500/5 focus:ring-2 focus:ring-red-400/30"
+      "border-l-red-500 focus:border-l-red-400 focus:bg-red-500/5 focus:ring-red-400/30"
     None ->
-      "w-full bg-zinc-800 border-l-2 border-r border-t border-b border-zinc-600 pl-4 pr-4 py-4 sm:py-3 text-zinc-100 placeholder-zinc-500 transition-all duration-300 ease-out outline-none border-l-teal-600 focus:border-l-teal-400 focus:bg-teal-500/5 focus:ring-2 focus:ring-teal-400/30"
-  })
+      "border-l-teal-600 focus:border-l-teal-400 focus:bg-teal-500/5 focus:ring-teal-400/30"
+  }
+}
+
+fn field_style(error: Option(String)) -> attr.Attribute(msg) {
+  attr.class("px-4 py-4 sm:py-3 " <> field_colors(error))
 }
 
 fn field(
@@ -607,7 +616,6 @@ pub fn form_select(
     False,
     dropdown(options, selected, on_input, [
       field_style(None),
-      attr.attribute("data-ui", "select"),
       attr.id(id),
       attr.name(name),
       ..attributes
@@ -623,11 +631,23 @@ pub fn compact_select(
   selected: String,
   on_input: fn(String) -> msg,
 ) -> Element(msg) {
+  compact_form_select(label, options, selected, on_input, [])
+}
+
+/// The same dropdown in a tight space, with optional form or disabled attributes.
+pub fn compact_form_select(
+  label: String,
+  options: List(#(String, String)),
+  selected: String,
+  on_input: fn(String) -> msg,
+  attributes: List(attr.Attribute(msg)),
+) -> Element(msg) {
   dropdown(options, selected, on_input, [
     attr.class(
-      "w-full text-sm text-zinc-200 bg-zinc-800 border-l-4 border-zinc-600 p-2 focus:border-teal-400",
+      "w-full min-w-0 text-sm text-zinc-200 bg-zinc-800 border-l-4 border-zinc-600 p-2 focus:border-teal-400",
     ),
     attr.attribute("aria-label", label),
+    ..attributes
   ])
 }
 
@@ -638,7 +658,11 @@ fn dropdown(
   attributes: List(attr.Attribute(msg)),
 ) -> Element(msg) {
   html.select(
-    [event.on_input(on_input), ..attributes],
+    [
+      attr.attribute("data-ui", "select"),
+      event.on_input(on_input),
+      ..attributes
+    ],
     list.map(options, fn(pair) {
       let #(value, text) = pair
       html.option(
@@ -1083,6 +1107,332 @@ pub fn link_primary(text: String, onclick: msg) -> Element(msg) {
   )
 }
 
+/// Single-line form with the same validation, focus and submit states as larger fields.
+pub fn inline_form(
+  label: String,
+  hint: String,
+  value: String,
+  change: fn(String) -> msg,
+  action: String,
+  state: ButtonState,
+  submit: msg,
+) -> Element(msg) {
+  inline_field(label, hint, value, Some(change), action, state, submit)
+}
+
+/// Read-only counterpart to the compact composer, with a copy action.
+pub fn copy_field(
+  label: String,
+  value: String,
+  copied: Bool,
+  copy: msg,
+) -> Element(msg) {
+  inline_field(
+    label,
+    "",
+    value,
+    None,
+    case copied {
+      True -> "Copied ✓"
+      False -> "Copy " <> string.lowercase(label)
+    },
+    ButtonStateNormal,
+    copy,
+  )
+}
+
+fn inline_field(
+  label: String,
+  hint: String,
+  value: String,
+  change: Option(fn(String) -> msg),
+  action: String,
+  state: ButtonState,
+  submit: msg,
+) -> Element(msg) {
+  let color = case change {
+    Some(_) -> ColorPink
+    None -> ColorTeal
+  }
+  action_form(submit, [
+    html.div(
+      [
+        attr.class("flex items-stretch gap-2 min-w-0 p-0.5"),
+        attr.attribute("data-ui", "inline-form"),
+      ],
+      [
+        html.input([
+          attr.type_("text"),
+          attr.attribute("aria-label", label),
+          attr.placeholder(hint),
+          attr.attribute("autocomplete", "off"),
+          attr.attribute("enterkeyhint", "send"),
+          attr.class(
+            "min-w-0 flex-1 px-2.5 py-2 text-base sm:text-sm "
+            <> field_colors(None),
+          ),
+          attr.value(value),
+          attr.required(change != None),
+          case change {
+            Some(on_input) -> event.on_input(on_input)
+            None -> attr.readonly(True)
+          },
+        ]),
+        html.button(
+          [
+            attr.type_("submit"),
+            attr.disabled(state != ButtonStateNormal),
+            case change {
+              None ->
+                attr.attribute("aria-label", "Copy " <> string.lowercase(label))
+              Some(_) -> attr.none()
+            },
+            attr.class(
+              "shrink-0 min-h-[44px] border-l-4 px-3 text-sm transition-colors "
+              <> button_colors(color, state),
+            ),
+          ],
+          [html.text(action)],
+        ),
+      ],
+    ),
+  ])
+}
+
+/// Low-emphasis action alongside a name, timestamp or panel heading.
+pub fn quiet_action(
+  label: String,
+  description: String,
+  action: msg,
+) -> Element(msg) {
+  html.button(
+    [
+      attr.type_("button"),
+      attr.attribute("aria-label", description),
+      attr.title(description),
+      event.on_click(action),
+      attr.class(
+        "shrink-0 min-h-7 text-xs font-medium text-zinc-400 hover:text-pink-400 underline underline-offset-2 decoration-zinc-600 hover:decoration-pink-400 focus-visible:text-pink-400",
+      ),
+    ],
+    [html.text(label)],
+  )
+}
+
+/// Compact message row shared by standalone conversations and embedded chat.
+pub fn chat_message(
+  author: String,
+  mine: Bool,
+  time: String,
+  badge: Element(msg),
+  body: String,
+  report: Option(msg),
+) -> Element(msg) {
+  html.div(
+    [
+      attr.class(
+        "shrink-0 min-w-0 px-2.5 py-1.5 border-l-2 [overflow-wrap:anywhere] "
+        <> case mine {
+          True -> "bg-teal-500/5 border-teal-600"
+          False -> "bg-zinc-500/5 border-zinc-700"
+        },
+      ),
+    ],
+    [
+      html.div(
+        [attr.class("flex flex-wrap gap-x-2 gap-y-1 items-center text-xs")],
+        [
+          html.strong(
+            [
+              attr.class(
+                "min-w-0 font-semibold "
+                <> case mine {
+                  True -> "text-teal-300"
+                  False -> "text-zinc-200"
+                },
+              ),
+            ],
+            [html.text(author)],
+          ),
+          badge,
+          html.span([attr.class("ml-auto text-zinc-400 tabular-nums")], [
+            html.text(time),
+          ]),
+          case report {
+            Some(action) -> quiet_action("Report", "Report message", action)
+            None -> element_none()
+          },
+        ],
+      ),
+      html.p(
+        [attr.class("text-sm leading-5 text-zinc-100 whitespace-pre-wrap")],
+        [html.text(body)],
+      ),
+    ],
+  )
+}
+
+/// Newest first in the model. Anchor the latest reply beside the composer.
+pub fn chat_log(messages: List(#(String, Element(msg)))) -> Element(msg) {
+  element.keyed(
+    html.div(
+      [
+        attr.role("log"),
+        attr.attribute("aria-label", "Conversation"),
+        attr.attribute("aria-relevant", "additions"),
+        attr.attribute("tabindex", "0"),
+        attr.class(
+          "flex flex-col-reverse gap-1 flex-1 min-h-0 overflow-y-auto overscroll-contain focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-teal-400",
+        ),
+      ],
+      _,
+    ),
+    case messages {
+      [] -> [
+        #(
+          "empty",
+          html.div([attr.class("m-auto")], [help_text("No messages yet.")]),
+        ),
+      ]
+      _ -> messages
+    },
+  )
+}
+
+/// A panel is kept mounted so controls, scroll positions and focus survive updates.
+pub type Tab(value, msg) {
+  Tab(value: value, label: String, unread: Int, content: Element(msg))
+}
+
+@external(javascript, "../app.ffi.mjs", "focus_tab")
+fn focus_tab(id: String) -> Nil
+
+fn tab_keys(
+  prefix: String,
+  tabs: List(Tab(value, msg)),
+  index: Int,
+  select: fn(value) -> msg,
+) -> attr.Attribute(msg) {
+  use ev <- event.on("keydown")
+  let last = list.length(tabs) - 1
+  let target = case decode.run(ev, decode.at(["key"], decode.string)) {
+    Ok("Home") -> 0
+    Ok("End") -> last
+    Ok("ArrowLeft") if index == 0 -> last
+    Ok("ArrowLeft") -> index - 1
+    Ok("ArrowRight") if index == last -> 0
+    Ok("ArrowRight") -> index + 1
+    _ -> -1
+  }
+  case target {
+    -1 -> Error([])
+    _ -> {
+      let assert [tab, ..] = list.drop(tabs, target)
+      event.prevent_default(ev)
+      focus_tab(prefix <> "-tab-" <> int.to_string(target))
+      Ok(select(tab.value))
+    }
+  }
+}
+
+/// A fixed header and tab strip above independently scrollable, local views.
+/// The caller provides a height and owns selection and unread counts.
+pub fn tabbed_panel(
+  id: String,
+  label: String,
+  header: Element(msg),
+  tabs: List(Tab(value, msg)),
+  selected: value,
+  select: fn(value) -> msg,
+) -> Element(msg) {
+  let buttons =
+    list.index_map(tabs, fn(tab, i) {
+      let active = tab.value == selected
+      let suffix = int.to_string(i)
+      let change = select(tab.value)
+      html.button(
+        [
+          attr.type_("button"),
+          attr.role("tab"),
+          attr.id(id <> "-tab-" <> suffix),
+          attr.attribute("aria-controls", id <> "-panel-" <> suffix),
+          attr.attribute("aria-selected", case active {
+            True -> "true"
+            False -> "false"
+          }),
+          attr.attribute("tabindex", case active {
+            True -> "0"
+            False -> "-1"
+          }),
+          attr.class(
+            "flex flex-1 min-h-[44px] justify-center items-center gap-1.5 whitespace-nowrap text-sm font-semibold border-b-2 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-teal-400 "
+            <> case active {
+              True -> "text-pink-400 border-pink-600 bg-pink-500/10"
+              False ->
+                "text-zinc-400 border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
+            },
+          ),
+          mouse.primary_down(change),
+          mouse.keyboard_click(change),
+          tab_keys(id, tabs, i, select),
+        ],
+        [
+          html.text(tab.label),
+          case tab.unread {
+            0 -> element_none()
+            n ->
+              html.span(
+                [
+                  attr.class(
+                    "bg-orange-500/10 text-orange-300 text-xs px-1.5 py-0.5 tabular-nums",
+                  ),
+                  attr.attribute("aria-label", int.to_string(n) <> " unread"),
+                ],
+                [html.text(int.to_string(n))],
+              )
+          },
+        ],
+      )
+    })
+  let panels =
+    list.index_map(tabs, fn(tab, i) {
+      let suffix = int.to_string(i)
+      html.div(
+        [
+          attr.role("tabpanel"),
+          attr.id(id <> "-panel-" <> suffix),
+          attr.attribute("aria-labelledby", id <> "-tab-" <> suffix),
+          attr.attribute("tabindex", "0"),
+          attr.class(case tab.value == selected {
+            True ->
+              "flex flex-col flex-1 min-h-0 min-w-0 overflow-y-auto overscroll-contain focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-teal-400"
+            False -> "hidden"
+          }),
+        ],
+        [tab.content],
+      )
+    })
+  card_frame(id, "flex flex-col min-h-0 h-full gap-3 p-4", [
+    html.div(
+      [
+        attr.class(
+          "shrink-0 max-h-[56%] overflow-y-auto overscroll-contain p-1 -m-1",
+        ),
+      ],
+      [header],
+    ),
+    html.div(
+      [
+        attr.role("tablist"),
+        attr.attribute("aria-label", label),
+        attr.class("flex shrink-0"),
+      ],
+      buttons,
+    ),
+    ..panels
+  ])
+}
+
 // LAYOUT HELPERS -------------------------------------------------------------
 
 pub fn content_container(content: List(Element(msg))) -> Element(msg) {
@@ -1149,12 +1499,21 @@ pub fn status_action(
 
 /// Card component with consistent styling
 pub fn card(key: String, content: List(Element(msg))) -> Element(msg) {
+  card_frame(key, "block px-4 py-6 my-4", content)
+}
+
+fn card_frame(
+  key: String,
+  layout: String,
+  content: List(Element(msg)),
+) -> Element(msg) {
   html.div(
     [
       attr.class(
         "card group/"
         <> key
-        <> " relative hover:bg-zinc-700/10  block border-l-8 border-zinc-700 px-4 py-6 my-4 hover:border-pink-700 transition-colors duration-150",
+        <> " relative hover:bg-zinc-700/10 border-l-8 border-zinc-700 hover:border-pink-700 transition-colors duration-150 "
+        <> layout,
       ),
     ],
     [

@@ -18,6 +18,15 @@ pub fn navigation(name: String, navigate: fn(Uri) -> msg) -> Attribute(msg) {
   }
 }
 
+/// Activate on the primary press only. Leave other mouse buttons alone.
+pub fn primary_down(msg: msg) -> Attribute(msg) {
+  use ev <- event.on("mousedown")
+  case dec.run(ev, dec.at(["button"], dec.int)) {
+    Ok(0) -> Ok(msg)
+    _ -> Error([])
+  }
+}
+
 /// Keep button-down feedback while supporting keyboard button activation.
 pub fn keyboard_click(msg: msg) -> Attribute(msg) {
   use ev <- event.on("click")

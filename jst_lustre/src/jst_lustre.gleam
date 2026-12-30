@@ -94,6 +94,11 @@ pub opaque type Samples {
     global: Bool,
     expanded: Bool,
     plain_expanded: Bool,
+    panel: String,
+    preview: chat.Model,
+    private_draft: String,
+    private_reply: String,
+    copied: Bool,
     modal_open: Bool,
     username: String,
   )
@@ -114,6 +119,21 @@ fn initial_samples() -> Samples {
     global: False,
     expanded: False,
     plain_expanded: False,
+    panel: "private",
+    private_draft: "",
+    private_reply: "Yes, I’m here.",
+    preview: chat.Model(
+      ..chat.init("sample"),
+      status: chat.Online,
+      can_send: True,
+      unread: 2,
+      posts: [
+        chat.Post("3", "That was close!", False, 120_000, "Guest Y4K2", "spectator"),
+        chat.Post("2", "I nearly missed it.", True, 60_000, "", "defenders"),
+        chat.Post("1", "Watch the left edge.", False, 0, "Ola", "attackers"),
+      ],
+    ),
+    copied: False,
     modal_open: False,
     username: "",
   )
@@ -372,7 +392,11 @@ fn update_site(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     routes.Hnefatafl(_) -> game.load_members(next.game)
     _ -> #(next.game, effect.none())
   }
-  let next = Model(..next, lobby: games, game: room)
+  let conversation = case room.panel, next.chat.unread {
+    game.RoomChat, n if n > 0 -> chat.mark_read(next.chat)
+    _, _ -> next.chat
+  }
+  let next = Model(..next, lobby: games, game: room, chat: conversation)
   let effects = effect.batch([
     effect.map(members, fn(msg) {
       SessionBound(next.session_generation, GameMsg(msg))
@@ -1973,10 +1997,15 @@ fn page_content(page: page.Page, model: Model) -> List(Element(Msg)) {
       case model.session {
         session.Pending -> view_loading()
         _ -> [
-          hnefatafl.view(model.game, GameMsg, case model.chat.room == "game-" <> id {
-            True -> element.map(chat_room.game(model.chat), ChatMsg)
-            False -> element.none()
-          }),
+          hnefatafl.view(
+            model.game,
+            GameMsg,
+            case model.chat.room == "game-" <> id {
+              True -> Some(element.map(chat_room.game(model.chat), ChatMsg))
+              False -> None
+            },
+            model.chat.unread,
+          ),
           element.map(
             tools.game(model.tools, model.session, id, case model.game.room {
               Some(r) -> r.role != "spectator"
@@ -3840,7 +3869,165 @@ to find about the new constructions that are available.
 
 // UI COMPONENTS SHOWCASE -----------------------------------------------------
 
+// Exercise the real composer and tab controls without opening a socket.
+fn sample_chat(msg: chat.Msg) -> Msg {
+  SampleChanged(fn(s) {
+    let m = s.preview
+    let preview = case msg {
+      chat.Changed(draft) -> chat.Model(..m, draft:)
+      chat.Submit ->
+        case chat.can_submit(m) {
+          False -> m
+          True -> {
+            let n = list.length(m.posts) + 1
+            let post =
+              chat.Post(
+                int.to_string(n),
+                string.trim(m.draft),
+                True,
+                n * 60_000,
+                "",
+                "defenders",
+              )
+            chat.Model(..m, posts: [post, ..m.posts], draft: "")
+          }
+        }
+      _ -> m
+    }
+    Samples(..s, preview:)
+  })
+}
+
 fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
+  let private =
+    ui.Tab(
+      "private",
+      "Private",
+      0,
+      html.div([attr.class("flex flex-col flex-1 min-h-0 gap-2")], [
+        ui.chat_log([
+          #(
+            "2",
+            ui.chat_message(
+              "You",
+              True,
+              "09:41",
+              element.none(),
+              samples.private_reply,
+              None,
+            ),
+          ),
+          #(
+            "1",
+            ui.chat_message(
+              "Reply",
+              False,
+              "09:40",
+              element.none(),
+              "Are you there?",
+              Some(
+                SampleChanged(fn(s) {
+                  Samples(
+                    ..s,
+                    preview: chat.Model(
+                      ..s.preview,
+                      error: "Report preview only. Nothing was sent.",
+                    ),
+                  )
+                }),
+              ),
+            ),
+          ),
+        ]),
+        ui.help_text(samples.preview.error),
+        ui.inline_form(
+          "Message",
+          "Write a reply",
+          samples.private_draft,
+          fn(value) {
+            SampleChanged(fn(s) { Samples(..s, private_draft: value) })
+          },
+          "Send",
+          case string.trim(samples.private_draft) {
+            "" -> ui.ButtonStateDisabled
+            _ -> ui.ButtonStateNormal
+          },
+          SampleChanged(fn(s) {
+            case string.trim(s.private_draft) {
+              "" -> s
+              reply -> Samples(..s, private_reply: reply, private_draft: "")
+            }
+          }),
+        ),
+      ]),
+    )
+  let url = "https://jst.dev/games"
+  let share =
+    ui.Tab(
+      "links",
+      "Links",
+      0,
+      ui.copy_field(
+        "Games link",
+        url,
+        samples.copied,
+        SampleChanged(fn(s) {
+          clipboard_copy(url)
+          Samples(..s, copied: True)
+        }),
+      ),
+    )
+  let sample_panel =
+    html.section([attr.class("space-y-4")], [
+      html.h2([attr.class("text-lg font-semibold")], [
+        html.text("Tabs and compact chat"),
+      ]),
+      html.div([attr.class("max-w-md h-[26rem]")], [
+        ui.tabbed_panel(
+          "sample",
+          "Panel examples",
+          ui.flex_between(
+            ui.help_text("Try sending a sample in Chat."),
+            ui.quiet_action(
+              "Reset",
+              "Reset example",
+              SampleChanged(fn(s) {
+                let initial = initial_samples()
+                Samples(
+                  ..s,
+                  panel: initial.panel,
+                  preview: initial.preview,
+                  private_draft: "",
+                  private_reply: initial.private_reply,
+                  copied: False,
+                )
+              }),
+            ),
+          ),
+          [
+            private,
+            ui.Tab(
+              "chat",
+              "Chat",
+              samples.preview.unread,
+              element.map(chat_room.thread(samples.preview), sample_chat),
+            ),
+            share,
+          ],
+          samples.panel,
+          fn(panel) {
+            SampleChanged(fn(s) {
+              let preview = case panel {
+                "chat" -> chat.mark_read(s.preview)
+                _ -> s.preview
+              }
+              Samples(..s, panel:, preview:, copied: False)
+            })
+          },
+        ),
+      ]),
+    ])
+
   [
     ui.page_header(
       "UI Components",
@@ -4140,6 +4327,7 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
         ),
       ]),
     ]),
+    sample_panel,
     // Form Components Section
     html.section([attr.class("space-y-6")], [
       ui.card_with_title("form-components", "Form Components", [
@@ -4206,6 +4394,10 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
           [#("2", "Game 2 · Current"), #("1", "Game 1 · Replay")],
           samples.round,
           fn(round) { SampleChanged(fn(s) { Samples(..s, round:) }) },
+        ),
+        ui.compact_form_select(
+          "Disabled opponent", [#("", "Share a player link")],
+          "", fn(_) { NoOp }, [attr.disabled(True)],
         ),
       ]),
       ui.card_with_title("native-forms", "Form controls and choices", [

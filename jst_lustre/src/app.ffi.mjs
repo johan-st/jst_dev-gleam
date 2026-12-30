@@ -4,6 +4,11 @@ export function close_site_socket(socket) {
     socket.close()
 }
 
+// Arrow-key navigation moves focus. Lustre owns the selected tab.
+export function focus_tab(id) {
+    document.getElementById(id)?.focus({ preventScroll: true })
+}
+
 let pressedAnchor
 
 // Return a route only on primary press. Modem still handles keyboard clicks

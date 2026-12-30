@@ -88,17 +88,15 @@ pub fn room_chat_badges_unread_reconnect_and_revocation_test() {
   let initial = chat.init(room) |> chat.receive(history)
   let unread = initial |> chat.receive(post) |> chat.receive(post)
   unread.unread |> should.equal(1)
-  let #(opened, _) = chat.update(unread, chat.Toggle)
-  opened.expanded |> should.be_true
+  let opened = chat.mark_read(unread)
   opened.unread |> should.equal(0)
   let html = opened |> chat_room.game |> element.to_string
   string.contains(html, "Spectator") |> should.be_true
   string.contains(html, "Guest TEST") |> should.be_true
   string.contains(html, "Report message") |> should.be_false
   let #(draft, _) = chat.update(opened, chat.Changed("next"))
-  let #(closed, _) = chat.update(draft, chat.Toggle)
   let reconnect =
-    closed
+    draft
     |> chat.receive("{\"kind\":\"offline\"}")
     |> chat.receive(string.replace(post, "update", "ready"))
   reconnect.draft |> should.equal("next")
@@ -108,4 +106,16 @@ pub fn room_chat_badges_unread_reconnect_and_revocation_test() {
   denied.posts |> should.equal([])
   denied.draft |> should.equal("")
   denied.can_send |> should.be_false
+}
+
+pub fn compact_conversation_and_game_chat_use_the_same_controls_test() {
+  let model = chat.init("a") |> chat.receive(ready) |> chat.receive(reply)
+  let standalone =
+    chat_room.view(model) |> element.fragment |> element.to_string
+  let embedded = chat_room.game(model) |> element.to_string
+  let thread = chat_room.thread(model) |> element.to_string
+  string.contains(standalone, thread) |> should.be_true
+  string.contains(embedded, thread) |> should.be_true
+  string.contains(thread, "aria-label=\"Message\"") |> should.be_true
+  string.contains(thread, "Report message") |> should.be_true
 }

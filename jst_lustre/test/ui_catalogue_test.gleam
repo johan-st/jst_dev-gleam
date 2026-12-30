@@ -67,3 +67,23 @@ pub fn dropdown_options_have_an_opaque_background_and_readable_text_test() {
   list.contains(styles, "bg-zinc-800") |> should.be_true
   list.contains(styles, "text-zinc-100") |> should.be_true
 }
+
+pub fn tabbed_panel_keeps_the_views_mounted_and_one_tab_in_the_focus_order_test() {
+  let tabs = [
+    ui.Tab("log", "Game log", 0, element.text("Starting position")),
+    ui.Tab("chat", "Chat", 3, element.text("A saved draft")),
+  ]
+  let view =
+    ui.tabbed_panel("room", "Views", element.none(), tabs, "log", fn(tab) {
+      tab
+    })
+    |> element.to_string
+  string.contains(view, "role=\"tablist\"") |> should.be_true
+  string.contains(view, "aria-controls=\"room-panel-1\"") |> should.be_true
+  string.contains(view, "aria-labelledby=\"room-tab-1\"") |> should.be_true
+  string.contains(view, "3 unread") |> should.be_true
+  string.contains(view, "A saved draft") |> should.be_true
+  string.contains(view, "Starting position") |> should.be_true
+  string.split(view, "aria-selected=\"true\"") |> list.length |> should.equal(2)
+  string.split(view, "tabindex=\"-1\"") |> list.length |> should.equal(2)
+}

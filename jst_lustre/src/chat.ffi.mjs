@@ -4,8 +4,10 @@ import { ensureVisitor } from "./visitor.ffi.mjs";
 const api = "/api/chat/";
 let current;
 
+// Every tab render can include a full history window. Share the formatter.
+const time = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 export function clock(ms) {
-  return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return time.format(ms);
 }
 
 async function post(path, body) {

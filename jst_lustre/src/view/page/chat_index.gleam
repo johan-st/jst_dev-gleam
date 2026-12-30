@@ -19,13 +19,20 @@ pub fn composer(m: chat.Model) -> Element(chat.Msg) {
     "", False -> ui.ButtonStateDisabled
     _, _ -> ui.ButtonStatePending
   }
-  ui.action_form(chat.Submit, [
-    ui.form_input(label, m.draft, hint, "text", True, None, chat.Changed),
+  html.div([attr.class("shrink-0")], [
+    ui.inline_form(
+      label,
+      hint,
+      m.draft,
+      chat.Changed,
+      action,
+      state,
+      chat.Submit,
+    ),
     case string.byte_size(string.trim(m.draft)) > limit {
       True -> ui.help_text("Please shorten your entry.")
       False -> element.none()
     },
-    ui.submit(action, ui.ColorPink, state),
   ])
 }
 
@@ -57,15 +64,23 @@ pub fn view(m: chat.Model) -> List(Element(chat.Msg)) {
   let rooms =
     list.map(m.rooms, fn(r) {
       ui.card(r.id, [
-        ui.content_container([
-          badge(r.status),
-          ui.help_text("Requested by " <> r.name),
-          ui.button_link(
-            "Open chat",
-            routes.to_string(routes.ChatRoom(r.id)),
-            ui.ColorTeal,
-            False,
+        html.div([attr.class("flex gap-3 justify-between items-center")], [
+          html.div(
+            [
+              attr.class(
+                "min-w-0 grid justify-items-start gap-1 [overflow-wrap:anywhere]",
+              ),
+            ],
+            [badge(r.status), ui.help_text("Requested by " <> r.name)],
           ),
+          html.div([attr.class("shrink-0")], [
+            ui.button_link(
+              "Open chat",
+              routes.to_string(routes.ChatRoom(r.id)),
+              ui.ColorTeal,
+              False,
+            ),
+          ]),
         ]),
       ])
     })

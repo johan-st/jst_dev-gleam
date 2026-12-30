@@ -5,7 +5,7 @@ import games/hnefatafl as game
 import games/lobby
 import gleam/int
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import lustre/attribute as a
@@ -314,15 +314,30 @@ fn member_field(model: game.Model) -> Element(game.Msg) {
     _ -> []
   }
   h.div([a.class("grid gap-2 min-w-0")], [
-    ui.form_select(
-      "Opponent",
-      "game-member",
-      "username",
-      [#("", "Share a player link"), ..options],
-      model.username,
-      game.Username,
-      [a.disabled(model.pending || model.inviting || options == [])],
-    ),
+    case model.room {
+      None ->
+        ui.form_select(
+          "Opponent",
+          "game-member",
+          "username",
+          [#("", "Share a player link"), ..options],
+          model.username,
+          game.Username,
+          [a.disabled(model.pending || model.inviting || options == [])],
+        )
+      Some(_) ->
+        ui.compact_form_select(
+          "Opponent",
+          [#("", "Share a player link"), ..options],
+          model.username,
+          game.Username,
+          [
+            a.id("game-member"),
+            a.name("username"),
+            a.disabled(model.pending || model.inviting || options == []),
+          ],
+        )
+    },
     case model.members {
       game.Available([]) ->
         ui.help_text(
@@ -385,22 +400,21 @@ fn invite_member(model: game.Model, room: game.Room) -> Element(game.Msg) {
   }
   case game.can_invite(model), room.invited_member, room.invite {
     True, "", token if token != "" ->
-      ui.action_form(game.Invite, [
-        h.div([a.class("grid gap-3")], [
-          member_field(model),
-          ui.submit(
-            "Invite member",
-            ui.ColorTeal,
-            case string.trim(model.username) {
-              "" -> ui.ButtonStateDisabled
-              _ -> state
-            },
-          ),
-          ui.help_text(
-            "Inviting a member pauses the player link until you withdraw the invitation.",
-          ),
-        ]),
+      h.div([a.class("grid gap-2")], [
+        member_field(model),
+        case model.username {
+          "" -> share(model, "join", token, "Copy player invite", ui.ColorTeal)
+          _ ->
+            ui.button_on_click(
+              "Invite member",
+              ui.ColorTeal,
+              state,
+              game.Invite,
+            )
+        },
       ])
+    False, "", token if token != "" ->
+      share(model, "join", token, "Copy player invite", ui.ColorTeal)
     True, name, _ if name != "" ->
       h.div([a.class("grid gap-3")], [
         ui.help_text(
@@ -583,20 +597,43 @@ fn status(
     None, "defenders" -> ui.ColorTeal
     _, _ -> ui.ColorNeutral
   }
-  ui.card("status", [
-    h.section([a.class("grid gap-3"), a.role("status")], [
-      ui.flex_between(
-        ui.status_badge(subtitle, color),
-        sound_button(model.sound),
+  h.section(
+    [a.class("grid grid-cols-1 gap-1.5 min-w-0 [overflow-wrap:anywhere]")],
+    [
+      h.div(
+        [a.class("flex flex-wrap justify-between items-center gap-x-2 gap-y-1")],
+        [
+          ui.status_badge(subtitle, color),
+          h.div([a.class("flex items-center gap-3")], [
+            case room.watch {
+              "" -> element.none()
+              _ ->
+                ui.quiet_action(
+                  case model.links_open {
+                    True -> "Hide links"
+                    False -> "Share"
+                  },
+                  case model.links_open {
+                    True -> "Hide game links"
+                    False -> "Share game links"
+                  },
+                  game.ToggleLinks,
+                )
+            },
+            sound_button(model.sound),
+          ]),
+        ],
       ),
       case room.opponent {
         "" -> element.none()
         name -> ui.help_text("Playing against " <> name)
       },
-      case delivery {
-        game.Sending(move) -> heading(move.from <> " → " <> move.to)
-        _ -> heading(title)
-      },
+      h.div([a.role("status")], [
+        case delivery {
+          game.Sending(move) -> heading(move.from <> " → " <> move.to)
+          _ -> heading(title)
+        },
+      ]),
       case delivery {
         game.NoDelivery -> element.none()
         game.Sending(_) ->
@@ -642,6 +679,8 @@ fn status(
             "" -> "Select a piece to see its legal moves."
             square -> "Choose a destination for " <> square <> "."
           })
+        False, _, _, _, _ if model.links_open && room.invite != "" ->
+          element.none()
         False, _, _, _, _ if room.role == "spectator" ->
           note("Play begins when the second player joins.")
         False, _, _, _, _ ->
@@ -658,42 +697,37 @@ fn status(
         _, _, _, _, _ -> element.none()
       },
       notice(model),
-      invite_member(model, room),
-      case room.invite {
-        "" -> element.none()
-        token -> share(model, "join", token, "Copy player invite", ui.ColorTeal)
+      case model.links_open && room.invite != "" {
+        True -> element.none()
+        False -> invite_member(model, room)
       },
-      case room.watch {
-        "" -> element.none()
-        token ->
-          share(model, "watch", token, "Copy spectator link", ui.ColorNeutral)
+      case model.links_open, room.watch {
+        True, token if token != "" ->
+          h.div([a.class("grid gap-1.5 min-w-0")], [
+            case room.invite {
+              "" -> element.none()
+              invite -> link_field(model, "Player invite", "join", invite)
+            },
+            link_field(model, "Spectator link", "watch", token),
+          ])
+        _, _ -> element.none()
       },
-      case room.watch {
-        "" -> element.none()
-        token ->
-          ui.disclosure(
-            "Show private links",
-            ui.Plain("hf-links text-sm text-zinc-400"),
-            model.links_open,
-            game.ToggleLinks,
-            [
-              case room.invite {
-                "" -> element.none()
-                invite -> link_field("Player invite", "join", invite)
-              },
-              link_field("Spectator link", "watch", token),
-            ],
-          )
-      },
-    ]),
-  ])
+    ],
+  )
 }
 
-fn link_field(title: String, kind: String, token: String) -> Element(msg) {
-  h.label([], [
-    text(title),
-    h.input([a.attribute("readonly", ""), a.value(game.link(kind, token))]),
-  ])
+fn link_field(
+  model: game.Model,
+  title: String,
+  kind: String,
+  token: String,
+) -> Element(game.Msg) {
+  ui.copy_field(
+    title,
+    game.link(kind, token),
+    model.copied == kind,
+    game.Copy(kind, token),
+  )
 }
 
 fn share(
@@ -764,13 +798,16 @@ fn entry(frame: game.Frame, i: Int, cursor: Int) -> Element(game.Msg) {
               text(frame.from <> " → " <> frame.to),
             ])
         },
-        h.small([], [
-          text(case frame.end, frame.warning, frame.captures {
-            "", "", [] -> ""
-            "", warning, _ if warning != "" -> warning
-            "", "", cs -> "× " <> string.join(cs, ", ")
-            _, _, _ -> "End"
+        h.small([a.class("text-right")], [
+          text(case frame.captures {
+            [] -> ""
+            squares -> "× " <> string.join(squares, ", ")
           }),
+          case frame.end, frame.warning {
+            "", "" -> element.none()
+            "", warning -> h.span([a.class("block")], [text(warning)])
+            _, _ -> h.span([a.class("block")], [text("End")])
+          },
         ]),
       ],
     ),
@@ -806,80 +843,132 @@ fn round_picker(model: game.Model, room: game.Room) -> Element(game.Msg) {
 fn timeline(model: game.Model, room: game.Room) -> Element(game.Msg) {
   let cursor = game.position(model, room)
   let latest = game.latest(room)
-  ui.card("timeline", [
-    h.section([a.class("grid gap-3")], [
-      round_picker(model, room),
-      ui.flex_between(
-        heading(
-          "Move " <> int.to_string(cursor) <> " of " <> int.to_string(latest),
+  case room.current_round, latest {
+    1, 0 ->
+      h.div([a.class("space-y-2")], [
+        heading("Starting position"),
+        ui.help_text(
+          "Defenders move first. Moves and captures will appear here.",
         ),
-        case game.archived(room), model.cursor {
-          True, _ -> ui.link_primary("Go to live game", game.Live)
-          False, None -> ui.status_badge("Latest", ui.ColorTeal)
-          False, Some(_) -> ui.link_primary("Go to latest", game.Live)
-        },
+      ])
+    _, _ ->
+      h.section([a.class("flex flex-col gap-2 min-h-0 flex-1")], [
+        round_picker(model, room),
+        ui.flex_between(
+          heading(
+            "Move " <> int.to_string(cursor) <> " of " <> int.to_string(latest),
+          ),
+          case game.archived(room), model.cursor {
+            True, _ -> ui.link_primary("Go to live game", game.Live)
+            False, None -> ui.status_badge("Latest", ui.ColorTeal)
+            False, Some(_) -> ui.link_primary("Go to latest", game.Live)
+          },
+        ),
+        h.input([
+          a.class(
+            "w-full accent-teal-400 cursor-pointer disabled:cursor-default",
+          ),
+          a.type_("range"),
+          a.min("0"),
+          a.max(int.to_string(latest)),
+          a.value(int.to_string(cursor)),
+          a.disabled(latest == 0),
+          a.attribute("aria-label", "Review move"),
+          event.on_input(fn(v) {
+            game.Seek(int.parse(v) |> result.unwrap(cursor))
+          }),
+        ]),
+        h.div([a.class("hf-steps shrink-0")], [
+          step("Starting position", "M6 5v14M18 5l-7 7 7 7", 0, cursor == 0),
+          step("Previous move", "M15 5l-7 7 7 7", cursor - 1, cursor == 0),
+          step("Next move", "M9 5l7 7-7 7", cursor + 1, cursor == latest),
+          step("Latest move", "M18 5v14M6 5l7 7-7 7", latest, cursor == latest),
+        ]),
+        h.ol(
+          [
+            a.class("hf-log min-h-[4.5rem]"),
+            a.attribute("aria-label", "Move history"),
+          ],
+          room.history
+            |> list.index_map(fn(f, i) { entry(f, i, cursor) })
+            |> list.reverse(),
+        ),
+      ])
+  }
+}
+
+fn rule_piece(piece: String, description: String) -> Element(msg) {
+  h.div([a.class("flex items-start gap-1")], [
+    h.span([a.class("w-8 shrink-0")], [board.piece(piece)]),
+    h.p([], [text(description)]),
+  ])
+}
+
+fn instructions() -> Element(msg) {
+  h.div([a.class("text-sm leading-relaxed space-y-3 text-zinc-300 pr-1")], [
+    rule_piece(
+      "D",
+      "The eight defenders move first. Protect the king and clear an escape route.",
+    ),
+    rule_piece(
+      "K",
+      "The king wins by escaping to an edge outside a camp after announcing the route.",
+    ),
+    rule_piece(
+      "A",
+      "The sixteen attackers win by surrounding the king on all four sides.",
+    ),
+    h.p([], [
+      text(
+        "Slide any piece horizontally or vertically across empty squares. No jumping. Only the king may leave the throne. Nobody may enter or cross it. Attackers can move within their own camp or leave it, but cannot re-enter.",
       ),
-      h.input([
-        a.class("w-full accent-teal-400 cursor-pointer disabled:cursor-default"),
-        a.type_("range"),
-        a.min("0"),
-        a.max(int.to_string(latest)),
-        a.value(int.to_string(cursor)),
-        a.disabled(latest == 0),
-        a.attribute("aria-label", "Review move"),
-        event.on_input(fn(v) {
-          game.Seek(int.parse(v) |> result.unwrap(cursor))
-        }),
-      ]),
-      h.div([a.class("hf-steps")], [
-        step("Starting position", "M6 5v14M18 5l-7 7 7 7", 0, cursor == 0),
-        step("Previous move", "M15 5l-7 7 7 7", cursor - 1, cursor == 0),
-        step("Next move", "M9 5l7 7-7 7", cursor + 1, cursor == latest),
-        step("Latest move", "M18 5v14M6 5l7 7-7 7", latest, cursor == latest),
-      ]),
-      h.ol(
-        [a.class("hf-log"), a.attribute("aria-label", "Move history")],
-        room.history
-          |> list.index_map(fn(f, i) { entry(f, i, cursor) })
-          |> list.reverse(),
+    ]),
+    h.p([], [
+      text(
+        "Capture an enemy by finishing a move that traps it between two of your pieces. The king helps capture. Empty camps and the throne count as blockers only when surrounding the king.",
+      ),
+    ]),
+    h.p([], [
+      text(
+        "After each defender move, open escape routes are announced automatically. Raichi means one route and Tuichu means two or more. On the next defender turn, the king can escape only along an announced route that is still clear.",
+      ),
+    ]),
+    h.p([], [
+      text(
+        "A player with no legal moves loses. The third occurrence of a position with the same turn and announced targets is a draw.",
       ),
     ]),
   ])
 }
 
-fn instructions(model: game.Model) -> Element(game.Msg) {
-  ui.disclosure(
-    "How to play",
-    ui.Plain("hf-rules text-sm leading-relaxed space-y-3 text-zinc-400"),
-    model.rules_open,
-    game.ToggleRules,
+fn panel(
+  model: game.Model,
+  room: game.Room,
+  map: fn(game.Msg) -> msg,
+  chat: Option(Element(msg)),
+  unread: Int,
+) -> Element(msg) {
+  let frame = game.frame_at(room, game.position(model, room))
+  let rules = ui.Tab(game.Rules, "Rules", 0, instructions())
+  let rest = case chat {
+    None -> [rules]
+    Some(thread) -> [ui.Tab(game.RoomChat, "Chat", unread, thread), rules]
+  }
+  ui.tabbed_panel(
+    "game",
+    "Game panels",
+    element.map(status(model, room, frame), map),
     [
-      h.p([], [
-        text(
-          "The eight teal defenders move first. Help the crowned king reach an edge outside a camp. The sixteen pink attackers win by surrounding the king on all four sides.",
-        ),
-      ]),
-      h.p([], [
-        text(
-          "Slide any piece horizontally or vertically across empty squares. No jumping. Only the king may leave the throne. Nobody may enter or cross it. Attackers can move within their own camp or leave it, but cannot re-enter.",
-        ),
-      ]),
-      h.p([], [
-        text(
-          "Capture an enemy by finishing a move that traps it between two of your pieces. The king helps capture. Empty camps and the throne count as blockers only when surrounding the king.",
-        ),
-      ]),
-      h.p([], [
-        text(
-          "After each defender move, open escape routes are announced automatically. Raichi means one route and Tuichu means two or more. On the next defender turn, the king can escape only along an announced route that is still clear.",
-        ),
-      ]),
-      h.p([], [
-        text(
-          "A player with no legal moves loses. The third occurrence of a position with the same turn and announced targets is a draw.",
-        ),
-      ]),
+      ui.Tab(
+        game.GameLog,
+        "Game log",
+        0,
+        element.map(timeline(model, room), map),
+      ),
+      ..rest
     ],
+    model.panel,
+    fn(tab) { map(game.SelectPanel(tab)) },
   )
 }
 
@@ -887,10 +976,11 @@ fn instructions(model: game.Model) -> Element(game.Msg) {
 pub fn view(
   model: game.Model,
   map: fn(game.Msg) -> msg,
-  chat: Element(msg),
+  chat: Option(Element(msg)),
+  unread: Int,
 ) -> Element(msg) {
   case game.can_open(model) {
-    True -> room_view(model, map, chat)
+    True -> room_view(model, map, chat, unread)
     False ->
       ui.error_state(
         ui.ErrorPermission,
@@ -904,25 +994,36 @@ pub fn view(
 fn room_view(
   model: game.Model,
   map: fn(game.Msg) -> msg,
-  chat: Element(msg),
+  chat: Option(Element(msg)),
+  unread: Int,
 ) -> Element(msg) {
-  let setup_first = case model.room {
-    None -> True
-    Some(room) -> !room.ready && room.role != "spectator"
-  }
-  let #(surface, panel) = case model.room {
-    None -> #(board.preview(), [element.map(setup(model), map)])
-    Some(room) -> {
-      let frame = game.frame_at(room, game.position(model, room))
-      #(board.view(model, frame), [
-        element.map(status(model, room, frame), map),
-        chat,
-        case room.current_round == 1 && game.latest(room) == 0 {
-          True -> element.none()
-          False -> element.map(timeline(model, room), map)
-        },
-      ])
-    }
+  let #(surface, sidebar) = case model.room {
+    None -> #(
+      board.preview(),
+      h.aside([a.class("min-w-0 max-[821px]:order-first")], [
+        element.map(setup(model), map),
+        ui.disclosure(
+          "How to play",
+          ui.Plain("hf-rules"),
+          model.rules_open,
+          map(game.ToggleRules),
+          [instructions()],
+        ),
+      ]),
+    )
+    Some(room) -> #(
+      board.view(model, game.frame_at(room, game.position(model, room))),
+      h.aside([a.class("min-w-0 relative self-stretch")], [
+        h.div(
+          [
+            a.class(
+              "h-[clamp(27rem,67dvh,35rem)] min-[821px]:absolute min-[821px]:inset-0 min-[821px]:h-auto",
+            ),
+          ],
+          [panel(model, room, map, chat, unread)],
+        ),
+      ]),
+    )
   }
   h.div([], [
     ui.flex_between(
@@ -944,17 +1045,6 @@ fn room_view(
           ])
       },
     ),
-    h.div([a.class("hf-play")], [
-      element.map(surface, map),
-      h.aside(
-        [
-          a.classes([
-            #("min-w-0", True),
-            #("max-[821px]:order-first", setup_first),
-          ]),
-        ],
-        list.append(panel, [element.map(instructions(model), map)]),
-      ),
-    ]),
+    h.div([a.class("hf-play")], [element.map(surface, map), sidebar]),
   ])
 }

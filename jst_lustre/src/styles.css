@@ -55,10 +55,7 @@ select[data-ui="select"]:disabled { @apply cursor-not-allowed text-zinc-400; }
   gap: 2rem;
 }
 .hf-play aside > .card:first-child { margin-top: 0; }
-.hf-rules summary, .hf-links summary { @apply cursor-pointer hover:text-pink-400 transition-colors; }
-.hf-rules summary { @apply text-zinc-300 text-base; }
-.hf-links label { @apply grid gap-1 mt-2; }
-.hf-links input { @apply min-w-0 w-full border-l-4 border-zinc-600 bg-zinc-800 text-zinc-200 p-2 focus:border-teal-500; }
+.hf-rules summary { @apply cursor-pointer text-zinc-300 text-base hover:text-pink-400 transition-colors; }
 
 .hf-side {
   @apply flex items-center gap-3 p-3 border-l-4 border-zinc-600 bg-zinc-500/10 text-left transition-colors;
@@ -183,7 +180,7 @@ select[data-ui="select"]:disabled { @apply cursor-not-allowed text-zinc-400; }
 .hf-steps button:enabled:hover { @apply text-teal-300 bg-teal-500/10 border-teal-500; }
 .hf-steps svg { width: 1.25rem; }
 .hf-log {
-  @apply max-h-40 overflow-y-auto text-sm;
+  @apply overflow-y-auto overscroll-contain text-sm;
   scrollbar-color: theme(colors.zinc.600) transparent;
 }
 .hf-log button {
@@ -198,7 +195,6 @@ select[data-ui="select"]:disabled { @apply cursor-not-allowed text-zinc-400; }
 @media (min-width: 821px) and (max-height: 860px) {
   /* Include room for the header, title, padding, and controls beside the board. */
   .hf-game { max-width: clamp(850px, calc(100vh + 248px), 1032px); }
-  .hf-log { max-height: 7rem; }
   .hf-play aside > .card { padding-block: 1rem; }
 }
 @media (max-width: 820px) {

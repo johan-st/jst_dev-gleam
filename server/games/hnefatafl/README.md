@@ -8,9 +8,13 @@ Choose a side and select a member under **Opponent**. **Create and invite** rese
 
 Only one player can hold a reservation. The player link pauses until the invitation is withdrawn or declined. Accepting fills the seat. Spectators can chat and watch the board. Only players can move. To invite a guest, choose **Share a player link** and copy the link after creating the room. Use a second browser profile for local guest play.
 
-## Room chat
+## Game panel
 
-Expand **Room chat** next to the board. The closed panel counts new replies while you are in the room. Players and authorized spectators share the last 50 messages from the past seven days, including earlier rounds. Each message shows the sender’s username or a guest name specific to that room. The **Spectator**, **Defenders** and **Attackers** badges reflect the role when the message was sent.
+The panel sits beside the board on desktop and below it on mobile. Your side, opponent, turn and pending decisions stay above the tabs. Hosts can use **Share** to copy private links. Use the arrow keys, Home or End to switch tabs when the tab strip has focus.
+
+**Game log** opens first. Select a move to review it or use the game picker to revisit an earlier round. **Rules** explains the pieces and win conditions. Switching tabs keeps the replay position and chat draft. Live moves and replies leave your chosen tab open.
+
+**Chat** counts new replies while you are on another tab. Players and authorized spectators share the last 50 messages from the past seven days, including earlier rounds. Each message shows the sender’s username or a guest name specific to that room. The **Spectator**, **Defenders** and **Attackers** badges reflect the role when the message was sent.
 
 Opening a spectator link records the current account or guest as a viewer. The URL fragment is removed after admission. Signing out leaves account access behind. Revoking links removes all spectator admissions and pending invitations, including access through previously opened links. Existing players keep their seats and chat access.
 

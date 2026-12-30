@@ -1,7 +1,6 @@
 import chat
-import gleam/int
 import gleam/list
-import gleam/option.{None}
+import gleam/option.{None, Some}
 import lustre/attribute as attr
 import lustre/element.{type Element}
 import lustre/element/html
@@ -10,97 +9,61 @@ import view/page/chat_index
 import view/ui
 
 fn message(p: chat.Post) -> Element(chat.Msg) {
-  let #(who, color, align) = case p.mine {
-    True -> #("You", ui.ColorTeal, "self-end")
-    False -> #("Reply", ui.ColorNeutral, "self-start")
+  let name = case p.mine, p.name {
+    True, "" -> "You"
+    True, name -> "You · " <> name
+    False, "" -> "Reply"
+    False, name -> name
   }
+  let badge = case p.role {
+    "spectator" -> ui.status_badge("Spectator", ui.ColorOrange)
+    "defenders" -> ui.status_badge("Defenders", ui.ColorTeal)
+    "attackers" -> ui.status_badge("Attackers", ui.ColorPink)
+    _ -> element.none()
+  }
+  let report = case p.role {
+    "" -> Some(chat.Report(p.seq))
+    _ -> None
+  }
+  ui.chat_message(name, p.mine, chat.clock(p.at), badge, p.text, report)
+}
+
+/// One compact log and composer, with the parent controlling the available height.
+pub fn thread(m: chat.Model) -> Element(chat.Msg) {
   html.div(
     [
-      attr.class(
-        "max-w-[90%] break-words whitespace-pre-wrap space-y-1 " <> align,
-      ),
+      attr.class("flex flex-col flex-1 min-w-0 min-h-0 gap-2"),
+      attr.attribute("data-ui", "chat-thread"),
     ],
     [
-      case p.role {
-        "" -> ui.help_text(who <> " · " <> chat.clock(p.at))
-        _ -> {
-          let name = case p.mine {
-            True -> "You · " <> p.name
-            False -> p.name
-          }
-          html.div([attr.class("flex flex-wrap items-center gap-2")], [
-            case p.role {
-              "spectator" -> ui.status_badge("Spectator", ui.ColorOrange)
-              "defenders" -> ui.status_badge("Defenders", ui.ColorTeal)
-              _ -> ui.status_badge("Attackers", ui.ColorPink)
-            },
-            ui.help_text(name <> " · " <> chat.clock(p.at)),
-          ])
-        }
+      ui.chat_log(list.map(m.posts, fn(p) { #(p.seq, message(p)) })),
+      case m.typing {
+        True -> ui.help_text("Typing…")
+        False -> element.none()
       },
-      ui.notice(p.text, color, False, None),
-      case p.role {
-        "" ->
-          ui.button_on_click(
-            "Report message",
-            ui.ColorNeutral,
-            ui.ButtonStateNormal,
-            chat.Report(p.seq),
-          )
-        _ -> element.none()
+      case m.can_send {
+        True -> chat_index.composer(m)
+        False -> element.none()
       },
     ],
   )
 }
 
-fn thread(m: chat.Model) -> Element(chat.Msg) {
-  ui.content_container([
-    case m.posts {
-      [] -> ui.help_text("No messages yet.")
-      posts ->
-        html.div(
-          [
-            attr.attribute("role", "log"),
-            attr.attribute("aria-label", "Conversation"),
-            attr.class(
-              "flex flex-col-reverse gap-3 max-h-[42vh] overflow-y-auto",
-            ),
-          ],
-          list.map(posts, message),
-        )
-    },
-    case m.typing {
-      True -> ui.help_text("Typing…")
-      False -> element.none()
-    },
-    case m.can_send {
-      True -> chat_index.composer(m)
-      False -> element.none()
-    },
-    ui.help_text("Showing up to 50 messages from the last seven days."),
-  ])
-}
-
-/// Game rooms share the chat log and composer, with access managed by the game.
+/// The game controls access. Players and authorized spectators share one room.
 pub fn game(m: chat.Model) -> Element(chat.Msg) {
-  let badge = case m.unread {
-    0 -> element.none()
-    count -> ui.status_badge(int.to_string(count) <> " unread", ui.ColorOrange)
-  }
-  ui.disclosure("Room chat", ui.WithBadge(badge), m.expanded, chat.Toggle, [
-    ui.content_container([
-      chat_index.feedback(m),
-      case m.rooms {
-        [] -> element.none()
-        _ ->
-          ui.content_container([
-            ui.help_text(
-              "Players and spectators can read this chat across rematches.",
-            ),
-            thread(m),
-          ])
-      },
-    ]),
+  html.div([attr.class("flex flex-col flex-1 min-h-[10rem] gap-2")], [
+    chat_index.feedback(m),
+    case m.rooms {
+      [] -> element.none()
+      _ ->
+        html.p([attr.class("text-xs text-zinc-400")], [
+          html.text("Players and spectators · Last 50 messages over 7 days"),
+        ])
+    },
+    case m.rooms {
+      [] -> element.none()
+      _ -> thread(m)
+    },
   ])
 }
 
@@ -121,50 +84,76 @@ fn conversation(m: chat.Model, r: chat.Room) -> Element(chat.Msg) {
         ]),
       ])
     _ ->
-      ui.content_container([
-        ui.flex_between(
-          chat_index.badge(r.status),
-          case m.can_close && !m.confirming {
+      ui.card("conversation", [
+        html.div([attr.class("space-y-3")], [
+          html.div(
+            [attr.class("flex flex-wrap gap-2 items-center justify-between")],
+            [
+              html.div(
+                [
+                  attr.class(
+                    "flex flex-wrap gap-2 items-center min-w-0 [overflow-wrap:anywhere]",
+                  ),
+                ],
+                [
+                  chat_index.badge(r.status),
+                  ui.help_text("Requested by " <> r.name),
+                ],
+              ),
+              case m.can_close && !m.confirming {
+                True ->
+                  ui.button_on_click(
+                    "Close chat",
+                    ui.ColorNeutral,
+                    state,
+                    chat.ConfirmClose,
+                  )
+                False -> element.none()
+              },
+            ],
+          ),
+          case m.confirming && m.can_close {
             True ->
-              ui.button_on_click(
-                "Close chat",
-                ui.ColorNeutral,
-                state,
-                chat.ConfirmClose,
-              )
+              ui.card_with_title("close-chat", "End this chat?", [
+                ui.content_container([
+                  ui.help_text("You can still read messages until they expire."),
+                  ui.flex_between(
+                    ui.button_on_click(
+                      "Cancel",
+                      ui.ColorNeutral,
+                      ui.ButtonStateNormal,
+                      chat.CancelClose,
+                    ),
+                    ui.button_on_click(
+                      "End chat",
+                      ui.ColorRed,
+                      state,
+                      chat.Close,
+                    ),
+                  ),
+                ]),
+              ])
             False -> element.none()
           },
-        ),
-        case m.confirming && m.can_close {
-          True ->
-            ui.card_with_title("close-chat", "End this chat?", [
-              ui.content_container([
-                ui.help_text("You can still read messages until they expire."),
-                ui.flex_between(
-                  ui.button_on_click(
-                    "Cancel",
-                    ui.ColorNeutral,
-                    ui.ButtonStateNormal,
-                    chat.CancelClose,
-                  ),
-                  ui.button_on_click("End chat", ui.ColorRed, state, chat.Close),
-                ),
+          html.div(
+            [attr.class("flex flex-col max-h-[clamp(16rem,54dvh,34rem)]")],
+            [thread(m)],
+          ),
+          html.div(
+            [attr.class("flex flex-wrap items-center justify-between gap-2")],
+            [
+              html.p([attr.class("text-xs text-zinc-400")], [
+                html.text("Last 50 messages · 7 days"),
               ]),
-            ])
-          False -> element.none()
-        },
-        ui.help_text("Requested by " <> r.name),
-        thread(m),
-        case r.status {
-          "closed" -> element.none()
-          _ ->
-            ui.button_on_click(
-              "Report room",
-              ui.ColorNeutral,
-              state,
-              chat.Report(""),
-            )
-        },
+              case r.status, state {
+                "closed", _ -> element.none()
+                _, ui.ButtonStateNormal ->
+                  ui.quiet_action("Report room", "Report room", chat.Report(""))
+                _, _ -> element.none()
+              },
+            ],
+          ),
+        ]),
       ])
   }
 }
