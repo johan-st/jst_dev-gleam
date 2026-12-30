@@ -221,6 +221,7 @@ func (w *Who) handleUserCreate() micro.HandlerFunc {
 			ID:          user.ID,
 			Username:    user.Username,
 			Email:       user.Email,
+			Unlisted:    user.Unlisted,
 			Permissions: api.Permissions{},
 		}
 		if err := req.RespondJSON(respData); err != nil {
@@ -292,6 +293,7 @@ func (w *Who) handleUserGet() micro.HandlerFunc {
 			ID:          user.ID,
 			Username:    user.Username,
 			Email:       user.Email,
+			Unlisted:    user.Unlisted,
 			Permissions: api.Permissions{},
 		}
 		if err := req.RespondJSON(respData); err != nil {
@@ -366,6 +368,9 @@ func (w *Who) handleUserUpdate() micro.HandlerFunc {
 			user.Email = reqData.Email
 		}
 
+		if reqData.Unlisted != nil {
+			user.Unlisted = *reqData.Unlisted
+		}
 		if reqData.Password != "" && reqData.OldPassword != "" {
 			if !w.hasher.verify(reqData.OldPassword, user.PasswordHash) {
 				l.Warn("password update denied: old password mismatch")
@@ -412,6 +417,7 @@ func (w *Who) handleUserUpdate() micro.HandlerFunc {
 			Revision:        rev,
 			Username:        user.Username,
 			Email:           user.Email,
+			Unlisted:        reqData.Unlisted,
 			PasswordChanged: passwordChanged,
 		}
 		if err := req.RespondJSON(respData); err != nil {

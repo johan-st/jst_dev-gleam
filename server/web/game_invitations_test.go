@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -43,7 +44,7 @@ func TestMemberGameInvitations(t *testing.T) {
 		b.client.Jar.SetCookies(base, []*http.Cookie{{Name: cookie.Name, Value: cookie.Value, Path: "/"}})
 		return b
 	}
-	user := func(name string, revision uint64) *http.Cookie {
+	user := func(name string, revision uint64) (*http.Cookie, string) {
 		t.Helper()
 		id := uuid.NewString()
 		create, err := m.Users.PrepareRegistration(t.Context(), id, whoAPI.UserCreateRequest{Username: name, Email: name + "@example.test", Password: samplePassword})
@@ -56,10 +57,10 @@ func TestMemberGameInvitations(t *testing.T) {
 		if err = m.Grants.Assign(t.Context(), actor, revision, id, "User"); err != nil {
 			t.Fatal(err)
 		}
-		cookie, _ := login(name)
-		return cookie
+		return login(name)
 	}
-	alice, bob := user("alice", 1), user("bob", 2)
+	alice, _ := user("alice", 1)
+	bob, bobID := user("bob", 2)
 	host, other, outsider := signedIn(alice), signedIn(bob), signedIn(admin)
 	request("GET", gamePath+"members", nil, "", 401)
 	getChoices := func() []gameMember {
@@ -116,6 +117,62 @@ func TestMemberGameInvitations(t *testing.T) {
 	target := `{"username":"bob","member_key":"` + choices[0].Key + `"}`
 	const first = `{"invite_version":1}`
 	const second = `{"invite_version":2}`
+	// The live picker must send the same minimal data as a fresh read.
+	stream := gamePath + "members/live"
+	request("GET", stream, nil, "", http.StatusUnauthorized)
+	liveCtx, stop := context.WithTimeout(t.Context(), 15*time.Second)
+	defer stop()
+	req, err := http.NewRequestWithContext(liveCtx, http.MethodGet, srv.URL+stream, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(alice)
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	updates := bufio.NewScanner(resp.Body)
+	checkPicker := func() {
+		t.Helper()
+		want, err := json.Marshal(getChoices())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for updates.Scan() {
+			if data, ok := strings.CutPrefix(updates.Text(), "data: "); ok {
+				if data != string(want) {
+					t.Fatal("live choices differ from the filtered list")
+				}
+				return
+			}
+		}
+		t.Fatal("missing member choices", updates.Err())
+	}
+	checkPicker()
+	// A choice already loaded in another browser must not bypass an opt-out.
+	profile := "/api/users/" + bobID
+	setVisibility := func(unlisted bool) {
+		t.Helper()
+		field := fmt.Sprintf(`"unlisted":%t`, unlisted)
+		request("PUT", profile, bob, "{"+field+"}", 200)
+		checkPicker()
+		if !strings.Contains(request("GET", profile, bob, "", 200).Body.String(), field) {
+			t.Fatal("profile visibility did not persist")
+		}
+	}
+	setVisibility(true)
+	request("PUT", profile, bob, `{"email":"new@example.test"}`, 200)
+	if remaining := getChoices(); len(remaining) != 1 || remaining[0].Username != "johan-st" {
+		t.Fatal("private member still listed after unrelated edit")
+	}
+	host.post(t, "create", `{"side":"attackers","username":"bob","member_key":"`+choices[0].Key+`"}`, 409)
+	host.post(t, id+"/invite", target, 409)
+	host.post(t, id+"/invite", `{"username":"bob"}`, 409)
+	setVisibility(false)
+	if restored := getChoices(); len(restored) != 2 || restored[0] != choices[0] {
+		t.Fatal("member did not return to the invitation list")
+	}
 	outsider.post(t, id+"/invite", target, 403)
 	host.post(t, id+"/invite", target, 200)
 	if got := readGame(t, board); got.Invite != "" || got.Invited != "bob" || got.InviteVersion != 1 {
@@ -145,6 +202,8 @@ func TestMemberGameInvitations(t *testing.T) {
 	next(inbox, "invitation")
 	other.post(t, id+"/accept", first, 409)
 	host.post(t, id+"/withdraw", first, 409)
+	// Existing reservations and seats are independent of discoverability.
+	setVisibility(true)
 	other.post(t, id+"/accept", second, 200)
 	if row := next(inbox, "turn"); row.Other != "alice" || row.Role != "defenders" {
 		t.Fatal(row)
@@ -175,11 +234,7 @@ func TestMemberGameInvitations(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	u, err := m.Users.MemberID(ctx, "bob")
-	if err != nil {
-		t.Fatal(err)
-	}
-	replayed, _, err := dir.Subscribe(ctx, api.Request{UserID: u, Principal: api.Member(u)})
+	replayed, _, err := dir.Subscribe(ctx, api.Request{UserID: bobID, Principal: api.Member(bobID)})
 	if err != nil || len(replayed) != 1 || replayed[0].Status != "playing" {
 		t.Fatal("recovery", replayed, err)
 	}
@@ -189,7 +244,8 @@ func TestMemberGameInvitations(t *testing.T) {
 	chatRead(t, playerChat, "ready")
 	hostChat := host.chatSocket(t, "game-"+id)
 	chatRead(t, hostChat, "ready")
-	if err = m.Grants.Assign(ctx, actor, 3, u, ""); err != nil {
+	setVisibility(false)
+	if err = m.Grants.Assign(ctx, actor, 3, bobID, ""); err != nil {
 		t.Fatal(err)
 	}
 	if remaining := getChoices(); len(remaining) != 1 || remaining[0].Username != "johan-st" {
@@ -198,6 +254,8 @@ func TestMemberGameInvitations(t *testing.T) {
 	host.post(t, "create", `{"side":"attackers","username":"bob","member_key":"`+choices[0].Key+`"}`, 409)
 	other.post(t, "create", `{"side":"attackers"}`, 403)
 	request("GET", gamePath+"members", bob, "", 403)
+	request("GET", stream, bob, "", 403)
+	checkPicker()
 	if got := chatSend(t, hostChat, "still here", "attackers"); got.Name != "alice" {
 		t.Fatal(got)
 	}

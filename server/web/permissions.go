@@ -17,8 +17,9 @@ import (
 
 // Management ties authentication to a separate, current Scion authority.
 type Management struct {
-	Users  *who.Who
-	Grants *access.Store
+	Users   *who.Who
+	Grants  *access.Store
+	changes *directoryChanges
 }
 
 type permissionLookup func(context.Context, string) (whoAPI.Permissions, []string, error)

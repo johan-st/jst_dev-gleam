@@ -529,6 +529,7 @@ func handleUserUpdateByID(l *jst_log.Logger, nc *nats.Conn, check authorize) htt
 	type Req struct {
 		Username    string `json:"username,omitempty"`
 		Email       string `json:"email,omitempty"`
+		Unlisted    *bool  `json:"unlisted,omitempty"`
 		Password    string `json:"password,omitempty"`
 		OldPassword string `json:"oldPassword,omitempty"`
 	}
@@ -571,6 +572,7 @@ func handleUserUpdateByID(l *jst_log.Logger, nc *nats.Conn, check authorize) htt
 			ID:          id,
 			Username:    req.Username,
 			Email:       req.Email,
+			Unlisted:    req.Unlisted,
 			Password:    req.Password,
 			OldPassword: req.OldPassword,
 		}
@@ -582,7 +584,7 @@ func handleUserUpdateByID(l *jst_log.Logger, nc *nats.Conn, check authorize) htt
 		}
 
 		var actions []string
-		if req.Username != "" || req.Email != "" {
+		if req.Username != "" || req.Email != "" || req.Unlisted != nil {
 			actions = append(actions, rights.ProfileEdit)
 		}
 		if req.Password != "" || req.OldPassword != "" {

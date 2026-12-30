@@ -68,6 +68,7 @@ type UserFullResponse struct {
 	Revision    uint64      `json:"revision"`
 	Username    string      `json:"username"`
 	Email       string      `json:"email"`
+	Unlisted    bool        `json:"unlisted"`
 	Permissions Permissions `json:"permissions"`
 }
 
@@ -119,6 +120,7 @@ type UserUpdateRequest struct {
 	Revision    uint64 `json:"revision,omitempty"`
 	Username    string `json:"username,omitempty"`
 	Email       string `json:"email,omitempty"`
+	Unlisted    *bool  `json:"unlisted,omitempty"`
 	Password    string `json:"password,omitempty"`
 	OldPassword string `json:"oldPassword,omitempty"`
 }
@@ -127,7 +129,7 @@ func (u UserUpdateRequest) Validate() error {
 	if u.ID == "" {
 		return fmt.Errorf("id is required")
 	}
-	if u.Username == "" && u.Email == "" && u.Password == "" {
+	if u.Username == "" && u.Email == "" && u.Unlisted == nil && u.Password == "" {
 		return fmt.Errorf("nothing to update")
 	}
 	if u.Password != "" && u.OldPassword == "" {
@@ -141,6 +143,7 @@ type UserUpdateResponse struct {
 	Revision        uint64 `json:"revision"`
 	Username        string `json:"username"`
 	Email           string `json:"email"`
+	Unlisted        *bool  `json:"unlisted,omitempty"`
 	PasswordChanged bool   `json:"passwordChanged"`
 }
 

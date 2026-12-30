@@ -18,6 +18,8 @@ import (
 
 type UserRepoValue struct {
 	api.User
+	// Opt out of game invitation lists. Missing on older accounts means listed.
+	Unlisted      bool                         `json:"unlisted,omitempty"`
 	PasswordHash  string                       `json:"passwordHash"`
 	Revision      uint64                       `json:"revision"`
 	Notifications *api.NotificationPreferences `json:"notifications,omitempty"`

@@ -59,7 +59,11 @@ type holderRow struct {
 // The site router owns all document URLs, including /admin/users and /join.
 func (m Management) routes(mux *http.ServeMux, nc *nats.Conn) {
 	protect := http.NewCrossOriginProtection()
-	mux.HandleFunc("GET /admin/users/live", m.live(nc))
+	mux.HandleFunc("GET /admin/users/live", m.live(nc, func(r *http.Request) (any, error) {
+		p := managementPage{Subject: userIDFromRequest(r), Tab: r.URL.Query().Get("tab")}
+		err := m.directory(r, &p)
+		return p, err
+	}))
 	mux.HandleFunc("GET /admin/users/data", m.serve)
 	mux.Handle("POST /admin/users/data", protect.Handler(http.HandlerFunc(m.serve)))
 	mux.Handle("POST /join/accept", protect.Handler(http.HandlerFunc(m.serve)))
@@ -288,24 +292,23 @@ func (d *directoryChanges) listen(nc *nats.Conn) (<-chan struct{}, func(), error
 
 // The site socket is public. This private stream sends only the same filtered
 // view as a normal directory read. KV messages are invalidations, never data.
-func (m Management) live(nc *nats.Conn) http.HandlerFunc {
-	var changes directoryChanges
+func (m Management) live(nc *nats.Conn, snapshot func(*http.Request) (any, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		privateAccess(w)
 		actor := userIDFromRequest(r)
 		expiry, ok := r.Context().Value(sessionExpiryKey{}).(int64)
 		if actor == "" || !ok {
-			http.Error(w, "Sign in to manage access.", http.StatusUnauthorized)
+			http.Error(w, "Sign in required.", http.StatusUnauthorized)
 			return
 		}
-		if m.Users == nil || m.Grants == nil {
+		if m.Users == nil || m.Grants == nil || m.changes == nil {
 			accessError(w, rights.ErrDenied)
 			return
 		}
 		ctx, cancel := context.WithDeadline(r.Context(), time.Unix(expiry, 0))
 		defer cancel()
 		reconnects := nc.Stats().Reconnects
-		changed, leave, err := changes.listen(nc)
+		changed, leave, err := m.changes.listen(nc)
 		if err != nil {
 			accessError(w, err)
 			return
@@ -328,9 +331,8 @@ func (m Management) live(nc *nats.Conn) http.HandlerFunc {
 					return
 				}
 			case <-changed:
-				p := managementPage{Subject: actor, Tab: r.URL.Query().Get("tab")}
 				read, stop := context.WithTimeout(ctx, 8*time.Second)
-				err := m.directory(r.WithContext(read), &p)
+				p, err := snapshot(r.WithContext(read))
 				stop()
 				if err != nil && previous == nil {
 					accessError(w, err)

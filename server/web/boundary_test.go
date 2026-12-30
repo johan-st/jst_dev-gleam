@@ -53,21 +53,29 @@ func TestServiceBoundaries(t *testing.T) {
 
 	profile := "/api/users/" + id
 	request("GET", profile, nil, "", 401)
+	request("PUT", profile, nil, `{"unlisted":true}`, 401)
 	request("GET", profile, admin, "", 403)
+	request("PUT", profile, admin, `{"unlisted":true}`, 403)
 	request("GET", profile, user, "", 403)
 	request("PUT", profile, admin, `{"username":"no"}`, 403)
 	set("Reader", rights.ProfileRead)
 	request("GET", profile, user, "", 200)
+	request("PUT", profile, user, `{"unlisted":true}`, 403)
 	request("PUT", profile, user, `{"username":"updated"}`, 403)
 	set("Editor of own profile", rights.ProfileEdit)
 	request("GET", profile, user, "", 403)
+	private := request("PUT", profile, user, `{"unlisted":true}`, 200)
+	if !strings.Contains(private.Body.String(), `"unlisted":true`) || strings.Contains(private.Body.String(), "visitor") {
+		t.Fatal("expected only the submitted preference")
+	}
 	password := `"oldPassword":"` + samplePassword + `","password":"replacement-password"`
 	request("PUT", profile, user, `{"username":"updated",`+password+`}`, 403)
 	w := request("PUT", profile, user, `{"username":"updated"}`, 200)
-	if strings.Contains(w.Body.String(), "visitor@example.test") {
+	if strings.Contains(w.Body.String(), "visitor@example.test") || strings.Contains(w.Body.String(), "unlisted") {
 		t.Fatal("write leaked unchanged profile fields")
 	}
 	set("Password", rights.ProfilePassword)
+	request("PUT", profile, user, `{"unlisted":false,`+password+`}`, 403)
 	request("PUT", profile, user, `{"email":"changed@example.test",`+password+`}`, 403)
 	request("PUT", profile, user, `{"oldPassword":"incorrect","password":"other-password"}`, 400)
 	w = request("PUT", profile, user, "{"+password+"}", 200)

@@ -88,6 +88,7 @@ pub opaque type Samples {
     role: String,
     round: String,
     search: String,
+    public_account: Bool,
     act: Bool,
     can_delegate: Bool,
     scope_open: Bool,
@@ -115,6 +116,7 @@ fn initial_samples() -> Samples {
     role: "User",
     round: "2",
     search: "",
+    public_account: True,
     act: False,
     can_delegate: False,
     scope_open: True,
@@ -174,6 +176,7 @@ type Model {
     profile_notifications: alerts.Model,
     profile_form_username: String,
     profile_form_email: String,
+    profile_form_unlisted: Bool,
     profile_form_new_password: String,
     profile_form_confirm_password: String,
     profile_form_old_password: String,
@@ -294,6 +297,7 @@ pub type Msg {
   ProfileNotifications(String, alerts.Msg)
   ProfileFormUsernameUpdated(String)
   ProfileFormEmailUpdated(String)
+  ProfilePublicChanged(Bool)
   ProfileFormNewPasswordUpdated(String)
   ProfileFormConfirmPasswordUpdated(String)
   ProfileFormOldPasswordUpdated(String)
@@ -393,10 +397,11 @@ fn update_site(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       changed,
       model.session != next.session,
     )
-  let #(room, members) = case next.route {
-    routes.Hnefatafl(_) -> game.load_members(next.game)
-    _ -> #(next.game, effect.none())
+  let choosing = case next.route {
+    routes.Hnefatafl(_) -> True
+    _ -> False
   }
+  let #(room, members) = game.sync_members(model.game, next.game, choosing)
   let conversation = case room.panel, next.chat.unread {
     game.RoomChat, n if n > 0 -> chat.mark_read(next.chat)
     _, _ -> next.chat
@@ -1203,6 +1208,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                 profile_user: rd.to_loaded(model.profile_user, profile),
                 profile_form_username: profile.username,
                 profile_form_email: profile.email,
+                profile_form_unlisted: profile.unlisted,
               )
             Ok(_) ->
               Model(
@@ -1239,6 +1245,14 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       ),
       effect.none(),
     )
+    ProfilePublicChanged(public) -> #(
+      Model(
+        ..model,
+        profile_form_unlisted: !public,
+        profile_save: edited(model.profile_save),
+      ),
+      effect.none(),
+    )
     ProfileFormNewPasswordUpdated(text) -> #(
       Model(
         ..model,
@@ -1271,6 +1285,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               profile,
               model.profile_form_username,
               model.profile_form_email,
+              model.profile_form_unlisted,
             )
           #(
             Model(..model, profile_save: Saving),
@@ -1294,6 +1309,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                 user.UserFull(
                   ..profile,
                   revision: updated.revision,
+                  unlisted: option.unwrap(updated.unlisted, profile.unlisted),
                   username: case updated.username {
                     "" -> profile.username
                     value -> value
@@ -1313,7 +1329,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               Model(
                 ..model,
                 profile_save: SaveFailed(
-                  "Could not save your profile. Check the username and email and try again.",
+                  "Could not save your profile. Check your changes and try again.",
                 ),
               )
           }
@@ -1745,6 +1761,7 @@ fn clear_profile(model: Model) -> Model {
     profile_notifications: alerts.Loading,
     profile_form_username: "",
     profile_form_email: "",
+    profile_form_unlisted: False,
     profile_form_old_password: "",
     profile_form_new_password: "",
     profile_form_confirm_password: "",
@@ -2158,6 +2175,7 @@ fn profile_save_state(model: Model) -> ui.ButtonState {
       && profile.username != model.profile_form_username
       || model.profile_form_email != ""
       && profile.email != model.profile_form_email
+      || profile.unlisted != model.profile_form_unlisted
     -> ui.ButtonStateNormal
     _, _, _ -> ui.ButtonStateDisabled
   }
@@ -2219,6 +2237,7 @@ fn view_profile(model: Model) -> List(Element(Msg)) {
               ui.card_with_title("profile", "Profile Information", [
                 ui.help_text("Username · " <> profile.username),
                 ui.help_text("Email · " <> profile.email),
+                profile_visibility(model, False),
               ])
             False -> element.none()
           }
@@ -2239,6 +2258,21 @@ fn view_profile(model: Model) -> List(Element(Msg)) {
     ]
   }
   [header, ..content]
+}
+
+fn profile_visibility(model: Model, editable: Bool) -> Element(Msg) {
+  html.div([], [
+    ui.form_checkbox(
+      "Public account",
+      "public",
+      editable && model.profile_save != Saving,
+      !model.profile_form_unlisted,
+      ProfilePublicChanged,
+    ),
+    ui.help_text(
+      "Show my username in game invitation lists. Going private keeps existing games and shared links working.",
+    ),
+  ])
 }
 
 fn view_profile_fields(model: Model) -> Element(Msg) {
@@ -2265,6 +2299,10 @@ fn view_profile_fields(model: Model) -> Element(Msg) {
         None,
         ProfileFormEmailUpdated,
       ),
+      case session.permission_any(model.session, ["profile.read"]) {
+        True -> profile_visibility(model, True)
+        False -> element.none()
+      },
       html.div([attr.class("flex gap-3")], [
         ui.button_on_click(
           case model.profile_save {
@@ -4433,6 +4471,20 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
             Some(fn(search) { SampleChanged(fn(s) { Samples(..s, search:) }) }),
             [attr.placeholder("Name or email")],
           ),
+          html.div([attr.class("flex flex-col items-start sm:flex-row sm:gap-6")], [
+            ui.form_checkbox(
+              "Public account",
+              "public",
+              True,
+              samples.public_account,
+              fn(public) {
+                SampleChanged(fn(s) { Samples(..s, public_account: public) })
+              },
+            ),
+            ui.form_checkbox("Read-only setting", "readonly", False, False, fn(_) {
+              NoOp
+            }),
+          ]),
           ui.scope_heading(),
           ui.scope_group(
             "URLs",
@@ -4975,6 +5027,7 @@ fn init(_) -> #(Model, Effect(Msg)) {
       profile_notifications: alerts.Loading,
       profile_form_username: "",
       profile_form_email: "",
+      profile_form_unlisted: False,
       profile_form_new_password: "",
       profile_form_confirm_password: "",
       profile_form_old_password: "",

@@ -702,6 +702,47 @@ pub fn scoped_checkbox(
   scope: String,
   on_check: fn(Bool) -> msg,
 ) -> Element(msg) {
+  let caption = case scope {
+    "" -> element_none()
+    _ ->
+      html.code(
+        [attr.class("text-xs text-left text-zinc-300 [overflow-wrap:anywhere]")],
+        [html.text(scope)],
+      )
+  }
+  checkbox_label(label, name, value, enabled, checked, mixed, caption, on_check)
+}
+
+/// A checkbox with a visible, clickable label for a single form setting.
+pub fn form_checkbox(
+  label: String,
+  name: String,
+  enabled: Bool,
+  checked: Bool,
+  on_check: fn(Bool) -> msg,
+) -> Element(msg) {
+  checkbox_label(
+    label,
+    name,
+    "on",
+    enabled,
+    checked,
+    False,
+    html.text(label),
+    on_check,
+  )
+}
+
+fn checkbox_label(
+  label: String,
+  name: String,
+  value: String,
+  enabled: Bool,
+  checked: Bool,
+  mixed: Bool,
+  caption: Element(msg),
+  on_check: fn(Bool) -> msg,
+) -> Element(msg) {
   let state = case mixed {
     True -> "mixed"
     False ->
@@ -731,18 +772,7 @@ pub fn scoped_checkbox(
           "shrink-0 h-5 w-5 [color-scheme:dark] accent-teal-500 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:ring-2 focus-visible:ring-teal-400",
         ),
       ]),
-      case scope {
-        "" -> element_none()
-        _ ->
-          html.code(
-            [
-              attr.class(
-                "text-xs text-left text-zinc-300 [overflow-wrap:anywhere]",
-              ),
-            ],
-            [html.text(scope)],
-          )
-      },
+      caption,
     ],
   )
 }

@@ -274,31 +274,40 @@ pub fn can_invite(model: Model) -> Bool {
 @external(javascript, "./hnefatafl.ffi.mjs", "members")
 fn members(receive: fn(String) -> Nil) -> Nil
 
+@external(javascript, "./hnefatafl.ffi.mjs", "stop_members")
+fn stop_members() -> Nil
+
 fn member_decoder() -> decode.Decoder(Member) {
   use username <- decode.field("username", decode.string)
   use key <- decode.field("key", decode.string)
   decode.success(Member(username, key))
 }
 
-/// Fetch once for setup or a waiting host. Board updates never reset a choice.
-pub fn load_members(model: Model) -> #(Model, Effect(Msg)) {
+/// Keep one filtered directory open while the player can choose an opponent.
+pub fn sync_members(
+  previous: Model,
+  model: Model,
+  active: Bool,
+) -> #(Model, Effect(Msg)) {
   let choosing = case model.room {
     None -> model.id == ""
     Some(room) -> room.invite != "" && !room.ready
   }
   case
-    choosing
-    && can_invite(model)
-    && can_open(model)
-    && model.members == Unloaded
+    active && choosing && can_invite(model) && can_open(model),
+    model.members
   {
-    False -> #(model, effect.none())
-    True -> #(
+    True, Unloaded -> #(
       Model(..model, members: Loading),
       effect.from(fn(dispatch) {
         members(fn(raw) { dispatch(Members(model.id, raw)) })
       }),
     )
+    False, _ if previous.members != Unloaded -> #(
+      Model(..model, members: Unloaded, username: ""),
+      effect.from(fn(_) { stop_members() }),
+    )
+    _, _ -> #(model, effect.none())
   }
 }
 
@@ -637,12 +646,24 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       ),
       effect.none(),
     )
-    Members(id, raw) if model.id == id && model.members == Loading -> {
+    Members(id, raw) if model.id == id && model.members != Unloaded -> {
       let members = case json.parse(raw, decode.list(member_decoder())) {
         Ok(options) -> Available(options)
         Error(_) -> Unavailable
       }
-      #(Model(..model, members:), effect.none())
+      let next = Model(..model, members:)
+      let name = model.username
+      case name != "" && member_key(next, name) != member_key(model, name) {
+        True -> #(
+          Model(
+            ..next,
+            username: "",
+            notice: "That member is no longer available. Choose another player.",
+          ),
+          effect.none(),
+        )
+        False -> #(next, effect.none())
+      }
     }
     Members(_, _) -> #(model, effect.none())
     Username(value) -> #(

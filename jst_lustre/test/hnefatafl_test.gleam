@@ -301,12 +301,12 @@ pub fn member_form_survives_live_snapshots_and_clears_on_logout_test() {
     |> string.replace("\"ready\":true", "\"ready\":false")
     |> game.Snapshot
   let setup = game.Model(..game.init("", None), auth:)
-  let #(loading, _) = game.load_members(setup)
+  let #(loading, _) = game.sync_members(setup, setup, True)
   loading.members |> should.equal(game.Loading)
   let stale = game.Members("OTHER123", "[]")
   send(loading, stale) |> should.equal(loading)
   let waiting = game.Model(..game.init("ABCD2345", None), auth:) |> send(open)
-  let #(waiting, _) = game.load_members(waiting)
+  let #(waiting, _) = game.sync_members(setup, waiting, True)
   let options = "[{\"username\":\"Ola\",\"key\":\"choice\"}]"
   let host =
     waiting
@@ -316,8 +316,18 @@ pub fn member_form_survives_live_snapshots_and_clears_on_logout_test() {
     |> send(game.Username("Ola"))
   host.username |> should.equal("Ola")
   host.members |> should.equal(game.Available([game.Member("Ola", "choice")]))
-  let #(same, _) = game.load_members(host)
+  let #(same, _) = game.sync_members(host, host, True)
   same |> should.equal(host)
+  send(host, game.Members("ABCD2345", options)) |> should.equal(host)
+  let private = send(host, game.Members("ABCD2345", "[]"))
+  private.username |> should.equal("")
+  private.members |> should.equal(game.Available([]))
+  send(private, game.Invite).inviting |> should.be_false
+  let renamed = string.replace(options, "choice", "new-key")
+  send(host, game.Members("ABCD2345", renamed)).username |> should.equal("")
+  let #(left, _) = game.sync_members(host, host, False)
+  left.members |> should.equal(game.Unloaded)
+  left.username |> should.equal("")
   let pending = send(host, game.Invite)
   pending.inviting |> should.be_true
   send(pending, game.Invite) |> should.equal(pending)

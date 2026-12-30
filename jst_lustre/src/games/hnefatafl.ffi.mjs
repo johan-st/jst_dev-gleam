@@ -28,14 +28,25 @@ export function leave() {
   clearTimeout(previous?.copyTimer);
 }
 
-export async function members(receive) {
-  try {
-    const response = await fetch(api + "members", { signal: AbortSignal.timeout(9000) });
-    if (!response.ok) throw response;
-    receive(await response.text());
-  } catch {
-    receive("");
-  }
+let picker;
+export function stop_members() {
+  picker?.close();
+  picker = undefined;
+}
+
+export function members(receive) {
+  stop_members();
+  const source = picker = new EventSource(api + "members/live");
+  source.onmessage = event => {
+    if (picker === source) receive(event.data);
+  };
+  source.addEventListener("denied", () => {
+    source.close();
+    if (picker === source) receive("");
+  });
+  source.onerror = () => {
+    if (picker === source) receive("");
+  };
 }
 
 export function create(side, username, member_key, created, failed) {

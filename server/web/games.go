@@ -150,6 +150,9 @@ func (b gameBoundary) routes(ctx context.Context, mux *http.ServeMux, updates *g
 		return err
 	}
 	mux.HandleFunc("GET "+gamePath+"members", b.members)
+	mux.HandleFunc("GET "+gamePath+"members/live", b.live(b.nc, func(r *http.Request) (any, error) {
+		return b.memberChoices(r)
+	}))
 	mux.HandleFunc("POST "+gamePath+"session", b.post("session"))
 	mux.HandleFunc("POST "+gamePath+"create", b.post(api.Create))
 	for _, op := range []string{api.Close, api.Report, api.RevokeLinks, api.Join, api.Watch, api.Move, api.Rematch,
@@ -210,24 +213,35 @@ func (b gameBoundary) memberChoice(id, username string) string {
 
 func (b gameBoundary) members(w http.ResponseWriter, r *http.Request) {
 	privateAccess(w)
-	if !authorize(b.authorize).require(w, r, []string{"game", "hnefatafl", "members"}, []byte("invite"), rights.GameCreate, rights.GameLive) {
+	if userIDFromRequest(r) == "" {
+		http.Error(w, "Sign in required.", http.StatusUnauthorized)
 		return
 	}
-	accounts, err := b.Users.Accounts(r.Context())
+	options, err := b.memberChoices(r)
 	if err != nil {
 		accessError(w, err)
 		return
 	}
+	respJson(w, options, http.StatusOK)
+}
+
+func (b gameBoundary) memberChoices(r *http.Request) ([]gameMember, error) {
+	if err := b.authorize(r, []string{"game", "hnefatafl", "members"}, []byte("invite"), rights.GameCreate, rights.GameLive); err != nil {
+		return nil, err
+	}
+	accounts, err := b.Users.Accounts(r.Context())
+	if err != nil {
+		return nil, err
+	}
 	ids := make([]string, 0, len(accounts))
 	for _, user := range accounts {
-		if user.ID != userIDFromRequest(r) {
+		if !user.Unlisted && user.ID != userIDFromRequest(r) {
 			ids = append(ids, user.ID)
 		}
 	}
 	allowed, err := b.Grants.EligiblePlayers(r.Context(), ids)
 	if err != nil {
-		accessError(w, err)
-		return
+		return nil, err
 	}
 	options := []gameMember{}
 	for _, user := range accounts {
@@ -238,7 +252,7 @@ func (b gameBoundary) members(w http.ResponseWriter, r *http.Request) {
 	slices.SortFunc(options, func(a, b gameMember) int {
 		return cmp.Compare(strings.ToLower(a.Username), strings.ToLower(b.Username))
 	})
-	respJson(w, options, http.StatusOK)
+	return options, nil
 }
 
 func (b gameBoundary) post(op string) http.HandlerFunc {
@@ -343,7 +357,7 @@ func (b gameBoundary) call(r *http.Request, op, session string, req *api.Request
 			if err := b.authorizeGame(r, path, []byte(username), rights.GameCreate, rights.GameLive); err != nil {
 				return api.Response{}, err
 			}
-			id, err := b.Users.MemberID(r.Context(), username)
+			id, err := b.Users.InviteeID(r.Context(), username)
 			if err != nil {
 				return api.Response{}, err
 			}

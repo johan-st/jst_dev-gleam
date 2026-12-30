@@ -14,7 +14,7 @@ import (
 	"jst_dev/server/who/api"
 )
 
-// Accounts returns the current public identity fields, never credential records.
+// Accounts returns account metadata for server-side filtering, including unlisted users.
 func (w *Who) Accounts(ctx context.Context) ([]api.UserFullResponse, error) {
 	watch, err := w.userRepo.kv.WatchAll(ctx, jetstream.IgnoreDeletes())
 	if err != nil {
@@ -44,9 +44,9 @@ func (w *Who) Accounts(ctx context.Context) ([]api.UserFullResponse, error) {
 	}
 }
 
-// MemberID resolves an exact username against the live account. An outdated
-// name index must never redirect a private invitation to a different person.
-func (w *Who) MemberID(ctx context.Context, name string) (string, error) {
+// InviteeID rechecks the exact username and visibility on the current account.
+// Treat an unlisted player the same as an unknown name, even for stale selections.
+func (w *Who) InviteeID(ctx context.Context, name string) (string, error) {
 	id := w.userRepo.lookupID("", name)
 	if id == "" {
 		return "", nil
@@ -55,7 +55,7 @@ func (w *Who) MemberID(ctx context.Context, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if user.Username != name || user.ID != id {
+	if user.Unlisted || user.Username != name || user.ID != id {
 		return "", nil
 	}
 	return id, nil

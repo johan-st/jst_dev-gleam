@@ -2,7 +2,7 @@ import gleam/dynamic/decode.{type Decoder}
 import gleam/http as gleam_http
 import gleam/http/request
 import gleam/json
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/uri.{type Uri}
 import lustre/effect.{type Effect}
 import session
@@ -15,6 +15,7 @@ pub type UserFull {
     revision: Int,
     username: String,
     email: String,
+    unlisted: Bool,
     permissions: List(String),
   )
 }
@@ -25,13 +26,19 @@ pub type UserUpdateResponse {
     revision: Int,
     username: String,
     email: String,
+    unlisted: Option(Bool),
     password_changed: Bool,
   )
 }
 
 /// Password changes must never submit unsaved edits from the profile form.
 pub type UserUpdateMeRequest {
-  ChangeProfile(current: UserFull, username: String, email: String)
+  ChangeProfile(
+    current: UserFull,
+    username: String,
+    email: String,
+    unlisted: Bool,
+  )
   ChangePassword(old_password: String, password: String)
 }
 
@@ -40,8 +47,9 @@ fn user_full_decoder() -> Decoder(UserFull) {
   use revision <- decode.field("revision", decode.int)
   use username <- decode.field("username", decode.string)
   use email <- decode.field("email", decode.string)
+  use unlisted <- decode.field("unlisted", decode.bool)
   use permissions <- decode.field("permissions", decode.list(decode.string))
-  decode.success(UserFull(id, revision, username, email, permissions))
+  decode.success(UserFull(id, revision, username, email, unlisted, permissions))
 }
 
 fn user_update_response_decoder() -> Decoder(UserUpdateResponse) {
@@ -49,12 +57,18 @@ fn user_update_response_decoder() -> Decoder(UserUpdateResponse) {
   use revision <- decode.field("revision", decode.int)
   use username <- decode.field("username", decode.string)
   use email <- decode.field("email", decode.string)
+  use unlisted <- decode.optional_field(
+    "unlisted",
+    None,
+    decode.map(decode.bool, Some),
+  )
   use password_changed <- decode.field("passwordChanged", decode.bool)
   decode.success(UserUpdateResponse(
     id,
     revision,
     username,
     email,
+    unlisted,
     password_changed,
   ))
 }
@@ -66,14 +80,18 @@ pub fn encode_user_update_me_request(req: UserUpdateMeRequest) -> String {
       #("oldPassword", json.string(old)),
       #("password", json.string(new)),
     ]
-    ChangeProfile(current, username, email) -> {
+    ChangeProfile(current, username, email, unlisted) -> {
       let fields = case username == "" || username == current.username {
         True -> []
         False -> [#("username", json.string(username))]
       }
-      case email == "" || email == current.email {
+      let fields = case email == "" || email == current.email {
         True -> fields
         False -> [#("email", json.string(email)), ..fields]
+      }
+      case unlisted == current.unlisted {
+        True -> fields
+        False -> [#("unlisted", json.bool(unlisted)), ..fields]
       }
     }
   }
@@ -100,7 +118,7 @@ pub fn load_profile(
     NotInitialized, Some(id), False ->
       case session.permission_any(auth, ["profile.edit", "profile.password"]) {
         True -> #(
-          rd.to_loaded(state, UserFull(id, 0, "", "", [])),
+          rd.to_loaded(state, UserFull(id, 0, "", "", False, [])),
           effect.none(),
         )
         False -> #(state, effect.none())

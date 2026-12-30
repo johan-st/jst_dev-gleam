@@ -16,7 +16,7 @@ fn viewer() -> session.Session {
 }
 
 fn profile() -> user.UserFull {
-  user.UserFull("viewer", 1, "viewer", "viewer@example.invalid", [])
+  user.UserFull("viewer", 1, "viewer", "viewer@example.invalid", False, [])
 }
 
 pub fn password_only_cannot_fetch_personal_details_test() {
@@ -70,10 +70,24 @@ pub fn password_change_only_sends_passwords_test() {
 
 pub fn profile_edits_omit_unchanged_fields_test() {
   let current = profile()
-  user.ChangeProfile(current, current.username, "new@example.invalid")
+  user.ChangeProfile(current, current.username, "new@example.invalid", False)
   |> user.encode_user_update_me_request
   |> should.equal("{\"email\":\"new@example.invalid\"}")
-  user.ChangeProfile(current, "updated", current.email)
+  user.ChangeProfile(current, "updated", current.email, False)
+  |> user.encode_user_update_me_request
+  |> should.equal("{\"username\":\"updated\"}")
+}
+
+pub fn visibility_is_only_sent_when_changed_test() {
+  let listed = profile()
+  let hidden = user.UserFull(..listed, unlisted: True)
+  user.ChangeProfile(listed, listed.username, listed.email, True)
+  |> user.encode_user_update_me_request
+  |> should.equal("{\"unlisted\":true}")
+  user.ChangeProfile(hidden, hidden.username, hidden.email, False)
+  |> user.encode_user_update_me_request
+  |> should.equal("{\"unlisted\":false}")
+  user.ChangeProfile(hidden, "updated", hidden.email, True)
   |> user.encode_user_update_me_request
   |> should.equal("{\"username\":\"updated\"}")
 }
