@@ -94,12 +94,12 @@ pub fn loading_state(
 
 // PAGE HEADERS ---------------------------------------------------------------
 
-const title_style = "bg-gradient-to-tr from-pink-800 via-pink-700 to-pink-500 bg-clip-text text-transparent text-3xl sm:text-4xl md:text-5xl font-light leading-tight mb-4 [overflow-wrap:anywhere]"
+const title_style = "bg-gradient-to-tr from-pink-800 via-pink-700 to-pink-500 bg-clip-text text-transparent text-3xl sm:text-4xl md:text-5xl font-light leading-tight [overflow-wrap:anywhere]"
 
 /// Render a full page heading with optional supporting text.
 pub fn page_header(title: String, subtitle: Option(String)) -> Element(msg) {
   html.header([attr.class("py-12 md:py-16")], [
-    html.h1([attr.class(title_style)], [html.text(title)]),
+    html.h1([attr.class(title_style <> " mb-4")], [html.text(title)]),
     case subtitle {
       Some(sub) ->
         html.p([attr.class("text-lg text-zinc-400 font-light italic mb-8")], [
@@ -112,7 +112,32 @@ pub fn page_header(title: String, subtitle: Option(String)) -> Element(msg) {
 
 /// Use the same wrapping heading inside compact layouts and article previews.
 pub fn page_title(title: String, id: String) -> Element(msg) {
-  html.h1([attr.id(id), attr.class(title_style)], [html.text(title)])
+  html.h1([attr.id(id), attr.class(title_style <> " mb-4")], [html.text(title)])
+}
+
+/// Keep page context aligned with the title at all viewport widths.
+pub fn context_heading(
+  parent: String,
+  href: String,
+  title: String,
+  id: String,
+  context: Element(msg),
+) -> Element(msg) {
+  html.header([attr.class("mb-4")], [
+    html.a(
+      [
+        attr.href(href),
+        attr.class(
+          "inline-flex items-center min-h-7 text-sm text-pink-500 hover:text-pink-400 underline decoration-pink-500/30 underline-offset-2 focus-visible:text-pink-400",
+        ),
+      ],
+      [html.text("‹ " <> parent)],
+    ),
+    html.div([attr.class("flex items-center justify-between gap-2")], [
+      html.h1([attr.id(id), attr.class(title_style)], [html.text(title)]),
+      context,
+    ]),
+  ])
 }
 
 // ERROR STATES ---------------------------------------------------------------
@@ -1329,6 +1354,53 @@ pub fn sound_toggle(label: String, enabled: Bool, toggle: msg) -> Element(msg) {
         ],
         [svg.path([attr.attribute("d", "M3 9h4l5-5v16l-5-5H3z" <> icon)])],
       ),
+    ],
+  )
+}
+
+/// Reserve the check mark's column for both states of a choice.
+pub fn icon_choice(
+  icon: Element(msg),
+  label: String,
+  hint: String,
+  selected: Bool,
+  disabled: Bool,
+  color: Color,
+  action: msg,
+) -> Element(msg) {
+  html.button(
+    [
+      attr.type_("button"),
+      attr.disabled(disabled),
+      attr.attribute("data-ui", "icon-choice"),
+      attr.attribute("aria-pressed", case selected {
+        True -> "true"
+        False -> "false"
+      }),
+      attr.class(
+        "grid grid-cols-[1.75rem_minmax(0,1fr)_1rem] gap-2 items-center p-3 border-l-4 text-left transition-colors hover:bg-zinc-700/40 focus-visible:outline-teal-400 "
+        <> case selected, color {
+          False, _ -> "border-zinc-600 bg-zinc-500/10"
+          True, ColorPink -> "text-pink-400 border-pink-500 bg-pink-500/10"
+          True, _ -> "text-teal-300 border-teal-500 bg-teal-500/10"
+        },
+      ),
+      event.on_click(action),
+    ],
+    [
+      html.span([attr.class("grid place-items-center")], [icon]),
+      html.span([], [
+        html.strong([attr.class("block font-semibold")], [html.text(label)]),
+        html.small([attr.class("block text-sm text-zinc-300")], [
+          html.text(hint),
+        ]),
+      ]),
+      html.span([attr.attribute("aria-hidden", "true")], [
+        html.text(case selected {
+          True -> "✓"
+          False -> ""
+        }),
+      ]),
     ],
   )
 }

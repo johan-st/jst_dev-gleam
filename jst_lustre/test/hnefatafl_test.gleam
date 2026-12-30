@@ -35,6 +35,18 @@ pub fn guests_need_a_link_and_cannot_create_test() {
   let member = game.Model(..guest, auth:)
   string.contains(render(member), "Create private game") |> should.be_true
   send(member, game.Create).pending |> should.be_true
+  let host = game.Model(..invited, auth:)
+  string.contains(render(host), "New game") |> should.be_false
+  string.contains(render(host), "Room ABCD2345") |> should.be_true
+  let playing =
+    game.Model(..send(game.init("ABCD2345", None), snapshot(start)), auth:)
+  string.contains(render(playing), "New game") |> should.be_false
+  string.contains(render(playing), "href=\"/games\"") |> should.be_true
+  game.valid_room("ABCD2345") |> should.be_true
+  game.valid_room("") |> should.be_false
+  game.valid_room("ABC/2345") |> should.be_false
+  let closed = send(invited, game.Status("closed"))
+  string.contains(render(closed), "Sign In") |> should.be_false
 }
 
 pub fn signed_in_players_use_their_own_actions_test() {

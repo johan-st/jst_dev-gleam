@@ -89,6 +89,7 @@ pub opaque type Samples {
     round: String,
     search: String,
     public_account: Bool,
+    choice: Bool,
     act: Bool,
     can_delegate: Bool,
     scope_open: Bool,
@@ -117,6 +118,7 @@ fn initial_samples() -> Samples {
     round: "2",
     search: "",
     public_account: True,
+    choice: True,
     act: False,
     can_delegate: False,
     scope_open: True,
@@ -2026,13 +2028,17 @@ fn page_content(page: page.Page, model: Model) -> List(Element(Msg)) {
             },
             model.chat.unread,
           ),
-          element.map(
-            tools.game(model.tools, model.session, id, case model.game.room {
-              Some(r) -> r.role != "spectator"
-              None -> False
-            }),
-            ToolMsg,
-          ),
+          case game.valid_room(id) {
+            False -> element.none()
+            True ->
+              element.map(
+                tools.game(model.tools, model.session, id, case model.game.room {
+                  Some(r) -> r.role != "spectator"
+                  None -> False
+                }),
+                ToolMsg,
+              )
+          },
         ]
       }
     page.PageArticleList(_, _, session) ->
@@ -4381,6 +4387,24 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
               ui.button_menu(text, color, state, NoOp)
             },
           ),
+        ),
+      ]),
+    ]),
+    html.section([], [
+      ui.context_heading(
+        "Games", "/games", "Hnefatafl", "sample-context-title",
+        ui.status_badge("Room ABCD2345", ui.ColorNeutral),
+      ),
+      html.div([attr.class("grid gap-2 max-w-sm")], [
+        ui.icon_choice(
+          board.piece("D"), "Defenders", "Protect the king · Move first",
+          samples.choice, False, ui.ColorTeal,
+          SampleChanged(fn(s) { Samples(..s, choice: True) }),
+        ),
+        ui.icon_choice(
+          board.piece("A"), "Attackers", "Surround the king",
+          !samples.choice, False, ui.ColorPink,
+          SampleChanged(fn(s) { Samples(..s, choice: False) }),
         ),
       ]),
     ]),

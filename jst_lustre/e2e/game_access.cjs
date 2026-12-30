@@ -63,6 +63,7 @@ async function create(p) {
   await p.goto(setup);
   await button(p, "Create private game").click();
   await visible(p, "Waiting for opponent");
+  await absent(p, "New game");
   const room = p.url();
   const id = new URL(room).pathname.split("/").pop();
   assert.match(id, /^[A-Z2-7]{8}$/);
