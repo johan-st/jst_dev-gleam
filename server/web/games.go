@@ -15,8 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"scion/opgrant"
-
 	"github.com/gorilla/websocket"
 	"github.com/nats-io/nats.go"
 
@@ -123,18 +121,18 @@ func (u *gameUpdates) listen(id string) (*gameListener, func()) {
 
 // A signed-in account must use its own grants. For guests, the command binds
 // the server-derived game session hash. The game still owns seats and rules.
-func (m Management) authorizeGame(r *http.Request, id string, data []byte, actions ...string) error {
-	if sessionValue(r, gameCookie) == "" {
+func (m Management) authorizeGame(r *http.Request, id []string, data []byte, actions ...string) error {
+	if sessionValue(r, gameCookie) == "" && !managementGameAction(actions) {
 		return rights.ErrDenied
 	}
 	if userIDFromRequest(r) != "" {
 		return m.authorize(r, id, data, actions...)
 	}
-	if cookie, err := r.Cookie(cookieAuth); err == nil && cookie.Value != "" {
-		return rights.ErrDenied
-	}
-	guest := opgrant.Principal{SubjectID: access.GameGuest, SessionExpiresAt: uint64(time.Now().Unix()) + opgrant.MaxAgeSeconds}
-	return m.Grants.Authorize(r.Context(), guest, id, data, actions...)
+	return m.authorizeGuest(r, access.GameGuest, id, data, actions...)
+}
+
+func managementGameAction(actions []string) bool {
+	return len(actions) == 1 && (actions[0] == rights.GameClose || actions[0] == rights.GameRevoke)
 }
 
 func gameRoutes(mux *http.ServeMux, nc *nats.Conn, check authorize) error {
@@ -144,6 +142,9 @@ func gameRoutes(mux *http.ServeMux, nc *nats.Conn, check authorize) error {
 	}
 	mux.HandleFunc("POST "+gamePath+"session", gamePost(nc, "session", check))
 	mux.HandleFunc("POST "+gamePath+"create", gamePost(nc, api.Create, check))
+	for _, op := range []string{api.Close, api.Report, api.RevokeLinks} {
+		mux.HandleFunc("POST "+gamePath+"{id}/"+op, gamePost(nc, op, check))
+	}
 	mux.HandleFunc("POST "+gamePath+"{id}/join", gamePost(nc, api.Join, check))
 	mux.HandleFunc("POST "+gamePath+"{id}/watch", gamePost(nc, "watch", check))
 	mux.HandleFunc("POST "+gamePath+"{id}/move", gamePost(nc, api.Move, check))
@@ -176,7 +177,7 @@ func gamePost(nc *nats.Conn, op string, check authorize) http.HandlerFunc {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		if session == "" {
+		if session == "" && op != api.Close && op != api.RevokeLinks {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -191,6 +192,9 @@ func gamePost(nc *nats.Conn, op string, check authorize) http.HandlerFunc {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 		req := api.Request{ID: r.PathValue("id"), Principal: digest(session), UserID: userIDFromRequest(r)}
+		if op == api.Close || op == api.RevokeLinks {
+			req.Principal = digest("moderator/" + req.UserID)
+		}
 		result, err := callGame(r.WithContext(ctx), nc, op, session, &req, input, check)
 		if errors.Is(err, rights.ErrDenied) {
 			w.WriteHeader(http.StatusForbidden)
@@ -230,7 +234,7 @@ func callGame(r *http.Request, nc *nats.Conn, op, session string, req *api.Reque
 		if err != nil {
 			return api.Response{}, err
 		}
-		if err := check(r, req.ID, data, action); err != nil {
+		if err := check(r, []string{"game", "hnefatafl", req.ID}, data, action); err != nil {
 			return api.Response{}, err
 		}
 		return api.Call(r.Context(), nc, op, *req)
@@ -252,6 +256,12 @@ func callGame(r *http.Request, nc *nats.Conn, op, session string, req *api.Reque
 			}
 		}
 		return api.Response{Error: "service unavailable"}, nil
+	case api.Report:
+		return dispatch(rights.GameLive)
+	case api.Close:
+		return dispatch(rights.GameClose)
+	case api.RevokeLinks:
+		return dispatch(rights.GameRevoke)
 	case api.Join:
 		req.InviteHash = digest(input.Token)
 		return dispatch(rights.GameJoin)
@@ -335,7 +345,7 @@ func (f *gameFeed) refresh(ctx context.Context) bool {
 	}
 	f.req.KnownSequence = result.Sequence
 	f.snapshot = gameSnapshot{View: result.View}
-	if f.snapshot.Host {
+	if f.snapshot.Host && !f.snapshot.LinksRevoked {
 		if !f.snapshot.Ready {
 			f.snapshot.Invite = linkToken(f.session, f.req.ID, "join")
 		}
@@ -369,7 +379,7 @@ func gameSocket(w http.ResponseWriter, r *http.Request, nc *nats.Conn, updates *
 		return
 	}
 	operation := func(ctx context.Context) error {
-		return check(r.WithContext(ctx), id, data, rights.GameLive)
+		return check(r.WithContext(ctx), []string{"game", "hnefatafl", id}, data, rights.GameLive)
 	}
 	if err := operation(r.Context()); err != nil {
 		accessError(w, err)
@@ -412,7 +422,7 @@ func gameSocket(w http.ResponseWriter, r *http.Request, nc *nats.Conn, updates *
 		if err != nil {
 			return err
 		}
-		return check(r.WithContext(ctx), id, command, rights.GameLive)
+		return check(r.WithContext(ctx), []string{"game", "hnefatafl", id}, command, rights.GameLive)
 	}
 	feed.run(ctx, listener, received, verifyReceipt)
 }

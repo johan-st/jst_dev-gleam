@@ -13,12 +13,12 @@ import view/ui
 const page = "{
   \"Tab\":\"people\", \"Subject\":\"admin\", \"Revision\":\"42\",
   \"Problem\":\"\", \"Notice\":\"\", \"Link\":\"\",
-  \"CanManage\":true, \"CanDefine\":true, \"CanInvite\":true,
+  \"CanManage\":true,\"CanAssign\":true,\"CanReadRoles\":true,\"CanRevoke\":true, \"CanDefine\":true, \"CanInvite\":true,
   \"PeopleCount\":2, \"InviteCount\":0, \"RoleCount\":0,
-  \"Available\":[\"Member\",\"Author\"], \"Catalog\":null, \"Delegations\":null,
+  \"Available\":[\"User\",\"Author\"], \"Catalog\":null, \"Delegations\":null,
   \"People\":[
     {\"ID\":\"admin\",\"Username\":\"owner\",\"Email\":\"owner@example.test\",
-     \"Role\":\"Admin\",\"Admin\":true,\"Inactive\":false},
+     \"Role\":\"\",\"Admin\":true,\"Inactive\":false},
     {\"ID\":\"writer\",\"Username\":\"author\",\"Email\":\"author@example.test\",
      \"Role\":\"Author\",\"Admin\":false,\"Inactive\":false}
   ],
@@ -30,7 +30,7 @@ fn signed_in(subject: String) {
     json.parse(
       "{\"subject\":\""
         <> subject
-        <> "\",\"expiresAt\":1900000000,\"permissions\":[\"users.manage\"]}",
+        <> "\",\"expiresAt\":1900000000,\"permissions\":[\"user.read\"]}",
       session.session_decoder(),
     )
   auth
@@ -60,10 +60,10 @@ pub fn role_form_protects_owner_and_disables_unchanged_roles_test() {
   string.contains(html, "Role for owner") |> should.be_false
   string.contains(html, "Role for author") |> should.be_true
   string.contains(html, "disabled") |> should.be_true
-  let #(changed, _) = access.update(model, access.Select("writer", "Member"))
+  let #(changed, _) = access.update(model, access.Select("writer", "User"))
   let assert Some(fields) =
     access.change_fields(changed, access.Assign("writer"))
-  list.contains(fields, #("role", "Member")) |> should.be_true
+  list.contains(fields, #("role", "User")) |> should.be_true
   list.contains(fields, #("id", "writer")) |> should.be_true
   let html = render(changed, session)
   string.contains(html, "disabled") |> should.be_false
@@ -90,12 +90,12 @@ pub fn actions_show_catalog_keys_and_distinguish_people_from_templates_test() {
     |> string.replace("\"Tab\":\"people\"", "\"Tab\":\"actions\"")
     |> string.replace(
       "\"Catalog\":null",
-      "\"Catalog\":[\"articles.edit\",\"phos.view\",\"new.permission\"]",
+      "\"Catalog\":[\"article.edit\",\"phos.view\",\"new.permission\"],\"Services\":[{\"Name\":\"Phos\",\"Note\":\"test\",\"Choices\":[{\"Label\":\"View Phos traces\",\"Action\":\"phos.view\",\"User\":\"\",\"Admin\":\"phos.*\",\"Delegate\":\"phos.*\"}]}]",
     )
     |> string.replace(
       "\"Roles\":null",
-      "\"Roles\":[{\"Name\":\"Editor\",\"Custom\":false,\"Act\":[\"articles.edit\"],\"Delegate\":[]}],
-       \"Holders\":[{\"Name\":\"\",\"Act\":[\"articles.edit\"],\"Delegate\":[]},
+      "\"Roles\":[{\"Name\":\"Editor\",\"Custom\":false,\"Act\":[\"article.edit\"],\"Delegate\":[]}],
+       \"Holders\":[{\"Name\":\"\",\"Act\":[\"article.edit\"],\"Delegate\":[]},
        {\"Name\":\"alex\",\"Act\":[],\"Delegate\":[\"phos.view\"]}]",
     )
   let model = access.from_response(data, "")
@@ -103,7 +103,7 @@ pub fn actions_show_catalog_keys_and_distinguish_people_from_templates_test() {
   let html = render(model, auth)
   list.each(
     [
-      "Actions (3)", "articles.edit", "phos.view", "new.permission", "You",
+      "Actions (3)", "article.edit", "phos.view", "new.permission", "You",
       "@alex", "Editor",
     ],
     fn(text) { string.contains(html, text) |> should.be_true },
@@ -113,50 +113,67 @@ pub fn actions_show_catalog_keys_and_distinguish_people_from_templates_test() {
   let #(filtered, _) = access.update(model, access.Search(" PHOS.VIEW "))
   let result = render(filtered, auth)
   string.contains(result, "View Phos traces") |> should.be_true
+  string.contains(result, "Manage · phos.*") |> should.be_true
+  string.contains(result, "Delegate · phos.*") |> should.be_true
   string.contains(result, "@alex") |> should.be_true
   string.contains(result, "Editor") |> should.be_false
   let assert Ok(#(_, after_name)) = string.split_once(result, "@alex")
   let assert Ok(#(acting, rest)) = string.split_once(after_name, "</td>")
   string.contains(acting, "—") |> should.be_true
-  string.contains(rest, "Yes") |> should.be_true
+  string.contains(rest, "phos.*") |> should.be_true
   let #(empty, _) = access.update(model, access.Search("unrecognized"))
   string.contains(render(empty, auth), "No matching actions") |> should.be_true
 }
 
-pub fn service_actions_have_labels_and_separate_delegation_controls_test() {
-  let catalog =
-    "[\"articles.create\",\"articles.edit\",\"articles.delete\",\"articles.publish\",\"phos.view\",\"profile.read\",\"profile.edit\",\"profile.password\",\"roles.manage\",\"users.invite\",\"users.manage\",\"urls.create\",\"urls.edit\",\"urls.delete\",\"hnefatafl.create\",\"hnefatafl.join\",\"hnefatafl.live\",\"hnefatafl.move\",\"hnefatafl.rematch\",\"hnefatafl.watch\"]"
+pub fn service_scopes_and_delegation_test() {
   let data =
     page
-    |> string.replace("\"Catalog\":null", "\"Catalog\":" <> catalog)
-    |> string.replace("\"Delegations\":null", "\"Delegations\":" <> catalog)
-  let tab = fn(name) {
-    data
-    |> string.replace("\"Tab\":\"people\"", "\"Tab\":\"" <> name <> "\"")
-    |> access.from_response("")
-  }
-  let auth = signed_in("admin")
-  let actions = render(tab("actions"), auth)
-  string.contains(actions, "Actions (20)") |> should.be_true
-  let #(builder, _) = access.update(tab("roles"), access.Build(True))
-  let form = render(builder, auth)
+    |> string.replace(
+      "\"Catalog\":null",
+      "\"Catalog\":[\"url.disable\",\"chat.read\"]",
+    )
+    |> string.replace(
+      "\"Delegations\":null",
+      "\"Delegations\":[\"url.disable\",\"chat.read\"],\"Services\":[{\"Name\":\"URLs\",\"Note\":\"test\",\"Choices\":[{\"Label\":\"Disable links\",\"Action\":\"url.disable\",\"User\":\"url.{subject}.*\",\"Admin\":\"url.*\",\"Delegate\":\"url.*\"}]}]",
+    )
+  let builder =
+    directory(data, "roles")
+    |> send(access.Build(True))
+    |> send(access.ExpandAll(True))
+  let html = render(builder, signed_in("admin"))
   list.each(
     [
-      "Create articles", "Edit articles", "Delete articles",
-      "Publish and unpublish", "View Phos traces", "View your profile",
-      "Edit your profile", "Change your password", "Manage role templates",
-      "Invite people", "View users and assign roles",
-      "Create your own short links", "Edit your short links",
-      "Delete your short links", "Create a Hnefatafl game",
-      "Join a Hnefatafl game", "View a Hnefatafl board", "Make a Hnefatafl move",
-      "Manage Hnefatafl rematches", "Use a Hnefatafl spectator link",
+      "URLs Use", "URLs Manage", "Use scope", "Manage scope", "1 action",
+      "Use · url.disable · url.{subject}.*", "Manage · url.disable · url.*",
+      "Advanced · Delegate", "Delegate · url.disable · url.*",
+      "Use · url.{subject}.*", "Restore User defaults",
     ],
-    fn(label) {
-      string.contains(actions, label) |> should.be_true
-      string.contains(form, "Act · " <> label) |> should.be_true
-      string.contains(form, "Delegate · " <> label) |> should.be_true
-    },
+    fn(label) { string.contains(html, label) |> should.be_true },
   )
+  list.each(["URLs User", "URLs Admin", "Advanced · Delegation"], fn(old) {
+    string.contains(html, old) |> should.be_false
+  })
+  let assert Some(initial) = access.change_fields(builder, access.SaveRole)
+  list.contains(initial, #("act", "url.disable")) |> should.be_true
+  list.contains(initial, #("wide", "url.disable")) |> should.be_false
+  let admin =
+    builder
+    |> send(access.Preset("URLs", True, True))
+    |> send(access.RoleName("Moderator"))
+  let review = render(admin, signed_in("admin"))
+  string.contains(review, "Manage · url.*") |> should.be_true
+  string.contains(review, "Use · url.{subject}.*") |> should.be_false
+  let assert Some(fields) = access.change_fields(admin, access.SaveRole)
+  list.contains(fields, #("wide", "url.disable")) |> should.be_true
+  list.contains(fields, #("delegate", "url.disable")) |> should.be_false
+  let next =
+    admin
+    |> send(access.Choose("delegate", "url.disable", True))
+    |> send(access.Preset("URLs", True, False))
+  let assert Some(final) = access.change_fields(next, access.SaveRole)
+  list.contains(final, #("delegate", "url.disable")) |> should.be_true
+  list.contains(final, #("wide", "url.disable")) |> should.be_false
+  list.contains(final, #("act", "url.disable")) |> should.be_true
 }
 
 pub fn access_routes_round_trip_query_and_history_test() {
@@ -239,7 +256,10 @@ pub fn access_feed_rejects_stale_frames_and_clears_on_revocation_test() {
 pub fn permissions_limit_available_tabs_test() {
   let limited =
     page
-    |> string.replace("\"CanManage\":true", "\"CanManage\":false")
+    |> string.replace(
+      "\"CanManage\":true,\"CanAssign\":true,\"CanReadRoles\":true,\"CanRevoke\":true",
+      "\"CanManage\":false",
+    )
     |> string.replace("\"CanInvite\":true", "\"CanInvite\":false")
     |> access.from_response("")
   let html = render(access.select_tab(limited, "people"), signed_in("admin"))
@@ -263,15 +283,15 @@ fn with_grants() -> String {
   page
   |> string.replace(
     "\"Catalog\":null",
-    "\"Catalog\":[\"articles.edit\",\"phos.view\"]",
+    "\"Catalog\":[\"article.edit\",\"phos.view\"]",
   )
   |> string.replace(
     "\"Delegations\":null",
-    "\"Delegations\":[\"articles.edit\",\"phos.view\"]",
+    "\"Delegations\":[\"article.edit\",\"phos.view\"]",
   )
   |> string.replace(
     "\"Roles\":null",
-    "\"Roles\":[{\"Name\":\"Author\",\"Custom\":false,\"Act\":[\"articles.edit\"],\"Delegate\":[]}]",
+    "\"Roles\":[{\"Name\":\"Author\",\"Custom\":false,\"Act\":[\"article.edit\"],\"Delegate\":[]}]",
   )
 }
 
@@ -299,7 +319,7 @@ pub fn invitation_uses_latest_model_values_and_revision_test() {
   let changed =
     string.replace(
       updated,
-      "\"Act\":[\"articles.edit\"]",
+      "\"Act\":[\"article.edit\"]",
       "\"Act\":[\"phos.view\"]",
     )
   let invalid = send(refreshed, access.Snapshot(1, "admin", changed))
@@ -312,7 +332,7 @@ pub fn invitation_uses_latest_model_values_and_revision_test() {
 }
 
 pub fn no_implicit_first_role_when_member_is_unavailable_test() {
-  let data = string.replace(page, "[\"Member\",\"Author\"]", "[\"Admin\"]")
+  let data = string.replace(page, "[\"User\",\"Author\"]", "[\"Admin\"]")
   let model = directory(data, "invites")
   access.change_fields(model, access.IssueInvite) |> should.equal(None)
   let html = render(model, signed_in("admin"))
@@ -347,9 +367,9 @@ pub fn permission_checks_survive_updates_and_drop_withdrawn_grants_test() {
     directory(data, "roles")
     |> send(access.Build(True))
     |> send(access.RoleName("Test Editor"))
-    |> send(access.Choose("act", "articles.edit", True))
+    |> send(access.Choose("act", "article.edit", True))
     |> send(access.Choose("act", "phos.view", True))
-    |> send(access.Choose("delegate", "articles.edit", True))
+    |> send(access.Choose("delegate", "article.edit", True))
     |> send(access.Choose("delegate", "phos.view", True))
     |> send(access.Choose("delegate", "phos.view", False))
     |> send(access.Snapshot(1, "admin", data))
@@ -357,20 +377,20 @@ pub fn permission_checks_survive_updates_and_drop_withdrawn_grants_test() {
   list.contains(fields, #("role", "Test Editor")) |> should.be_true
   list.contains(fields, #("act", "phos.view")) |> should.be_true
   list.contains(fields, #("delegate", "phos.view")) |> should.be_false
-  list.contains(fields, #("act", "articles.edit")) |> should.be_true
-  list.contains(fields, #("delegate", "articles.edit")) |> should.be_true
+  list.contains(fields, #("act", "article.edit")) |> should.be_true
+  list.contains(fields, #("delegate", "article.edit")) |> should.be_true
   let restricted =
     data
     |> string.replace("42", "43")
     |> string.replace(
-      "\"Delegations\":[\"articles.edit\",\"phos.view\"]",
+      "\"Delegations\":[\"article.edit\",\"phos.view\"]",
       "\"Delegations\":[\"phos.view\"]",
     )
   let next = draft |> send(access.Snapshot(1, "admin", restricted))
   let assert Some(remaining) = access.change_fields(next, access.SaveRole)
   list.contains(remaining, #("act", "phos.view")) |> should.be_true
-  list.contains(remaining, #("act", "articles.edit")) |> should.be_false
-  list.contains(remaining, #("delegate", "articles.edit")) |> should.be_false
+  list.contains(remaining, #("act", "article.edit")) |> should.be_false
+  list.contains(remaining, #("delegate", "article.edit")) |> should.be_false
   next
   |> send(access.Build(False))
   |> access.change_fields(access.SaveRole)
@@ -399,9 +419,37 @@ pub fn form_encoding_keeps_literal_plus_signs_and_repeated_choices_test() {
     #("email", "test+tag@example.test"),
     #("password", "a++b & c=42%"),
     #("act", "phos.view"),
-    #("act", "articles.edit"),
+    #("act", "article.edit"),
   ])
   |> should.equal(
-    "email=test%2Btag%40example.test&password=a%2B%2Bb%20%26%20c%3D42%25&act=phos.view&act=articles.edit",
+    "email=test%2Btag%40example.test&password=a%2B%2Bb%20%26%20c%3D42%25&act=phos.view&act=article.edit",
   )
+}
+
+pub fn retained_grants_require_an_explicit_choice_test() {
+  let data =
+    string.replace(
+      page,
+      "\"Role\":\"Author\"",
+      "\"Role\":\"\",\"Individual\":true",
+    )
+  let model = access.from_response(data, "")
+  let html = render(model, signed_in("admin"))
+  string.contains(html, "Keep individual grants") |> should.be_true
+  string.contains(html, "Bootstrap operator") |> should.be_true
+  access.change_fields(model, access.Assign("writer")) |> should.equal(None)
+  let #(picked, _) = access.update(model, access.Select("writer", "User"))
+  let assert Some(fields) =
+    access.change_fields(picked, access.Assign("writer"))
+  list.contains(fields, #("role", "User")) |> should.be_true
+  let #(removed, _) = access.update(model, access.Select("writer", ""))
+  let assert Some(fields) =
+    access.change_fields(removed, access.Assign("writer"))
+  list.contains(fields, #("role", "")) |> should.be_true
+}
+
+pub fn default_invitation_uses_user_test() {
+  let model = access.from_response(page, "")
+  let assert Some(fields) = access.change_fields(model, access.IssueInvite)
+  list.contains(fields, #("role", "User")) |> should.be_true
 }

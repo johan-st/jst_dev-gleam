@@ -25,33 +25,35 @@ import (
 // The private Lustre model contains only the rows this viewer may read.
 // Only the data and live endpoints can return directory rows.
 type managementPage struct {
-	Subject, Tab, Notice, Problem, Link string
-	Revision                            string
-	CanManage, CanInvite, CanDefine     bool
-	PeopleCount, InviteCount, RoleCount int
-	Available, Catalog, Delegations     []string
-	People                              []personRow
-	Invites                             []inviteRow
-	Roles                               []roleRow
-	Holders                             []holderRow
+	Subject, Tab, Notice, Problem, Link           string
+	Revision                                      string
+	CanManage, CanInvite, CanDefine               bool
+	CanAssign, CanRevoke, CanDelete, CanReadRoles bool
+	Services                                      []access.Service
+	PeopleCount, InviteCount, RoleCount           int
+	Available, Catalog, Delegations               []string
+	People                                        []personRow
+	Invites                                       []inviteRow
+	Roles                                         []roleRow
+	Holders                                       []holderRow
 }
 
 type personRow struct {
-	ID, Username, Email, Role string
-	Admin, Inactive           bool
+	ID, Username, Email, Role   string
+	Admin, Inactive, Individual bool
 }
 
 type inviteRow struct{ ID, Email, Role, Expires string }
 
 type roleRow struct {
-	Name          string
-	Act, Delegate []string
-	Custom        bool
+	Name                string
+	Act, Delegate, Wide []string
+	Custom              bool
 }
 
 type holderRow struct {
-	Name          string
-	Act, Delegate []string
+	Name                string
+	Act, Delegate, Wide []string
 }
 
 // The site router owns all document URLs, including /admin/users and /join.
@@ -141,27 +143,30 @@ func (m Management) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m Management) checkDirectory(r *http.Request, p *managementPage, actions []string) error {
-	p.CanManage = slices.Contains(actions, rights.ManageUsers)
+	p.CanManage = slices.Contains(actions, rights.UserRead)
+	p.CanAssign = slices.Contains(actions, rights.ManageUsers)
+	p.CanRevoke = slices.Contains(actions, rights.RevokeInvite)
 	p.CanDefine = slices.Contains(actions, rights.ManageRoles)
+	p.CanDelete = slices.Contains(actions, rights.RoleDelete)
 	p.CanInvite = slices.Contains(actions, rights.Invite)
-	// Users.manage releases the full directory. Other managers only see
-	// templates and their own invitations, as filtered by Directory.
-	read := rights.ManageRoles
-	if p.CanManage {
-		read = rights.ManageUsers
-	} else if p.CanInvite {
-		read = rights.Invite
-	} else if !p.CanDefine {
-		return rights.ErrDenied
+	p.CanReadRoles = slices.Contains(actions, rights.RoleRead)
+	allowed := false
+	for _, action := range []string{rights.UserRead, rights.ManageUsers, rights.Invite, rights.RevokeInvite, rights.RoleRead, rights.ManageRoles, rights.RoleDelete} {
+		if slices.Contains(actions, action) {
+			if err := m.authorize(r, []string{strings.SplitN(action, ".", 2)[0]}, []byte(r.URL.RequestURI()), action); err != nil {
+				return err
+			}
+			allowed = true
+		}
 	}
-	if err := m.authorize(r, "directory", []byte(r.URL.RequestURI()), read); err != nil {
-		return err
+	if !allowed {
+		return rights.ErrDenied
 	}
 	p.Tab = safeTab(p.Tab)
 	if p.Tab == "people" && !p.CanManage {
 		p.Tab = "invites"
 	}
-	if p.Tab == "invites" && !p.CanManage && !p.CanInvite {
+	if p.Tab == "invites" && !p.CanRevoke && !p.CanInvite {
 		p.Tab = "roles"
 	}
 	return nil
@@ -181,8 +186,9 @@ func (m Management) directory(r *http.Request, p *managementPage) error {
 	p.Revision = strconv.FormatUint(d.Revision, 10)
 	p.RoleCount, p.InviteCount = len(d.Roles), len(d.Invitations)
 	p.Catalog = access.Catalog()
+	p.Services = access.Services()
 	p.Delegations = d.Delegations
-	p.Holders = append(p.Holders, holderRow{Act: d.Actions, Delegate: d.Delegations})
+	p.Holders = append(p.Holders, holderRow{Act: d.Actions, Delegate: d.Delegations, Wide: d.Wide})
 	if len(d.GameGuests) > 0 {
 		p.Holders = append(p.Holders, holderRow{Name: "Guest game sessions", Act: d.GameGuests})
 	}
@@ -194,7 +200,7 @@ func (m Management) directory(r *http.Request, p *managementPage) error {
 		if grantable(role, d.Delegations) {
 			p.Available = append(p.Available, name)
 		}
-		p.Roles = append(p.Roles, roleRow{name, role.Act, role.Delegate, d.Custom[name]})
+		p.Roles = append(p.Roles, roleRow{name, role.Act, role.Delegate, role.Wide, d.Custom[name]})
 	}
 	if p.CanManage {
 		accounts, err := m.Users.Accounts(ctx)
@@ -203,14 +209,15 @@ func (m Management) directory(r *http.Request, p *managementPage) error {
 		}
 		p.PeopleCount = len(accounts)
 		for _, u := range accounts {
-			p.People = append(p.People, personRow{u.ID, u.Username, u.Email, d.Members[u.ID], u.ID == d.Admin, d.Inactive[u.ID]})
+			name, assigned := d.Members[u.ID]
+			p.People = append(p.People, personRow{ID: u.ID, Username: u.Username, Email: u.Email, Role: name, Admin: u.ID == d.Admin, Inactive: d.Inactive[u.ID], Individual: assigned && name == "" && u.ID != d.Admin})
 			grants := d.Effective[u.ID]
 			if len(grants.Act)+len(grants.Delegate) > 0 {
-				p.Holders = append(p.Holders, holderRow{u.Username, grants.Act, grants.Delegate})
+				p.Holders = append(p.Holders, holderRow{u.Username, grants.Act, grants.Delegate, grants.Wide})
 			}
 		}
 	}
-	if p.CanManage || p.CanInvite {
+	if p.CanRevoke || p.CanInvite {
 		for _, id := range slices.Sorted(maps.Keys(d.Invitations)) {
 			i := d.Invitations[id]
 			p.Invites = append(p.Invites, inviteRow{id, i.Email, i.Role, time.Unix(i.Expires, 0).UTC().Format("2 Jan, 15:04 UTC")})
@@ -383,7 +390,14 @@ func (m Management) change(ctx context.Context, actor string, r *http.Request) (
 	// An operation grant gates the HTTP request. Scion still checks actual
 	// delegation, revocation and ownership in the CAS transaction.
 	check := func(action string) error {
-		return m.authorize(r, "directory", []byte(f.Encode()), action)
+		resource := []string{strings.SplitN(action, ".", 2)[0]}
+		switch action {
+		case rights.ManageUsers, rights.RevokeInvite:
+			resource = append(resource, f.Get("id"))
+		case rights.RoleDelete:
+			resource = append(resource, role)
+		}
+		return m.authorize(r, resource, []byte(f.Encode()), action)
 	}
 	switch f.Get("op") {
 	case "assign":
@@ -399,9 +413,9 @@ func (m Management) change(ctx context.Context, actor string, r *http.Request) (
 		if err := check(rights.ManageRoles); err != nil {
 			return "", err
 		}
-		return "", m.Grants.AddRole(ctx, actor, revision, rights.Role{Name: role, Act: f["act"], Delegate: f["delegate"]})
+		return "", m.Grants.AddRole(ctx, actor, revision, rights.Role{Name: role, Act: f["act"], Delegate: f["delegate"], Wide: f["wide"]})
 	case "remove":
-		if err := check(rights.ManageRoles); err != nil {
+		if err := check(rights.RoleDelete); err != nil {
 			return "", err
 		}
 		return "", m.Grants.RemoveRole(ctx, actor, revision, role)
@@ -420,10 +434,7 @@ func (m Management) change(ctx context.Context, actor string, r *http.Request) (
 		}
 		return m.Grants.Invite(ctx, actor, revision, f.Get("email"), role)
 	case "cancel":
-		err := check(rights.ManageUsers)
-		if errors.Is(err, rights.ErrDenied) {
-			err = check(rights.Invite)
-		}
+		err := check(rights.RevokeInvite)
 		if err != nil {
 			return "", err
 		}

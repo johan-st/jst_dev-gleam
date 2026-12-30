@@ -58,7 +58,7 @@ func New(ctx context.Context, nc *nats.Conn, jwtSecret string, l *jst_log.Logger
 	if err != nil {
 		return nil, err
 	}
-	bridge.articles, bridge.check = articleRepo, management.authorize
+	bridge.articles, bridge.management = articleRepo, management
 	if err := gameRoutes(s.mux, nc, management.authorizeGame); err != nil {
 		return nil, err
 	}
@@ -69,7 +69,7 @@ func New(ctx context.Context, nc *nats.Conn, jwtSecret string, l *jst_log.Logger
 	}
 	management.routes(s.mux, nc)
 	dashboardRoutes(s.mux, dashboard, management.authorize)
-	routes(s.mux, l.WithBreadcrumb("route"), s.articleRepo, nc, s.embedFs, jwtSecret, dev, bridge, management.permissions, management.authorize)
+	routes(s.mux, l.WithBreadcrumb("route"), s.articleRepo, nc, s.embedFs, jwtSecret, dev, bridge, management.permissions, management.authorize, management)
 
 	// Apply global middleware to create the final handler
 	// note: last added is first called

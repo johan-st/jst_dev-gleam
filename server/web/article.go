@@ -13,24 +13,34 @@ import (
 	"jst_dev/server/articles"
 )
 
-func articleHeaders(w http.ResponseWriter) {
-	w.Header().Set("Cache-Control", "private, no-store")
-	w.Header().Add("Vary", "Cookie")
+func articlePath(art articles.Article) []string {
+	owner := art.Owner
+	if owner == "" {
+		owner = "legacy"
+	}
+	return []string{"article", owner, art.Id.String()}
 }
 
-// Only current Scion acting grants qualify. Delegation and JWT claims do not.
-func (check authorize) canReadDrafts(r *http.Request) bool {
-	if check == nil || userIDFromRequest(r) == "" {
-		return false
+// Check collection scopes once, before the store builds a snapshot. The
+// caller cannot choose the owner of the audience or widen it via a cursor.
+func (check authorize) articleAudience(r *http.Request) articles.Audience {
+	id := userIDFromRequest(r)
+	if check != nil && id != "" {
+		cmd := []byte("read article catalog")
+		if check(r, []string{"article"}, cmd, rights.ArticleRead) == nil {
+			return articles.Audience{AllDrafts: true}
+		}
+		if check(r, []string{"article", id}, cmd, rights.ArticleRead) == nil {
+			return articles.Audience{DraftOwner: id}
+		}
 	}
-	command := []byte("read drafts and history")
-	return check(r, "articles", command, rights.Edit) == nil || check(r, "articles", command, rights.Publish) == nil
+	return articles.Audience{}
 }
 
 func articleRoutes(mux *http.ServeMux, repo *articles.Store, check authorize) {
 	mux.HandleFunc("GET /api/article", func(w http.ResponseWriter, r *http.Request) {
-		articleHeaders(w)
-		items, err := repo.List(r.Context(), check.canReadDrafts(r))
+		privateDataHeaders(w)
+		items, err := repo.List(r.Context(), check.articleAudience(r))
 		if err != nil {
 			articleError(w, err)
 			return
@@ -40,7 +50,7 @@ func articleRoutes(mux *http.ServeMux, repo *articles.Store, check authorize) {
 	type handler func(http.ResponseWriter, *http.Request, string)
 	route := func(pattern string, h handler) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-			articleHeaders(w)
+			privateDataHeaders(w)
 			id, err := uuid.Parse(r.PathValue("id"))
 			if err != nil {
 				http.Error(w, "Invalid article ID", http.StatusBadRequest)
@@ -50,7 +60,7 @@ func articleRoutes(mux *http.ServeMux, repo *articles.Store, check authorize) {
 		})
 	}
 	route("GET /api/article/{id}", func(w http.ResponseWriter, r *http.Request, key string) {
-		a, err := repo.Focus(r.Context(), check.canReadDrafts(r), key)
+		a, err := repo.Focus(r.Context(), check.articleAudience(r), key)
 		if err != nil {
 			articleError(w, err)
 			return
@@ -66,8 +76,16 @@ func articleRoutes(mux *http.ServeMux, repo *articles.Store, check authorize) {
 			http.Error(w, "Sign in required.", http.StatusUnauthorized)
 			return
 		}
-		if !check.canReadDrafts(r) {
-			accessError(w, rights.ErrDenied)
+		current, err := repo.Current(r.Context(), key)
+		if err != nil {
+			articleError(w, err)
+			return
+		}
+		if current.Id == uuid.Nil {
+			http.NotFound(w, r)
+			return
+		}
+		if !check.require(w, r, articlePath(current), []byte(r.URL.RequestURI()), rights.ArticleRead) {
 			return
 		}
 		items, err := repo.Revisions(r.Context(), key)
@@ -75,6 +93,9 @@ func articleRoutes(mux *http.ServeMux, repo *articles.Store, check authorize) {
 			articleError(w, err)
 			return
 		}
+		items = slices.DeleteFunc(items, func(a articles.Article) bool {
+			return a.Id != current.Id || a.Owner != current.Owner
+		})
 		raw := r.PathValue("revision")
 		if raw == "" {
 			respJson(w, items, http.StatusOK)
@@ -107,7 +128,7 @@ func articleRoutes(mux *http.ServeMux, repo *articles.Store, check authorize) {
 			return
 		}
 		if r.Method == http.MethodDelete {
-			if !check.require(w, r, key, nil, rights.Delete) {
+			if !check.require(w, r, articlePath(before), []byte(key), rights.Delete) {
 				return
 			}
 			if before.Id == uuid.Nil {
@@ -138,7 +159,8 @@ func articleRoutes(mux *http.ServeMux, repo *articles.Store, check authorize) {
 		stale := a.Rev != before.Rev
 		a.Rev = before.Rev
 		a.Id, a.StructVersion = before.Id, 1
-		if !check.require(w, r, key, a.Bytes(), articleActions(before, a)...) {
+		a.Owner, a.CreatedBy = before.Owner, before.CreatedBy
+		if !check.require(w, r, articlePath(before), a.Bytes(), articleActions(before, a)...) {
 			return
 		}
 		if stale {
@@ -148,6 +170,10 @@ func articleRoutes(mux *http.ServeMux, repo *articles.Store, check authorize) {
 		saved, err := repo.Save(ctx, a)
 		if err != nil {
 			articleError(w, err)
+			return
+		}
+		if saved.PublishedAt == 0 && check(r, articlePath(saved), []byte(key), rights.ArticleRead) != nil {
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		respJson(w, saved, http.StatusOK)

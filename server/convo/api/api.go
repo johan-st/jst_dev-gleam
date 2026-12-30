@@ -21,10 +21,13 @@ var (
 
 // Room is a complete .meta event. The requester comes first, then the responder.
 type Room struct {
-	Name    string   `json:"name"`
-	Members []string `json:"members"`
-	Public  bool     `json:"public"`
-	Closed  bool     `json:"closed"`
+	Reported bool     `json:"reported,omitempty"`
+	Flagged  []uint64 `json:"flagged,omitempty"`
+	Hidden   []uint64 `json:"hidden,omitempty"`
+	Name     string   `json:"name"`
+	Members  []string `json:"members"`
+	Public   bool     `json:"public"`
+	Closed   bool     `json:"closed"`
 }
 
 // Member checks the room rule after Scion has authorized an action.
@@ -45,6 +48,9 @@ type Message struct {
 	At     time.Time `json:"-"`
 }
 
+// Report identifies a flagged room or message in the moderation queue.
+type Report struct{ Room, Message string }
+
 // State is one room's warm projection. Treat the slices as immutable.
 type State struct {
 	ID      string
@@ -55,6 +61,14 @@ type State struct {
 
 // Since returns a room-local suffix. A missing cursor requires a fresh window.
 func (s State) Since(after uint64, now time.Time) ([]Message, bool) {
+	// Rebuild the window on redaction, including after a reconnect with a
+	// cursor newer than the hidden message. Never mutate a shared snapshot.
+	if len(s.Hidden) > 0 && len(s.Posts) > 0 && slices.Max(s.Hidden) >= s.Posts[0].Seq {
+		posts := slices.DeleteFunc(slices.Clone(s.Posts), func(p Message) bool {
+			return slices.Contains(s.Hidden, p.Seq) || !p.At.Add(Retention).After(now)
+		})
+		return posts, true
+	}
 	first := 0
 	for i, p := range s.Posts {
 		if !p.At.Add(Retention).After(now) {

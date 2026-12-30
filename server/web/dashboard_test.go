@@ -41,8 +41,8 @@ func dashboardTestHandler(t *testing.T, upstream *httptest.Server) http.Handler 
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	dashboardRoutes(mux, target, func(r *http.Request, resource string, data []byte, actions ...string) error {
-		if userIDFromRequest(r) == "viewer" && resource == "phos" && string(data) == r.URL.RequestURI() && len(actions) == 1 && actions[0] == rights.ViewPhos {
+	dashboardRoutes(mux, target, func(r *http.Request, resource []string, data []byte, actions ...string) error {
+		if userIDFromRequest(r) == "viewer" && len(resource) >= 2 && resource[0] == "phos" && string(data) == r.URL.RequestURI() && len(actions) == 1 && actions[0] == rights.ViewPhos {
 			return nil
 		}
 		return rights.ErrDenied

@@ -38,6 +38,7 @@ var Subj = struct {
 
 // USER
 type User struct {
+	Wide        []string `json:"-"`
 	Version     int
 	ID          string
 	Revision    uint64

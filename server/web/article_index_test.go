@@ -59,12 +59,21 @@ func TestArticleAudiences(t *testing.T) {
 	ready := func(c *websocket.Conn) string { return readKV(t, c, "article", "in_sync", "").Cursor }
 	public := connect(nil, "article_watch", "")
 	publicCursor := ready(public)
-	legacy := connect(cookie, "kv_sub", "")
+	legacy := connect(nil, "kv_sub", "")
 	ready(legacy)
-	if err = m.Grants.AddRole(t.Context(), owner, 1, rights.Role{Name: "Publisher", Act: []string{rights.Publish}}); err != nil {
+	// Keep the same acting keys when switching from Manage to Use. Only
+	// the scope changes, which must still invalidate the socket and cursor.
+	directory, err := m.Grants.Directory(t.Context(), owner)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err = m.Grants.Assign(t.Context(), owner, 2, id, "Publisher"); err != nil {
+	role := directory.Roles["User"]
+	role.Name = "Draft reader"
+	role.Wide = []string{rights.ArticleRead}
+	if err = m.Grants.AddRole(t.Context(), owner, 1, role); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.Grants.Assign(t.Context(), owner, 2, id, "Draft reader"); err != nil {
 		t.Fatal(err)
 	}
 	c := connect(cookie, "article_watch", publicCursor)
@@ -87,7 +96,7 @@ func TestArticleAudiences(t *testing.T) {
 		t.Fatal("editor legacy missing body")
 	}
 	ready(v75)
-	if err = m.Grants.Assign(t.Context(), owner, 3, id, "Member"); err != nil {
+	if err = m.Grants.Assign(t.Context(), owner, 3, id, "User"); err != nil {
 		t.Fatal(err)
 	}
 	request("PUT", path, admin, `{"title":"revoked"}`, 200)
@@ -127,4 +136,44 @@ func TestArticleAudiences(t *testing.T) {
 		t.Fatal("unpublish did not advance cursor")
 	}
 	ready(connect(nil, "article_watch", token))
+
+	// A member has a distinct replay scope even though their action is
+	// the same as the operator's. Check both snapshots and focused reads.
+	request("GET", path, cookie, "", 404)
+	request("GET", path+"/revisions", cookie, "", 403)
+	request("PUT", path, cookie, `{"title":"blocked"}`, 403)
+	var mine articles.Article
+	if err := json.Unmarshal(request("POST", "/api/article", cookie, "", 200).Body.Bytes(), &mine); err != nil {
+		t.Fatal(err)
+	}
+	myKey := mine.Id.String()
+	myPath := "/api/article/" + myKey
+	request("PUT", myPath, cookie, `{"content":"member body"}`, 200)
+	list := request("GET", "/api/article", cookie, "", 200).Body.String()
+	if strings.Contains(list, key) || !strings.Contains(list, myKey) {
+		t.Fatalf("wrong scoped catalog %s", list)
+	}
+	request("GET", myPath, cookie, "", 200)
+	request("GET", myPath, nil, "", 404)
+	mineOnly := connect(cookie, "article_watch", token)
+	if readSite(t, mineOnly).Op != "article_reset" {
+		t.Fatal("resumed public cursor as owner")
+	}
+	readKV(t, mineOnly, "article", "put", myKey)
+	ready(mineOnly)
+	personalLegacy := connect(cookie, "kv_sub", "")
+	if !strings.Contains(readKV(t, personalLegacy, "article", "put", myKey).Value, "member body") {
+		t.Fatal("missing member draft")
+	}
+	ready(personalLegacy)
+	if err := mineOnly.WriteJSON(focus); err != nil {
+		t.Fatal(err)
+	}
+	focus.Data = json.RawMessage(`{"key":"` + myKey + `"}`)
+	if err := mineOnly.WriteJSON(focus); err != nil {
+		t.Fatal(err)
+	}
+	if msg := readSite(t, mineOnly); msg.Op != "article_body" || !strings.Contains(string(msg.Data), "member body") {
+		t.Fatal("focused another owner's draft or missed own body")
+	}
 }

@@ -662,10 +662,32 @@ pub fn checkbox(
   checked: Bool,
   on_check: fn(Bool) -> msg,
 ) -> Element(msg) {
+  scoped_checkbox(label, name, value, enabled, checked, False, "", on_check)
+}
+
+/// Accessible native checkbox with a mixed preset state and visible scope.
+pub fn scoped_checkbox(
+  label: String,
+  name: String,
+  value: String,
+  enabled: Bool,
+  checked: Bool,
+  mixed: Bool,
+  scope: String,
+  on_check: fn(Bool) -> msg,
+) -> Element(msg) {
+  let state = case mixed {
+    True -> "mixed"
+    False ->
+      case checked {
+        True -> "true"
+        False -> "false"
+      }
+  }
   html.label(
     [
       attr.class(
-        "inline-flex min-w-[44px] min-h-[44px] justify-center items-center",
+        "inline-flex min-w-[44px] min-h-[44px] gap-2 justify-center items-center max-w-full",
       ),
     ],
     [
@@ -676,10 +698,125 @@ pub fn checkbox(
         attr.attribute("aria-label", label),
         attr.disabled(!enabled),
         attr.checked(checked),
+        attr.property("indeterminate", mixed),
+        attr.attribute("aria-checked", state),
         event.on_check(on_check),
         attr.class(
-          "h-5 w-5 [color-scheme:dark] accent-teal-500 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:ring-2 focus-visible:ring-teal-400",
+          "shrink-0 h-5 w-5 [color-scheme:dark] accent-teal-500 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:ring-2 focus-visible:ring-teal-400",
         ),
+      ]),
+      case scope {
+        "" -> element_none()
+        _ ->
+          html.code(
+            [
+              attr.class(
+                "text-xs text-left text-zinc-300 [overflow-wrap:anywhere]",
+              ),
+            ],
+            [html.text(scope)],
+          )
+      },
+    ],
+  )
+}
+
+const scope_grid = "grid grid-cols-[minmax(0,1fr)_4rem_4rem] sm:grid-cols-3 items-center gap-1"
+
+/// Keep the headings aligned with both service presets at any viewport width.
+pub fn scope_heading() -> Element(msg) {
+  html.div([attr.class(scope_grid <> " font-semibold text-sm py-2")], [
+    html.text("Service"),
+    html.div([attr.class("text-center")], [html.text("Use")]),
+    html.div([attr.class("text-center")], [html.text("Manage")]),
+  ])
+}
+
+/// A service heading with two independently selectable presets.
+pub fn scope_group(
+  title: String,
+  open: Bool,
+  toggle: msg,
+  use_choice: Element(msg),
+  manage_choice: Element(msg),
+  children: List(Element(msg)),
+) -> Element(msg) {
+  html.div([attr.class("border-t border-zinc-700 text-sm text-zinc-300")], [
+    html.div([attr.class(scope_grid)], [
+      html.button(
+        [
+          attr.type_("button"),
+          attr.attribute("aria-expanded", case open {
+            True -> "true"
+            False -> "false"
+          }),
+          attr.class(
+            "min-h-[44px] text-left font-semibold hover:text-pink-400 [overflow-wrap:anywhere]",
+          ),
+          event.on_click(toggle),
+        ],
+        [
+          html.text(
+            case open {
+              True -> "▾ "
+              False -> "▸ "
+            }
+            <> title,
+          ),
+        ],
+      ),
+      html.div([attr.class("text-center")], [use_choice]),
+      html.div([attr.class("text-center")], [manage_choice]),
+    ]),
+    case open {
+      True ->
+        html.div([attr.class("bg-zinc-900 border-l-2 border-zinc-700 px-2")], [
+          html.div(
+            [
+              attr.class(
+                "grid grid-cols-2 sm:hidden text-center text-xs py-2 text-zinc-400",
+              ),
+            ],
+            [
+              html.span([], [html.text("Use scope")]),
+              html.span([], [html.text("Manage scope")]),
+            ],
+          ),
+          ..children
+        ])
+      False -> element_none()
+    },
+  ])
+}
+
+/// Present one named action and its resource scopes, stacked on small screens.
+pub fn scope_row(
+  label: String,
+  key: String,
+  first: Element(msg),
+  second: Element(msg),
+) -> Element(msg) {
+  html.div(
+    [
+      attr.class(
+        "grid grid-cols-2 sm:grid-cols-3 items-center border-t border-zinc-800 gap-1 py-1 text-sm",
+      ),
+    ],
+    [
+      html.div(
+        [attr.class("col-span-2 sm:col-span-1 [overflow-wrap:anywhere]")],
+        [
+          html.text(label),
+          html.code([attr.class("block text-zinc-400 text-xs")], [
+            html.text(key),
+          ]),
+        ],
+      ),
+      html.div([attr.class("text-center min-w-0 [overflow-wrap:anywhere]")], [
+        first,
+      ]),
+      html.div([attr.class("text-center min-w-0 [overflow-wrap:anywhere]")], [
+        second,
       ]),
     ],
   )
@@ -722,8 +859,14 @@ pub fn choice_table(
             ],
             [html.text(text)],
           ),
-          html.td([attr.class("text-center w-16 sm:w-24")], [left]),
-          html.td([attr.class("text-center w-20 sm:w-24")], [right]),
+          html.td(
+            [attr.class("text-center w-16 sm:w-24 [overflow-wrap:anywhere]")],
+            [left],
+          ),
+          html.td(
+            [attr.class("text-center w-20 sm:w-24 [overflow-wrap:anywhere]")],
+            [right],
+          ),
         ])
       }),
     ),

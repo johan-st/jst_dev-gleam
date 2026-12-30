@@ -89,7 +89,7 @@ func TestServiceBoundaries(t *testing.T) {
 	if guest.CreatedBy != "" {
 		t.Fatal("guest forged the owner")
 	}
-	request("DELETE", "/api/url/"+guest.ID, admin, "", 403)
+	request("DELETE", "/api/url/"+guest.ID, admin, "", 200)
 	create(user, "mine", 403)
 	set("Link creator", rights.URLCreate)
 	link := create(user, "mine", 201)
@@ -99,10 +99,17 @@ func TestServiceBoundaries(t *testing.T) {
 	url := "/api/url/" + link.ID
 	toggle := `{"isActive":false}`
 	request("PUT", url, nil, toggle, 401)
-	request("PUT", url, admin, toggle, 403)
-	request("DELETE", url, admin, "", 403)
+	request("GET", url, nil, "", 401)
+	request("GET", url, user, "", 403)
+	request("PUT", url, admin, toggle, 200)
+	request("GET", "/u/mine", nil, "", 410)
+	request("PUT", url, admin, `{"isActive":true}`, 200)
 	request("PUT", url, user, toggle, 403)
 	set("Link editor", rights.URLEdit)
+	request("PUT", url, user, toggle, 403)
+	request("PUT", url, user, `{"targetUrl":"https://other.example.test"}`, 204)
+	set("Link disabler", rights.URLDisable, rights.URLRead)
+	request("PUT", url, user, `{"isActive":false,"targetUrl":"https://other.example.test"}`, 403)
 	request("PUT", url, user, toggle, 200)
 	request("DELETE", url, user, "", 403)
 	set("Link remover", rights.URLDelete)
@@ -130,10 +137,11 @@ func TestServiceBoundaries(t *testing.T) {
 	request("GET", oldVersion, user, "", 403)
 	request("GET", article+"/revisions", nil, "", 401)
 	request("GET", article+"/revisions", user, "", 403)
+	request("GET", article, user, "", 404)
 	request("PUT", article, user, `{"title":"blocked"}`, 403)
 	set("Publisher", rights.Publish)
-	request("GET", article, user, "", 200)
-	request("GET", article+"/revisions", user, "", 200)
+	request("GET", article, user, "", 404)
+	request("GET", article+"/revisions", user, "", 403)
 	request("PUT", article, user, `{"title":"changed","published_at":1}`, 403)
 	stale, err := site.articleRepo.Current(t.Context(), draft.Id.String())
 	if err != nil {
@@ -150,14 +158,19 @@ func TestServiceBoundaries(t *testing.T) {
 		t.Fatal("stale draft could overwrite a concurrent publication", err)
 	}
 	set("Draft editor", rights.Edit)
+	request("GET", oldVersion, user, "", 403)
+	request("PUT", article, user, `{"title":"changed"}`, 403)
+	request("DELETE", article, user, "", 403)
+	if err := m.Grants.AddRole(ctx, owner, revision, rights.Role{Name: "Publisher and player", Act: []string{rights.ArticleRead, rights.Edit, rights.Publish, rights.Delete, rights.GameCreate}, Wide: []string{rights.ArticleRead, rights.Edit}}); err != nil {
+		t.Fatal(err)
+	}
+	revision++
+	set("Publisher and player")
 	var previous articles.Article
 	if err := json.Unmarshal(request("GET", oldVersion, user, "", 200).Body.Bytes(), &previous); err != nil || previous.PublishedAt != 0 || previous.Rev != draft.Rev {
 		t.Fatal("incorrect history", err)
 	}
 	request("GET", article+"/revisions/999999", user, "", 404)
-	request("PUT", article, user, `{"title":"changed"}`, 403)
-	request("DELETE", article, user, "", 403)
-	set("Editor")
 	request("PUT", article, user, string(stale.Bytes()), 409)
 	request("PUT", article, user, `{"title":"changed"}`, 200)
 	request("DELETE", article, user, "", 200)

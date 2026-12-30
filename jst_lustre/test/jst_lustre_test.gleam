@@ -26,6 +26,7 @@ pub fn model_encoder_and_decoder_test() {
   let model_v1 =
     PersistentModelV1(articles: [
       ArticleV1(
+        owner: "",
         id: "1",
         slug: "test",
         revision: 1,
@@ -39,6 +40,7 @@ pub fn model_encoder_and_decoder_test() {
         draft: None,
       ),
       ArticleV1(
+        owner: "",
         id: "2",
         slug: "test2",
         revision: 1,
@@ -52,6 +54,7 @@ pub fn model_encoder_and_decoder_test() {
         draft: None,
       ),
       ArticleV1(
+        owner: "",
         id: "3",
         slug: "test3",
         revision: 1,
@@ -65,6 +68,7 @@ pub fn model_encoder_and_decoder_test() {
         draft: None,
       ),
       ArticleV1(
+        owner: "",
         id: "4",
         slug: "test4",
         revision: 1,
@@ -108,6 +112,7 @@ pub fn model_encoder_and_decoder_test() {
           // Article 1 - Loaded content
           case a1 {
             ArticleV1(
+              owner: _,
               id:,
               slug:,
               revision:,
@@ -143,6 +148,7 @@ pub fn model_encoder_and_decoder_test() {
           // Article 2 - Errored content
           case a2 {
             ArticleV1(
+              owner: _,
               author:,
               content:,
               draft:,
@@ -172,6 +178,7 @@ pub fn model_encoder_and_decoder_test() {
           // Article 3 - Pending content
           case a3 {
             ArticleV1(
+              owner: _,
               author:,
               content:,
               draft:,
@@ -201,6 +208,7 @@ pub fn model_encoder_and_decoder_test() {
           // Article 4 - NotInitialized content
           case a4 {
             ArticleV1(
+              owner: _,
               author:,
               content:,
               draft:,

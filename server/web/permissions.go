@@ -21,13 +21,13 @@ type Management struct {
 	Grants *access.Store
 }
 
-type permissionLookup func(context.Context, string) (whoAPI.Permissions, error)
+type permissionLookup func(context.Context, string) (whoAPI.Permissions, []string, error)
 
 // Each adapter supplies the resource and the actual command it will dispatch.
 // Neither the browser nor the JWT supplies action names or proof material.
-type authorize func(r *http.Request, resource string, command []byte, actions ...string) error
+type authorize func(r *http.Request, resource []string, command []byte, actions ...string) error
 
-func (m Management) authorize(r *http.Request, resource string, command []byte, actions ...string) error {
+func (m Management) authorize(r *http.Request, resource []string, command []byte, actions ...string) error {
 	id := userIDFromRequest(r)
 	exp, _ := r.Context().Value(sessionExpiryKey{}).(int64)
 	if id == "" || id == access.GameGuest || id == access.ChatGuest || exp <= time.Now().Unix() || m.Users == nil || !m.Users.Active(r.Context(), id) {
@@ -37,7 +37,18 @@ func (m Management) authorize(r *http.Request, resource string, command []byte, 
 	return m.Grants.Authorize(r.Context(), caller, resource, command, actions...)
 }
 
-func (check authorize) require(w http.ResponseWriter, r *http.Request, resource string, command []byte, actions ...string) bool {
+// Only game and chat session handlers can select a guest subject. An
+// authenticated or expired login must never acquire fallback permissions.
+func (m Management) authorizeGuest(r *http.Request, subject string, path []string, data []byte, actions ...string) error {
+	now := time.Now().Unix()
+	if now <= 0 || (subject != access.GameGuest && subject != access.ChatGuest) || userIDFromRequest(r) != "" || hasLoginCookie(r) {
+		return rights.ErrDenied
+	}
+	guest := opgrant.Principal{SubjectID: subject, SessionExpiresAt: uint64(now) + opgrant.MaxAgeSeconds}
+	return m.Grants.Authorize(r.Context(), guest, path, data, actions...)
+}
+
+func (check authorize) require(w http.ResponseWriter, r *http.Request, resource []string, command []byte, actions ...string) bool {
 	if userIDFromRequest(r) == "" {
 		http.Error(w, "Sign in required.", http.StatusUnauthorized)
 		return false
@@ -49,35 +60,37 @@ func (check authorize) require(w http.ResponseWriter, r *http.Request, resource 
 	return true
 }
 
-func (m Management) permissions(ctx context.Context, id string) (whoAPI.Permissions, error) {
+func (m Management) permissions(ctx context.Context, id string) (whoAPI.Permissions, []string, error) {
 	if m.Grants == nil {
-		return whoAPI.Permissions{}, nil
+		return whoAPI.Permissions{}, nil, nil
 	}
 	if m.Users == nil || id == access.GameGuest || id == access.ChatGuest || !m.Users.Active(ctx, id) {
-		return nil, rights.ErrDenied
+		return nil, nil, rights.ErrDenied
 	}
-	actions, err := m.Grants.Permissions(ctx, id)
+	actions, wide, err := m.Grants.Hints(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	out := make(whoAPI.Permissions, len(actions))
 	for i, p := range actions {
 		out[i] = whoAPI.Permission(p)
 	}
-	return out, nil
+	return out, wide, nil
 }
 
 // Discard embedded JWT permissions even for sessions minted before Scion.
 func (lookup permissionLookup) current(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		privateDataHeaders(w)
 		u, ok := r.Context().Value(who.ContextKey).(whoAPI.User)
 		if ok {
-			permissions, err := lookup(r.Context(), u.ID)
+			permissions, wide, err := lookup(r.Context(), u.ID)
 			if err != nil {
 				accessError(w, err)
 				return
 			}
 			u.Permissions = permissions
+			u.Wide = wide
 			r = r.WithContext(context.WithValue(r.Context(), who.ContextKey, u))
 		}
 		next.ServeHTTP(w, r)

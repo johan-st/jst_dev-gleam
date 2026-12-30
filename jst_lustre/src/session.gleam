@@ -17,7 +17,12 @@ pub type Session {
 }
 
 pub opaque type SessionAuthenticated {
-  SessionAuthenticated(subject: String, expiry: Int, permissions: List(String))
+  SessionAuthenticated(
+    subject: String,
+    expiry: Int,
+    permissions: List(String),
+    wide: List(String),
+  )
 }
 
 // API -------------------------------------------------------------------------
@@ -26,7 +31,7 @@ pub fn permissions(session: Session) -> List(String) {
   case session {
     Pending -> []
     Unauthenticated -> []
-    Authenticated(SessionAuthenticated(_, _, permissions)) -> permissions
+    Authenticated(SessionAuthenticated(_, _, permissions, _)) -> permissions
   }
 }
 
@@ -40,7 +45,7 @@ pub fn subject(session: Session) -> Option(String) {
   case session {
     Pending -> None
     Unauthenticated -> None
-    Authenticated(SessionAuthenticated(subject, _, _)) -> Some(subject)
+    Authenticated(SessionAuthenticated(subject, _, _, _)) -> Some(subject)
   }
 }
 
@@ -135,7 +140,7 @@ fn set_timeout(callback: fn() -> Nil, delay: Int) -> Nil
 
 pub fn expiry(session: Session) -> Option(Int) {
   case session {
-    Authenticated(SessionAuthenticated(_, expiry, _)) -> Some(expiry)
+    Authenticated(SessionAuthenticated(_, expiry, _, _)) -> Some(expiry)
     _ -> None
   }
 }
@@ -176,5 +181,20 @@ pub fn authenticated_decoder() -> Decoder(SessionAuthenticated) {
   use subject <- decode.field("subject", decode.string)
   use expires_at <- decode.field("expiresAt", decode.int)
   use permissions <- decode.field("permissions", decode.list(decode.string))
-  decode.success(SessionAuthenticated(subject, expires_at, permissions))
+  use wide <- decode.optional_field("wide", [], decode.list(decode.string))
+  decode.success(SessionAuthenticated(subject, expires_at, permissions, wide))
+}
+
+/// Broad acting hints are for rendering only. The server verifies each path.
+pub fn wide(session: Session) -> List(String) {
+  case session {
+    Authenticated(s) -> s.wide
+    _ -> []
+  }
+}
+
+/// Does this account have the requested action on this owner's resource?
+pub fn allowed(session: Session, owner: String, key: String) -> Bool {
+  permission_any(session, [key])
+  && { subject(session) == Some(owner) || list.contains(wide(session), key) }
 }

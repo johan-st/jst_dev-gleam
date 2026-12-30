@@ -22,6 +22,12 @@ fn message(p: chat.Post) -> Element(chat.Msg) {
     [
       ui.help_text(who <> " · " <> chat.clock(p.at)),
       ui.notice(p.text, color, False, None),
+      ui.button_on_click(
+        "Report message",
+        ui.ColorNeutral,
+        ui.ButtonStateNormal,
+        chat.Report(p.seq),
+      ),
     ],
   )
 }
@@ -99,6 +105,16 @@ fn conversation(m: chat.Model, r: chat.Room) -> Element(chat.Msg) {
           False -> element.none()
         },
         ui.help_text("Showing up to 50 messages from the last seven days."),
+        case r.status {
+          "closed" -> element.none()
+          _ ->
+            ui.button_on_click(
+              "Report room",
+              ui.ColorNeutral,
+              state,
+              chat.Report(""),
+            )
+        },
       ])
   }
 }

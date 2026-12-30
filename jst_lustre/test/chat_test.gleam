@@ -61,3 +61,16 @@ pub fn claimed_request_disappears_test() {
   let list = chat.receive(list, "{\"kind\":\"remove\",\"id\":\"a\"}")
   list.rooms |> should.equal([])
 }
+
+pub fn moderation_replaces_room_messages_test() {
+  let m = chat.init("a") |> chat.receive(ready) |> chat.receive(reply)
+  let html = chat_room.view(m) |> element.fragment |> element.to_string
+  string.contains(html, "Report room") |> should.be_true
+  string.contains(html, "Report message") |> should.be_true
+  let m =
+    chat.receive(
+      m,
+      "{\"kind\":\"update\",\"reset\":true,\"rooms\":[{\"id\":\"a\",\"status\":\"open\",\"name\":\"Guest\"}]}",
+    )
+  m.posts |> should.equal([])
+}

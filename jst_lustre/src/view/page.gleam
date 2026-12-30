@@ -197,7 +197,8 @@ pub fn from_route(
         Ok(article) -> PageArticle(article, session)
         Error(_) ->
           case articles.state {
-            sync.InSync -> PageError(ArticleNotFound(slug, dict.keys(articles.data)))
+            sync.InSync ->
+              PageError(ArticleNotFound(slug, dict.keys(articles.data)))
             sync.KVError(error) -> PageError(Other(error))
             _ -> Loading(route)
           }
@@ -220,7 +221,8 @@ pub fn from_route(
       }
     }
     routes.About -> PageAbout
-    routes.DjotDemo -> signed_in(session, route, "open the Djot demo", PageDjotDemo)
+    routes.DjotDemo ->
+      signed_in(session, route, "open the Djot demo", PageDjotDemo)
     routes.UrlShortIndex -> PageUrlShortIndex(kv_url)
     routes.UrlShortInfo(short) -> {
       use auth <- signed_in(session, route, "view short URL details")
@@ -240,7 +242,8 @@ pub fn from_route(
       PageAccess(tab)
     }
     routes.Join -> PageJoin
-    routes.Profile -> signed_in(session, route, "view your profile", PageProfile)
+    routes.Profile ->
+      signed_in(session, route, "view your profile", PageProfile)
     routes.Debug -> PageDebug
     routes.Dashboard(query) -> {
       use _ <- signed_in(session, route, "view Phos traces")
@@ -268,7 +271,7 @@ fn signed_in(
 pub fn get_available_slugs(articles: List(Article)) -> List(String) {
   list.map(articles, fn(article) {
     case article {
-      article.ArticleV1(_, slug, _, _, _, _, _, _, _, _, _) -> slug
+      article.ArticleV1(_, slug, _, _, _, _, _, _, _, _, _, _) -> slug
     }
   })
 }
@@ -280,7 +283,7 @@ fn find_article_by_slug(
 ) -> Result(Article, Nil) {
   list.find(articles, fn(article) {
     case article {
-      article.ArticleV1(_, article_slug, _, _, _, _, _, _, _, _, _) ->
+      article.ArticleV1(_, article_slug, _, _, _, _, _, _, _, _, _, _) ->
         article_slug == slug
     }
   })
@@ -293,7 +296,7 @@ fn find_article_by_id(
 ) -> Result(Article, Nil) {
   list.find(articles, fn(article) {
     case article {
-      article.ArticleV1(article_id, _, _, _, _, _, _, _, _, _, _) ->
+      article.ArticleV1(article_id, _, _, _, _, _, _, _, _, _, _, _) ->
         article_id == id_string
     }
   })

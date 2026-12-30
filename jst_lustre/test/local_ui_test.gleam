@@ -19,7 +19,7 @@ import view/page/url_list
 fn url_actions() {
   let assert Ok(auth) =
     json.parse(
-      "{\"subject\":\"tester\",\"expiresAt\":1900000000,\"permissions\":[\"urls.delete\"]}",
+      "{\"subject\":\"tester\",\"expiresAt\":1900000000,\"permissions\":[\"url.delete\"]}",
       session.session_decoder(),
     )
   url_list.Callbacks(
@@ -73,6 +73,7 @@ pub fn only_the_selected_link_shows_a_delete_confirmation_test() {
       0,
       0,
       True,
+      False,
     )
   let render = fn(id) {
     url_list.details(url, url_actions(), None, Some(#(id, Nil)))
@@ -157,7 +158,7 @@ pub fn protected_links_retain_the_route_when_signed_out_test() {
 pub fn direct_editor_waits_for_data_and_preserves_input_test() {
   let assert Ok(auth) =
     json.parse(
-      "{\"subject\":\"tester\",\"expiresAt\":1900000000,\"permissions\":[\"articles.edit\"]}",
+      "{\"subject\":\"tester\",\"expiresAt\":1900000000,\"permissions\":[\"article.edit\"]}",
       session.session_decoder(),
     )
   let #(articles, urls) = empty_projections()

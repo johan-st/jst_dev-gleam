@@ -91,11 +91,14 @@ func TestPhosHTTPToNATS(t *testing.T) {
 		path, header, pattern, op string
 		status                    int
 	}{
-		{"/api/url?createdBy=private", "00-" + traceID + "-" + parentID + "-01", "GET /api/url", "list", 200},
+		{"/api/url", "00-" + traceID + "-" + parentID + "-01", "POST /api/url", "create", 201},
 		{"/api/url/private", "private", "GET /api/url/{id}", "get", 404},
 	} {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		if tc.op == "create" {
+			r = httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(`{"shortCode":"trace","targetUrl":"https://private.example"}`))
+		}
 		r.Header.Set("traceparent", tc.header)
 		r.Header.Set("tracestate", "vendor=private")
 		r.Header.Set("Cookie", "token=private")
@@ -138,7 +141,7 @@ func TestPhosHTTPToNATS(t *testing.T) {
 		if len(root.Attrs) != 1 || root.Attrs[0].Key != "http.response.status_code" || root.Attrs[0].Value != tc.status {
 			t.Fatalf("incorrect status: %+v", root)
 		}
-		if tc.status == 200 {
+		if tc.status == 201 {
 			if id != traceID || root.ParentID != parentID || root.Failed || client.Failed || consumer.Failed {
 				t.Fatalf("unexpected success trace: %+v", got)
 			}

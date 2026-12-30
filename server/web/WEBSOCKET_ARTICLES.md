@@ -22,7 +22,7 @@ On reconnect, send the last applied cursor on `article_watch`. The server coales
 
 ## Visibility
 
-Publication requires `published_at > 0`. Scion acting authority for `articles.edit` **or** `articles.publish` permits drafts and all retained history. This rule covers HTTP, focused feeds and the older `kv_sub` protocol. Delegation by itself grants no read access. The server checks again before sending private batches, periodically and at session expiry. A 1008 close signals a session change.
+Publication requires `published_at > 0`. Drafts and retained history require **article.read** on the owner’s article. **Use** covers the reader’s own drafts. **Manage** covers all owners, including unowned legacy drafts. Each scope has a separate replay cursor and snapshot. This rule covers HTTP, focused feeds and the older `kv_sub` protocol. Delegation by itself grants no read access. The server checks again before sending private batches, periodically and at session expiry. A 1008 close signals a session change.
 
 ## Connection
 

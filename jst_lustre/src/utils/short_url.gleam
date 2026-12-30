@@ -20,6 +20,7 @@ pub type ShortUrl {
     updated_at: Int,
     access_count: Int,
     is_active: Bool,
+    suspended: Bool,
   )
 }
 
@@ -51,7 +52,9 @@ pub fn decoder() -> Decoder(ShortUrl) {
   use updated_at <- decode.field("updatedAt", decode.int)
   use access_count <- decode.field("accessCount", decode.int)
   use is_active <- decode.field("isActive", decode.bool)
+  use suspended <- decode.optional_field("suspended", False, decode.bool)
   decode.success(ShortUrl(
+    suspended:,
     id: id,
     short_code: short_code,
     target_url: target_url,
@@ -105,6 +108,7 @@ pub fn create_short_url(
   msg,
   base_uri: Uri,
   req: ShortUrlCreateRequest,
+  owner: String,
 ) -> Effect(msg) {
   let body =
     encode_short_url_create_request(req)
@@ -113,6 +117,7 @@ pub fn create_short_url(
   request.new()
   |> request.set_method(gleam_http.Post)
   |> request.set_path("/api/url")
+  |> request.set_query([#("owner", owner)])
   |> request.set_body(body)
   |> add_base_uri(base_uri)
   |> http.send(http.expect_json(decoder(), msg))

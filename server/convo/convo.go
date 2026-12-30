@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -195,6 +196,89 @@ func (s *Store) Close(ctx context.Context, id, user string) error {
 	}
 	r.Closed = true
 	return s.metadata(ctx, id, r.Room, r.Version)
+}
+
+// Only retained messages in the current window may be reported or hidden.
+// Keep report metadata bounded and never write message text to metadata.
+func retained(posts []api.Message, seq uint64) bool {
+	return slices.ContainsFunc(posts, func(p api.Message) bool { return p.Seq == seq && p.At.Add(api.Retention).After(time.Now()) })
+}
+
+// Report flags a room (zero) or one visible post by its server sequence.
+func (s *Store) Report(ctx context.Context, id, user string, seq uint64) error {
+	r, err := s.Read(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !r.Member(user) {
+		return api.ErrDenied
+	}
+	if seq == 0 {
+		if r.Closed {
+			return api.ErrDenied
+		}
+		if r.Reported {
+			return nil
+		}
+		r.Reported = true
+	} else {
+		if !retained(r.Posts, seq) || slices.Contains(r.Hidden, seq) {
+			return api.ErrDenied
+		}
+		if slices.Contains(r.Flagged, seq) {
+			return nil
+		}
+		r.Flagged = append(slices.Clone(r.Flagged), seq)
+	}
+	return s.saveReports(ctx, r)
+}
+
+// Moderate closes a reported room (zero) or hides one reported post.
+// Authorization to use this moderation operation is checked by the gateway.
+func (s *Store) Moderate(ctx context.Context, id string, seq uint64) error {
+	r, err := s.Read(ctx, id)
+	if err != nil {
+		return err
+	}
+	if seq == 0 {
+		if !r.Reported || r.Closed {
+			return api.ErrDenied
+		}
+		r.Closed = true
+	} else {
+		if !retained(r.Posts, seq) || !slices.Contains(r.Flagged, seq) {
+			return api.ErrDenied
+		}
+		r.Hidden = append(slices.Clone(r.Hidden), seq)
+	}
+	return s.saveReports(ctx, r)
+}
+
+func (s *Store) saveReports(ctx context.Context, r api.State) error {
+	r.Hidden = slices.DeleteFunc(slices.Clone(r.Hidden), func(seq uint64) bool { return !retained(r.Posts, seq) })
+	r.Flagged = slices.DeleteFunc(slices.Clone(r.Flagged), func(seq uint64) bool { return !retained(r.Posts, seq) || slices.Contains(r.Hidden, seq) })
+	return s.metadata(ctx, r.ID, r.Room, r.Version)
+}
+
+// Reports returns identifiers only. No private room names, participants,
+// or message contents are copied into the moderation queue.
+func (s *Store) Reports(ctx context.Context, rooms, messages bool) ([]api.Report, error) {
+	reports := []api.Report{}
+	err := s.rooms.Read(ctx, 0, func(d directory, _ uint64) {
+		for _, r := range d.rooms {
+			if rooms && r.Reported && !r.Closed {
+				reports = append(reports, api.Report{Room: r.ID})
+			}
+			if messages {
+				for _, seq := range r.Flagged {
+					if retained(r.Posts, seq) {
+						reports = append(reports, api.Report{Room: r.ID, Message: strconv.FormatUint(seq, 10)})
+					}
+				}
+			}
+		}
+	})
+	return reports, err
 }
 
 func (s *Store) metadata(ctx context.Context, id string, r api.Room, prev uint64) error {

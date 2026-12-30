@@ -52,7 +52,7 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 	defer svc.Stop()
 	group := svc.AddGroup(api.Group, micro.WithGroupQueueGroup(api.Group))
-	for _, op := range []string{api.Create, api.Join, api.Move, api.Rematch, api.Get} {
+	for _, op := range []string{api.Create, api.Join, api.Move, api.Rematch, api.Get, api.Report, api.Close, api.RevokeLinks} {
 		handler := micro.HandlerFunc(func(msg micro.Request) {
 			requestCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 			defer cancel()
@@ -97,6 +97,9 @@ func matches(hash, other string) bool {
 }
 
 func (r room) view(req api.Request) api.Response {
+	if r.Terminated {
+		return api.Response{Error: "room closed"}
+	}
 	round := req.Round
 	if round == 0 {
 		round = r.round()
@@ -111,6 +114,7 @@ func (r room) view(req api.Request) api.Response {
 	view := &api.View{
 		Round:        round,
 		CurrentRound: r.round(),
+		LinksRevoked: r.Creation.WatchHash == "",
 		Host:         r.Creation.Player == req.Principal,
 		Role:         string(role),
 		Ready:        r.Opponent != "",
@@ -194,6 +198,26 @@ func (r room) decide(op string, req api.Request) (event, string) {
 			InviteHash: req.InviteHash,
 			WatchHash:  req.WatchHash,
 		}, ""
+	}
+	if r.Terminated {
+		return event{}, "room closed"
+	}
+	switch op {
+	case api.Report:
+		if req.Principal != r.Creation.Player && req.Principal != r.Opponent {
+			return event{}, "private game"
+		}
+		if r.Reported {
+			return event{}, ""
+		}
+		return event{Kind: reported, Player: req.Principal}, ""
+	case api.Close:
+		if !r.Reported {
+			return event{}, "not reported"
+		}
+		return event{Kind: terminated, Player: req.Principal}, ""
+	case api.RevokeLinks:
+		return event{Kind: linksRevoked, Player: req.Principal}, ""
 	}
 	if op == api.Join {
 		if !matches(r.Creation.InviteHash, req.InviteHash) {
@@ -312,7 +336,7 @@ func (s *Service) execute(ctx context.Context, op string, req api.Request) (api.
 				return nil, nil
 			}
 			// Bind a guest seat only on its first signed-in command.
-			if current.State.NotifyUsers[e.Player] == "" {
+			if (op == api.Create || op == api.Join || op == api.Move || op == api.Rematch) && current.State.NotifyUsers[e.Player] == "" {
 				e.NotifyUserID = req.UserID
 			}
 			e.Previous = current.Version

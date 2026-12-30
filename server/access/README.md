@@ -8,13 +8,12 @@ On first setup, include `github.com/johan-st/scion` in `GOPRIVATE`.
 
 1. Open [the local app](http://127.0.0.1:18409/) and sign in with `johan-st` and `local-sample-only`.
 2. Select **Users & roles** in the account menu. Open **Actions** to search by name or permission key. Expand **Role templates** to compare roles. Edit grants under **People** and create templates under **Roles**.
-3. Create a role with **Act** on Invite people and **Delegate** on all the actions shown in the Author template.
-4. Invite a test email with that role. Open the link in a private window, register and sign in there.
-   This person can invite an Author. They cannot edit articles or invite an Admin.
-5. Assign **No role** to the new user. Their next protected request is denied.
-   A previously issued invitation also stops working.
+3. Open **Roles → New role**. Expand **URLs**, select **Manage** for **Disable links**, and open **Review Scion grants**. Only `url.disable` should have the broader `url.*` scope. The other five URL actions stay personal.
+4. Save the role and invite a test email with it. Redeem the link in a private window. The user can disable links for any owner and has no delegation. To browse other people's links in the UI they also need **Manage** on **View link details**.
+5. Assign **No role** to the new user. Their next protected request is denied. A previously issued invitation from that user also stops working.
 
-The review runs a temporary in-process JetStream server, Who, short links, Hnefatafl, [chat](../../CHAT_REQUEST_FEATURE.md) and the actual web handlers.
+The review runs a temporary in-process JetStream server, Who, short links, Hnefatafl and the actual web handlers.
+It acknowledges chat and notification requests locally without contacting the operator.
 It keeps no production credentials or data. It has no Phos upstream. Stop with Ctrl+C
 or let it exit after two hours. Each run starts with only the local administrator.
 For a quick repeatable check from `server`, run `go test ./access ./web -run 'Test(OperationGrants|OfflineUpgrade|ServiceBoundaries|UserManagement|SingleUse)'`.
@@ -22,31 +21,23 @@ The complete suite is `go test ./...`. Run `gleam test` from `jst_lustre`.
 
 ## How it works
 
-Who authenticates the account. Scion is the only permission authority. Each user can have one named role. A role is a template for
-a signed Scion grant. Act permits an operation. Delegate permits granting the operation
-to someone else, including its delegation. Assigning a role also requires `users.manage`.
-Creating an invitation requires `users.invite`. Defining templates requires `roles.manage`.
+Who supplies the subject. [The service catalog](catalog.go) defines the allowed actions and resource templates. The server sends the same catalog to Lustre and resolves each selected template using the recipient’s immutable Who ID. For example, the action is always `url.disable`. Personal access uses `url.{subject}.*` and cross-owner access uses `url.*`. The operation targets the stored owner's link, such as `["url", "u42", "L7"]`. The suffix `.*` means the path and its descendants. Scion receives separate path segments and a subtree flag.
 
-| Preset | Actions | Delegation |
-| --- | --- | --- |
-| Admin | All 25 actions | All 25 actions |
-| Editor | Member plus create, edit, publish and delete articles | None |
-| Author | Member plus create and edit drafts | None |
-| Observer | Member plus view Phos | None |
-| Member | Own profile and links, all Hnefatafl actions, request, read, send and close chats | None |
+**User** is the only built-in role and the default for new invitations. It includes all 23 **Use** actions in eight scoped grants. **Manage** and **Delegate** start off. Phos requires an explicit grant. You can create custom roles for other combinations.
 
-These are the presets for a new realm. A custom role contains exactly the actions
-and delegations you select. It does not inherit Member. Selecting **No role**
-removes the account's grant.
-The bootstrap administrator cannot change someone else's profile, edit their links,
-claim a seat without an invitation or play out of turn.
+| Control | What it grants |
+| --- | --- |
+| **Use** | Everyday actions, such as disabling your own links. |
+| **Manage** | Management actions or a wider scope, such as disabling links for any owner. The service checkbox also selects **Use**. Clearing **Manage** leaves the **Use** selections in place. |
+| **Delegate** | Permission to pass on the selected rights, including delegation itself. This is separate from performing the action. |
 
-Creating a new role and assigning it explicitly prevents silent changes to existing
-assignments. Unused custom roles can be removed. No one can edit their own role or
-the bootstrap assignment through the website. Scion checks the grant chain again
-on the next operation. Phos, chat and Hnefatafl streams recheck every 10 seconds and
-close at account session expiry. UI hints refresh
-on session refresh or reload. The JWT and older Who permissions are never authoritative.
+Expand a service to select individual **Use** and **Manage** scopes. Open **Advanced · Delegate** to choose which rights the role can pass on. Assignments, invitations and role creation also require their respective management actions.
+
+The **bootstrap operator** receives all 38 actions with ten wider scopes and explicit delegation of all 38 actions directly from the offline root. The protected account has no assignable role.
+
+The editor sends selected **Use** and **Manage** actions as `act` keys. When an action offers both scopes, `wide` selects **Manage**. The `delegate` keys are independent. The server rejects unknown or duplicate keys and invalid combinations. Empty assignments explicitly remove access. Each custom template contains only its saved selections.
+
+An assignment has one version and a set of signed grant IDs. Group actions by identical resolved scope. Sign delegations separately. Replacing a role revokes the old set and issues the new set in one conditional write. A failure leaves the old assignment intact. An invitation binds its issuer's assignment version and immutable role. Redemption rechecks authority against the new subject. The website blocks self-assignment and changes to the bootstrap account.
 
 ## Trust boundary
 
@@ -70,10 +61,7 @@ compare-and-set on the authority record. Operation grants cannot change that gra
 
 ## What the Actions tab shows
 
-The list comes from [Catalog](scion.go). Each action shows your effective Act
-and Delegate rights in the current projection. With `users.manage` you also see the usernames
-of current Who accounts that can act or delegate. The server evaluates these
-rights against one Scion snapshot. Expanding a role shows the template, which
+The list comes from [Catalog](catalog.go). Each action lists its available **Use**, **Manage** and **Delegate** scopes. The **Access** column labels the effective scope as **Use** or **Manage**. The **Delegate** column shows the scope a person can pass on. With `user.read` you also see the usernames of other accounts with these permissions. The server evaluates these rights against one Scion snapshot. Expanding a role shows the template, which
 can still exist after the grant supporting a person's access is revoked.
 The table cannot grant access.
 
@@ -96,42 +84,65 @@ current view, including on revision conflict. The invitation secret appears
 only in the response that created it. The public redemption form submits to
 `/join/accept` and removes the invitation fragment from the address bar.
 
-| Action | Server enforcement |
-| --- | --- |
-| `articles.create` | Create a draft. |
-| `articles.edit` | Change draft content. Changing published content also requires `articles.publish`. |
-| `articles.publish` | Publish or unpublish without changing content. |
-| `articles.delete` | Delete a draft or published article. |
-| `chat.close` | End an open chat you belong to. |
-| `chat.read` | Read your rooms and open a live chat connection. Required for all chat commands. |
-| `chat.request` | Request a private chat. |
-| `chat.respond` | See a waiting request and claim its single responder seat. Only a member sees the private messages. |
-| `chat.send` | Send messages and typing pulses in an open room. |
-| `hnefatafl.create` | Create a game using the browser's game session. |
-| `hnefatafl.join` | Claim a seat with a player invitation. |
-| `hnefatafl.live` | Open the board or replay and acknowledge opposing moves. Each acknowledgement is checked. |
-| `hnefatafl.move` | Submit a legal move on the player's turn. |
-| `hnefatafl.rematch` | Respond to or offer a rematch as a player. |
-| `hnefatafl.watch` | Redeem a spectator invitation. Viewing the board also requires live access. |
-| `phos.view` | Open the dashboard and read protected Phos endpoints and streams. |
-| `profile.read` | Read your own profile. |
-| `profile.edit` | Change your own username or email. Combined with profile.read, view and change your personal notification topic and send tests. |
-| `profile.password` | Change your own password with the current password. A mixed update also requires edit. |
-| `roles.manage` | Define and remove unused custom templates within the caller's delegation rights. |
-| `urls.create` | Create a link owned by your account. |
-| `urls.edit` | Update a short link you own. |
-| `urls.delete` | Delete a short link you own. |
-| `users.invite` | Issue an invitation within the caller's delegation rights and revoke an invitation they issued. Acceptance rechecks the issuer. |
-| `users.manage` | List accounts and effective rights, change another eligible user's role and cancel invitations. Role changes also require authority over the affected grants. |
+## Scope dictionary
 
-## Public and guest access
+The seven services have **38 distinct Scion actions**. The editor offers **23 Use**, **25 Manage** and **38 Delegate** choices. Ten actions offer both **Use** and **Manage** scopes. Selecting **Manage** for a service includes its **Use** actions. A dash means there is no additional choice in that column.
 
-- Login, session refresh, logout and chat or game cookie creation establish or end identity.
-- Signed-out [Hnefatafl](../web/games.go) sessions use a root-issued guest grant containing only the six game actions. Each command binds the game session hash. The Actions tab lists guest access separately. Signed-in accounts always use their own grants. Removing an account's game rights does not ban that person from playing signed out.
-- The public link API still accepts anonymous creation, always with an empty owner. Only the server can set an account owner. Ownerless links cannot be edited or deleted via an account. List, get and redirect stay public.
-- Signed-out [chat sessions](../web/chat.go) get a separate Scion guest grant for requesting, reading, sending and closing their conversations. The browser's random session identifies its membership. Only a person with `chat.respond` can answer a request.
-- Published articles and the public contact form allow guests. Drafts and article history require `articles.edit` or `articles.publish`. The [WebSocket bridge](../web/socket.go) filters article updates by that same audience. Chat uses a separate socket.
-- Personal notification settings and tests require both `profile.read` and `profile.edit` on your own account. Who keeps the topic private.
+Read each row as **Who subject → action → resource**. The server replaces `{subject}` with the recipient's ID. A suffix of `.*` includes the named collection and its descendants. Each **Delegate** choice allows passing on that action within its listed scope, independently of **Use** and **Manage**.
+
+| Service | Action | Use | Manage | Delegate |
+| --- | --- | --- | --- | --- |
+| Blog | `article.create` | `article.{subject}.*` | `article.*` | `article.*` |
+| Blog | `article.read` | `article.{subject}.*` | `article.*` | `article.*` |
+| Blog | `article.edit` | `article.{subject}.*` | `article.*` | `article.*` |
+| Blog | `article.publish` | — | `article.*` | `article.*` |
+| Blog | `article.delete` | — | `article.*` | `article.*` |
+| Games | `hnefatafl.create` | `game.hnefatafl.*` | — | `game.hnefatafl.*` |
+| Games | `hnefatafl.join` | `game.hnefatafl.*` | — | `game.hnefatafl.*` |
+| Games | `hnefatafl.live` | `game.hnefatafl.*` | — | `game.hnefatafl.*` |
+| Games | `hnefatafl.move` | `game.hnefatafl.*` | — | `game.hnefatafl.*` |
+| Games | `hnefatafl.rematch` | `game.hnefatafl.*` | — | `game.hnefatafl.*` |
+| Games | `hnefatafl.watch` | `game.hnefatafl.*` | — | `game.hnefatafl.*` |
+| Games | `hnefatafl.close` | — | `game.hnefatafl.*` | `game.hnefatafl.*` |
+| Games | `hnefatafl.revoke_links` | — | `game.hnefatafl.*` | `game.hnefatafl.*` |
+| URLs | `url.create` | `url.{subject}.*` | `url.*` | `url.*` |
+| URLs | `url.read` | `url.{subject}.*` | `url.*` | `url.*` |
+| URLs | `url.edit` | `url.{subject}.*` | `url.*` | `url.*` |
+| URLs | `url.disable` | `url.{subject}.*` | `url.*` | `url.*` |
+| URLs | `url.restore` | `url.{subject}.*` | `url.*` | `url.*` |
+| URLs | `url.delete` | `url.{subject}.*` | `url.*` | `url.*` |
+| Chat | `chat.request` | `chat.request.{subject}.*` | — | `chat.request.*` |
+| Chat | `chat.read` | `chat.room.*` | — | `chat.room.*` |
+| Chat | `chat.send` | `chat.room.*` | — | `chat.room.*` |
+| Chat | `chat.hide` | — | `chat.room.*` | `chat.room.*` |
+| Chat | `chat.respond` | — | `chat.room.*` | `chat.room.*` |
+| Chat | `chat.close` | `chat.room.{subject}.*` | `chat.room.*` | `chat.room.*` |
+| Account | `profile.read` | `profile.{subject}` | — | `profile.*` |
+| Account | `profile.edit` | `profile.{subject}` | — | `profile.*` |
+| Account | `profile.password` | `profile.{subject}` | — | `profile.*` |
+| Account | `user.read` | — | `user.*` | `user.*` |
+| Account | `user.assign` | — | `user.*` | `user.*` |
+| Account | `invitation.create` | — | `invitation.*` | `invitation.*` |
+| Account | `invitation.revoke` | — | `invitation.*` | `invitation.*` |
+| Account | `role.read` | — | `role.*` | `role.*` |
+| Account | `role.create` | — | `role.*` | `role.*` |
+| Account | `role.delete` | — | `role.*` | `role.*` |
+| Notifications | `notification.send` | `notification.contact` | — | `notification.contact` |
+| Notifications | `notification.configure` | — | `notification.contact` | `notification.contact` |
+| Phos | `phos.view` | — | `phos.*` | `phos.*` |
+
+## Resource checks and public access
+
+- **Blog** uses `article.<owner>.<id>`. Published posts are public. Drafts and history require **article.read**. HTTP lists, focused articles and both WebSocket protocols use the same scope. Live cursors are specific to public readers, a single owner or all owners. An unowned legacy article uses the reserved `legacy` owner. Editing published text requires both edit and publish. Creating a draft checks the owner collection.
+- **Games** use `game.hnefatafl.<id>`. The service checks invitations, player seats, moves and rematches. Only a player may report a game. Moderators can close reported games and revoke links without joining. Signed-out players have a separate six-action game principal.
+- **URLs** use `url.<owner>.<id>`. The server binds creation to the signed-in actor. For links and articles, a cross-owner creator can specify an active Who ID with `?owner=`. Both IDs are recorded. The public link API still allows anonymous creation in the guest namespace. Redirects require owner activation and no moderator hold. Owners cannot edit, delete or recycle a held link. Lists, details and socket updates require scoped read access.
+- **Chat** uses `chat.request.<subject>.<id>` for requests and `chat.room.<id>` for messages. Reading requires `chat.read`. Requesting, joining as a responder and sending also require the corresponding action. Responders see a waiting request's name before joining, and only participants see private history. Participants can report a room or post with read access. They can close their own conversation with `chat.close` on `chat.room.<subject>.<id>`. Closing stops writes while retained history stays readable. Guest chat sessions have four **Use** actions and a separate room-bound browser identity. They cannot answer requests or moderate.
+- **Chat moderation** lists only reported IDs. Closing a reported conversation checks `chat.close` on `chat.room.reported.<id>`. Hiding a reported post checks `chat.hide` on `chat.room.reported.<id>.message.<sequence>`. Neither action lets a moderator read private messages.
+- **Account** profile actions match exactly one subject. Password changes also require the current password. The directory uses `user`, `role` and `invitation` collections, with an additional target segment for assignment, deletion or revocation.
+- **Notifications** target the contact inbox. Who stores personal notification settings privately. Settings and test delivery require both `profile.read` and `profile.edit` on `profile.{subject}`. The guest contact policy is separate. Pausing the inbox blocks both signed-in and anonymous contact submissions.
+- **Phos** uses dashboard, trace and live stream resources. Phos and game streams recheck authorizations and close at session expiry.
+
+An authenticated denial never falls back to guest privileges. The socket writer filters private records. The browser refreshes session hints when authority changes and clears protected data on a scope change or logout.
 
 Invitations are bearer links bound to an email string. Share them privately through a
 trusted channel. The app does not send mail or independently verify mailbox ownership.
@@ -154,17 +165,21 @@ go run ./cmd/scion-bootstrap -server "$NATS_URL" -creds "$NATS_CREDS" -id "$WHO_
 
 The operator command verifies the ID and expected username before initializing
 `jst_access`. A second bootstrap refuses to overwrite the bucket. Renaming a user
-does not transfer their grant. Scion root may only delegate. The root-signed Admin
-grant explicitly contains both lists.
+does not transfer their grant. The offline root signs separate acting and delegation grants for the bootstrap operator.
 
-For an existing eight- or twenty-action realm, back up the bucket first and run the same
-operator command with `-upgrade` before switching web instances. This requires
-the original root, matching Who ID and protected admin assignment. The new
-grant adds the missing actions and delegation for that ID, installs missing guest
-grants and updates unused presets in one conditional write. A repeat is a no-op.
-Assigned or promised presets retain their previous permissions. Review those
-roles explicitly. If a second Admin or a pending Admin invitation exists the
-upgrade stops without writing. The web server never provisions missing rights.
+### Upgrading an existing realm
+
+Stop old web instances and back up the full `jst_access` bucket with its sequence numbers. Use the same keys, bootstrap ID and username as the original installation. From `server` run
+
+```sh
+go run ./cmd/scion-bootstrap -upgrade -server "$NATS_URL" -creds "$NATS_CREDS" -id "$WHO_UUID" -username johan-st
+```
+
+[Upgrade](upgrade.go) verifies the root and bootstrap assignment. For older realms with 8, 20 or 25 actions, it translates the action keys, revokes realm-wide grants and reissues scoped sets with their original issuers. Legacy article editors retain broad draft editing. Editors and publishers keep access to all drafts and history. Create-only grants and delegations stay create-only. Link edits become personal edit, disable and restore. For scoped realms on schema 2, the existing signed grants stay intact.
+
+The upgrade to schema 3 removes the previous templates, including custom ones. An assignment or pending invitation with exactly the new default rights maps to **User**. All others retain their permissions as individual grants or an invitation-specific snapshot, including delegation and wider scopes. A role called User with different permissions follows that same rule. Expired and inactive invitations are discarded. People with individual grants can be assigned a new role or have their access removed. Creating new roles after the upgrade remains supported.
+
+The entire upgrade is conditional on one authority revision. Missing templates, unsupported legacy keys or inactive realm-wide assignments stop the upgrade without committing. A second successful run is a no-op. The web server refuses the old schema. Restart with the new service and frontend versions together. Review **People**, **Roles** and **Actions** before reassigning any existing accounts to User.
 
 All web instances need the same `SCION_KEY`. Keep it separate from JWT and password
 secrets. The authority is one authenticated record with complete Scion history,

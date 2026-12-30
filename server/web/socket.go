@@ -13,7 +13,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	rights "jst_dev/server/access/api"
+	"jst_dev/server/articles"
 	"jst_dev/server/who"
 	whoApi "jst_dev/server/who/api"
 )
@@ -84,6 +84,9 @@ func (b *realtime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c := &rtClient{
 		id:        userIDFromRequest(r),
 		caps:      publicFeeds(),
+		request:   r,
+		visible:   make(map[string]bool),
+		check:     b.management.authorize,
 		conn:      conn,
 		srv:       b,
 		listeners: make(map[clientKey]*listener),
@@ -91,17 +94,16 @@ func (b *realtime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ctx:       ctx,
 		cancel:    cancel,
 	}
-	if b.check.canReadDrafts(r) {
-		c.editorValid = func() bool { return b.check.canReadDrafts(r) }
-		protected, stop := streamContext(r, func(context.Context) error {
-			if !c.editorValid() {
-				return rights.ErrDenied
-			}
-			return nil
-		})
-		defer stop()
-		stopRevoke := context.AfterFunc(protected, c.revoke)
-		defer stopRevoke()
+	if c.id != "" {
+		// Establish the baseline before any subscriptions can deliver data.
+		// The watcher reads again as soon as its subscriptions are ready.
+		actions, wide, err := b.management.permissions(r.Context(), c.id)
+		if err != nil {
+			c.revoke()
+			return
+		}
+		c.audience = c.check.articleAudience(r)
+		go c.watchSession(actions, wide)
 	}
 	defer c.unsubscribeAll()
 	go c.writeLoop()
@@ -135,11 +137,14 @@ func publicFeeds() capabilities {
 
 type rtClient struct {
 	resume, focus string
-	editorValid   func() bool
+	audience      articles.Audience
 	id            string
 	caps          capabilities
 	conn          *websocket.Conn
 	srv           *realtime
+	request       *http.Request
+	check         authorize
+	visible       map[string]bool
 	// Only the socket reader changes this client's subscriptions.
 	listeners map[clientKey]*listener
 	sendCh    chan []serverMsg
@@ -171,11 +176,14 @@ func (c *rtClient) writeLoop() {
 				}
 				// Revalidate outside the fanout lock, including queued snapshots.
 				if msg.private && (!checked || c.srv.slow > 0) {
-					if c.editorValid == nil || !c.editorValid() {
+					if c.audience == (articles.Audience{}) || c.check.articleAudience(c.request) != c.audience {
 						c.revoke()
 						return
 					}
 					checked = true
+				}
+				if !c.projectURL(&msg) {
+					continue
 				}
 				_ = c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 				if err := c.conn.WriteJSON(msg); err != nil {
@@ -320,7 +328,11 @@ func (c *rtClient) handleKVSub(bucket, pattern string) {
 		if bucket == "article" && c.srv.articles == nil {
 			return
 		}
-		c.listen(feedKey{kind: "kv", name: bucket, editor: bucket == "article" && c.editorValid != nil}, pattern, 0, 0)
+		key := feedKey{kind: "kv", name: bucket}
+		if bucket == "article" {
+			key.audience = c.audience
+		}
+		c.listen(key, pattern, 0, 0)
 	}
 }
 

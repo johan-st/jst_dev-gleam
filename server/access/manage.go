@@ -21,8 +21,9 @@ import (
 
 type invite struct {
 	api.Invitation
-	Digest [32]byte
-	Grant  string
+	Digest     [32]byte
+	Grant      string
+	Individual *api.Role `json:",omitempty"`
 }
 
 // Directory lists grants and active invitations without credentials or link secrets.
@@ -43,11 +44,22 @@ func (s *Store) directory(ctx context.Context, actor string, actions bool) (api.
 		return d, err
 	}
 	d.Actions = t.actions(ctx, actor)
-	manage := slices.Contains(d.Actions, api.ManageUsers)
-	if !manage && !slices.Contains(d.Actions, api.Invite) && !slices.Contains(d.Actions, api.ManageRoles) {
+	manage := slices.Contains(d.Actions, api.UserRead)
+	revoke := slices.Contains(d.Actions, api.RevokeInvite)
+	viewRoles := slices.Contains(d.Actions, api.RoleRead)
+	if !manage && !revoke && !viewRoles && !slices.Contains(d.Actions, api.ManageUsers) && !slices.Contains(d.Actions, api.RoleDelete) && !slices.Contains(d.Actions, api.Invite) && !slices.Contains(d.Actions, api.ManageRoles) {
 		return d, api.ErrDenied
 	}
-	d.Revision, d.Roles = t.Revision, t.Roles
+	d.Revision = t.Revision
+	d.Wide = t.wide(ctx, actor)
+	d.Roles = make(map[string]api.Role)
+	for name, role := range t.Roles {
+		if viewRoles {
+			d.Roles[name] = role
+		} else if (slices.Contains(d.Actions, api.Invite) || slices.Contains(d.Actions, api.ManageUsers)) && t.mayGrant(ctx, actor, role) {
+			d.Roles[name] = api.Role{Name: name}
+		}
+	}
 	d.Delegations = t.delegations(ctx, actor, Catalog())
 	if actions {
 		d.GameGuests = t.actions(ctx, GameGuest)
@@ -56,9 +68,8 @@ func (s *Store) directory(ctx context.Context, actor string, actions bool) (api.
 	d.Members = map[string]string{}
 	d.Custom = map[string]bool{}
 	d.Inactive = map[string]bool{}
-	builtins := presets()
 	for name := range t.Roles {
-		d.Custom[name] = builtins[name].Name == ""
+		d.Custom[name] = name != defaultRole
 	}
 	if manage {
 		if actions {
@@ -69,7 +80,7 @@ func (s *Store) directory(ctx context.Context, actor string, actions bool) (api.
 				d.Admin = id
 			}
 			d.Members[id] = m.Role
-			role := t.Roles[m.Role]
+			role := t.assigned(m)
 			if actions {
 				if err := ctx.Err(); err != nil {
 					return api.Directory{}, err
@@ -77,20 +88,23 @@ func (s *Store) directory(ctx context.Context, actor string, actions bool) (api.
 				if id != actor {
 					d.Effective[id] = api.Role{
 						Name: m.Role, Act: t.actions(ctx, id),
-						Delegate: t.delegations(ctx, id, role.Delegate),
+						Delegate: t.delegations(ctx, id, role.Delegate), Wide: t.wide(ctx, id),
 					}
 				}
 			}
-			if len(role.Act) > 0 {
-				d.Inactive[id] = !t.can(ctx, id, role.Act[0])
-			} else if len(role.Delegate) > 0 {
-				d.Inactive[id] = !t.mayGrant(ctx, id, role)
+			for _, p := range role.Act {
+				if !t.on(ctx, id, p, scopeFor(choices[p].acting(slices.Contains(role.Wide, p)), id).Path) {
+					d.Inactive[id] = true
+				}
+			}
+			if len(role.Delegate) > 0 && !t.mayGrant(ctx, id, api.Role{Delegate: role.Delegate}) {
+				d.Inactive[id] = true
 			}
 		}
 	}
 	d.Invitations = map[string]api.Invitation{}
 	for id, i := range t.Invites {
-		if (manage || i.Issuer == actor) && t.active(i) {
+		if (revoke || i.Issuer == actor && slices.Contains(d.Actions, api.Invite)) && t.active(i) {
 			d.Invitations[id] = i.Invitation
 		}
 	}
@@ -157,13 +171,8 @@ func (s *Store) AddRole(ctx context.Context, actor string, revision uint64, r ap
 			return api.ErrInvalid
 		}
 	}
-	for _, set := range [][]string{r.Act, r.Delegate} {
-		slices.Sort(set)
-		for i, p := range set {
-			if !slices.Contains(Catalog(), p) || i > 0 && set[i-1] == p {
-				return api.ErrInvalid
-			}
-		}
+	if !validRole(r) {
+		return api.ErrInvalid
 	}
 	if !t.mayGrant(ctx, actor, r) {
 		return api.ErrDenied
@@ -174,12 +183,12 @@ func (s *Store) AddRole(ctx context.Context, actor string, revision uint64, r ap
 
 // RemoveRole deletes only unused custom templates.
 func (s *Store) RemoveRole(ctx context.Context, actor string, revision uint64, name string) error {
-	t, err := s.begin(ctx, actor, api.ManageRoles, revision)
+	t, err := s.begin(ctx, actor, api.RoleDelete, revision)
 	if err != nil {
 		return err
 	}
 	r, ok := t.Roles[name]
-	if !ok || presets()[name].Name != "" {
+	if !ok || name == defaultRole {
 		return api.ErrInvalid
 	}
 	if !t.mayGrant(ctx, actor, r) {
@@ -208,6 +217,9 @@ func (s *Store) Invite(ctx context.Context, actor string, revision uint64, email
 	t, err := s.begin(ctx, actor, api.Invite, revision)
 	if err != nil {
 		return "", err
+	}
+	if name == "" {
+		name = defaultRole
 	}
 	role, ok := t.Roles[name]
 	email = strings.ToLower(strings.TrimSpace(email))
@@ -240,7 +252,7 @@ func (s *Store) Cancel(ctx context.Context, actor string, revision uint64, id st
 	if err != nil {
 		return err
 	}
-	if !t.can(ctx, actor, api.ManageUsers) && !(t.Invites[id].Issuer == actor && t.can(ctx, actor, api.Invite)) {
+	if !t.on(ctx, actor, api.RevokeInvite, []string{"invitation", id}) {
 		return api.ErrDenied
 	}
 	if revision != t.Revision {
@@ -272,10 +284,16 @@ func (s *Store) Accept(ctx context.Context, token, email string, prepare func(id
 		// The single-use link authenticates this invitation. Its issuer must
 		// still be able to invite and delegate the exact role at redemption.
 		issuer := opgrant.Principal{SubjectID: i.Issuer, SessionExpiresAt: uint64(i.Expires)}
-		if err = s.Authorize(ctx, issuer, id, []byte(i.ID), api.Invite); err != nil {
+		if err = s.Authorize(ctx, issuer, []string{"invitation", i.ID}, []byte(i.ID), api.Invite); err != nil {
 			return api.ErrInvite
 		}
-		if err = t.assign(ctx, i.Issuer, id, i.Role); err != nil {
+		role, ok := t.Roles[i.Role]
+		if i.Individual != nil {
+			role = *i.Individual
+		} else if !ok {
+			return api.ErrInvite
+		}
+		if err = t.replace(ctx, i.Issuer, id, role); err != nil {
 			return api.ErrInvite
 		}
 		save, err := prepare(id, i.Issuer)
@@ -300,7 +318,7 @@ func (s *Store) Accept(ctx context.Context, token, email string, prepare func(id
 			if readErr != nil {
 				return errors.Join(err, readErr)
 			}
-			if current.Members[id] != t.Members[id] {
+			if current.Members[id].Grant != t.Members[id].Grant {
 				return err
 			}
 			if revokeErr := current.assign(cleanup, i.Issuer, id, ""); revokeErr != nil {

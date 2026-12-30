@@ -19,6 +19,7 @@ pub fn view(
   articles kv: sync.KV(String, Article),
   session sess: session.Session,
   create_article_msg msg_create: msg,
+  owner_field owner_field: Element(msg),
 ) -> List(Element(msg)) {
   let filtered_articles =
     kv.data
@@ -52,7 +53,7 @@ pub fn view(
             sync.KVError(_) -> ui.status_badge("Error", ui.ColorRed)
           },
           // Action (if permitted)
-          case session.permission_any(sess, ["articles.create"]) {
+          case session.permission_any(sess, ["article.create"]) {
             True ->
               ui.button(
                 "Create Article",
@@ -64,6 +65,7 @@ pub fn view(
           },
         ]),
       ),
+      owner_field,
     ]
   }
 
@@ -71,10 +73,10 @@ pub fn view(
     [] -> [
       ui.empty_state(
         "No articles yet",
-          case session.permission_any(sess, ["articles.create"]) {
-            True ->
+        case session.permission_any(sess, ["article.create"]) {
+          True ->
             "Ready to share your thoughts? Create your first article to get started."
-            False ->
+          False ->
             "No published articles are available yet. Check back later for new content!"
         },
         None,
@@ -118,6 +120,7 @@ pub fn view_article_listing(
     |> list.map(fn(article) {
       case article {
         article.ArticleV1(
+          owner: _,
           id: _,
           slug:,
           author: _,

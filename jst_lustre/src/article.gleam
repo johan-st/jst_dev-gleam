@@ -24,6 +24,7 @@ pub type Article {
     leading: String,
     content: String,
     draft: Option(Draft),
+    owner: String,
   )
 }
 
@@ -41,6 +42,7 @@ pub fn content(article) {
       subtitle: _,
       content:,
       draft: _,
+      owner: _,
     ) -> content
   }
 }
@@ -59,6 +61,7 @@ pub fn get_draft(article) -> Option(Draft) {
       leading: _,
       content: _,
       draft:,
+      owner: _,
     ) -> draft
   }
 }
@@ -77,6 +80,7 @@ pub fn published_at(article) -> Option(Time) {
       leading: _,
       content: _,
       draft: _,
+      owner: _,
     ) -> published_at
   }
 }
@@ -95,6 +99,7 @@ pub fn to_draft(article: Article) -> Option(Draft) {
       leading:,
       content:,
       draft: _,
+      owner: _,
     ) -> Some(draft_new(slug, title, subtitle, leading, content))
   }
 }
@@ -102,24 +107,25 @@ pub fn to_draft(article: Article) -> Option(Draft) {
 pub fn can_view(article: Article, session: Session) -> Bool {
   case published_at(article), session {
     Some(_), _ -> True
-    _, Authenticated(_) -> session.permission_any(session, ["articles.edit", "articles.publish"])
+    _, Authenticated(_) ->
+      session.allowed(session, article.owner, "article.read")
     _, _ -> False
   }
 }
 
 pub fn can_edit(article: Article, session: Session) -> Bool {
-  session.permission_any(session, ["articles.edit"])
+  session.allowed(session, article.owner, "article.edit")
   && { published_at(article) == None || can_publish(article, session) }
 }
 
 pub fn can_delete(_article: Article, session: Session) -> Bool {
   session
-  |> session.permission_any(["articles.delete"])
+  |> session.permission_any(["article.delete"])
 }
 
 pub fn can_publish(_article: Article, session: Session) -> Bool {
   session
-  |> session.permission_any(["articles.publish"])
+  |> session.permission_any(["article.publish"])
 }
 
 pub fn with_draft(article: Article) -> #(Article, Draft) {
@@ -136,6 +142,7 @@ pub fn with_draft(article: Article) -> #(Article, Draft) {
       leading: _,
       content: _,
       draft: Some(draft),
+      owner: _,
     ) -> #(article, draft)
     ArticleV1(
       id: _,
@@ -149,6 +156,7 @@ pub fn with_draft(article: Article) -> #(Article, Draft) {
       leading: _,
       content: _,
       draft: None,
+      owner: _,
     ) -> {
       let draft =
         draft_new(
@@ -194,11 +202,17 @@ pub fn article_update(msg, article: Article, base_uri: Uri) -> Effect(a) {
   http.send(request, http.expect_json(decoder(), msg))
 }
 
-pub fn article_create(msg, article: Article, base_uri: Uri) -> Effect(a) {
+pub fn article_create(
+  msg,
+  article: Article,
+  base_uri: Uri,
+  owner: String,
+) -> Effect(a) {
   let request =
     request.new()
     |> request.set_method(gleam_http.Post)
     |> request.set_path("/api/article")
+    |> request.set_query([#("owner", owner)])
     |> request.set_body(encoder(article) |> json.to_string)
     |> add_base_uri(base_uri)
 
@@ -282,7 +296,9 @@ pub fn decoder() -> decode.Decoder(Article) {
   use subtitle <- decode.field("subtitle", decode.string)
   use content <- decode.optional_field("content", "", decode.string)
 
+  use owner <- decode.optional_field("owner", "", decode.string)
   decode.success(ArticleV1(
+    owner:,
     id: id,
     author: author,
     tags: tags,
@@ -313,6 +329,7 @@ pub fn encoder(article: Article) -> json.Json {
       leading:,
       content:,
       draft: _,
+      owner:,
     ) -> {
       let published_at_timestamp =
         published_at
@@ -323,6 +340,7 @@ pub fn encoder(article: Article) -> json.Json {
       json.object([
         #("struct_version", json.int(1)),
         #("id", json.string(id)),
+        #("owner", json.string(owner)),
         #("revision", json.int(revision)),
         #("slug", json.string(slug)),
         #("title", json.string(title)),
@@ -342,10 +360,10 @@ pub fn encoder(article: Article) -> json.Json {
 
 pub fn draft_update(article: Article, updater: fn(Draft) -> Draft) -> Article {
   case article {
-    ArticleV1(_, _, _, _, _, _, _, _, _, _, Some(draft)) -> {
+    ArticleV1(_, _, _, _, _, _, _, _, _, _, Some(draft), _) -> {
       ArticleV1(..article, draft: Some(updater(draft)))
     }
-    ArticleV1(_, _, _, _, _, _, _, _, _, _, None) -> {
+    ArticleV1(_, _, _, _, _, _, _, _, _, _, None, _) -> {
       echo "draft_update: not an article with draft"
       article
     }
@@ -365,6 +383,7 @@ pub fn draft_update(article: Article, updater: fn(Draft) -> Draft) -> Article {
 pub fn loading_article() -> Article {
   ArticleV1(
     id: "-",
+    owner: "",
     slug: "placeholder_loading",
     revision: 0,
     author: "fetching articles..",
@@ -380,7 +399,7 @@ pub fn loading_article() -> Article {
 
 // fn article_new_placeholder(author: String) -> Article {
 //   ArticleV1(
-//     id: "-",
+//     id: "-",owner:"",
 //     slug: "new_article",
 //     revision: 0,
 //     author: author,

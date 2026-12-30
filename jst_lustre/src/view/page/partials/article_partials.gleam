@@ -110,6 +110,7 @@ pub fn view_error(error_string: String) -> Element(msg) {
 pub fn view_article_card(article: Article) -> Element(msg) {
   case article {
     article.ArticleV1(
+      owner: _,
       id: _,
       slug:,
       author:,

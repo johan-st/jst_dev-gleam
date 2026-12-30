@@ -57,6 +57,7 @@ import view/page/debug as page_debug
 import view/page/hnefatafl
 import view/page/index
 import view/page/profile_notifications as alerts
+import view/page/service_tools as tools
 import view/page/url_index
 import view/page/url_list
 
@@ -87,6 +88,9 @@ pub opaque type Samples {
     search: String,
     act: Bool,
     can_delegate: Bool,
+    scope_open: Bool,
+    personal: Bool,
+    global: Bool,
     expanded: Bool,
     plain_expanded: Bool,
     modal_open: Bool,
@@ -99,11 +103,14 @@ fn initial_samples() -> Samples {
     email: "user@example.com",
     error_field: "",
     description: "Sample content",
-    role: "Member",
+    role: "User",
     round: "2",
     search: "",
     act: False,
     can_delegate: False,
+    scope_open: True,
+    personal: True,
+    global: False,
     expanded: False,
     plain_expanded: False,
     modal_open: False,
@@ -163,6 +170,7 @@ type Model {
     article_edits: Dict(String, Article),
     short_url_kv: sync.KV(String, short_url.ShortUrl),
     chat: chat.Model,
+    tools: tools.Model,
     sub_time: sync.Subscription(chat.TimeMsg),
     short_url_form_short_code: String,
     short_url_form_target_url: String,
@@ -185,6 +193,7 @@ pub type EditViewMode {
 // UPDATE ----------------------------------------------------------------------
 
 pub type Msg {
+  SessionBound(Int, Msg)
   AccessMsg(access.Msg)
   GameMsg(game.Msg)
   UserNavigatedTo(uri: Uri)
@@ -278,6 +287,7 @@ pub type Msg {
   DebugStatus(String)
 
   ChatMsg(chat.Msg)
+  ToolMsg(tools.Msg)
 
   // Sync
   WebSocketMsg(Int, ws.WebSocketEvent)
@@ -288,10 +298,22 @@ pub type Msg {
 // before applying any more socket frames or HTTP acknowledgements.
 fn update_site(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
   let #(next, effects) = update(model, msg)
+  let effects = case msg {
+    ShortUrlCreateClicked
+    | ShortUrlDeleteConfirmClicked(_)
+    | ShortUrlToggleActiveClicked(_, _)
+    | NotificationSendClicked
+    | ProfileSaveClicked
+    | ProfileChangePasswordClicked
+    | LoginFormSubmitted ->
+      effect.map(effects, SessionBound(model.session_generation, _))
+    _ -> effects
+  }
   let effects = access.with_cleanup(model.access, next.access, effects)
   let changed =
     session.subject(model.session) != session.subject(next.session)
     || session.permissions(model.session) != session.permissions(next.session)
+    || session.wide(model.session) != session.wide(next.session)
     || { model.session != session.Pending && next.session == session.Pending }
   let #(next, effects) = case changed {
     True -> {
@@ -302,6 +324,8 @@ fn update_site(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           site_ws_started: False,
           site_socket: None,
           site_generation: next.site_generation + 1,
+          short_url_kv: reset_urls(next.short_url_kv),
+          debug_latest: dict.new(),
           article_feed: article_feed.new(),
           article_kv: article_feed.reset(next.article_kv),
           article_edits: dict.new(),
@@ -332,6 +356,19 @@ fn update_site(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     }
     False -> #(next, effects)
   }
+  // A socket reconnect does not retire the timer or pending HTTP responses.
+  let effects = case session.expiry(next.session) {
+    Some(expiry) if next.session != model.session ->
+      effect.batch([
+        effects,
+        session.schedule_refresh(
+          SessionBound(next.session_generation, AuthRefreshTimerFired),
+          next.base_uri,
+          expiry,
+        ),
+      ])
+    _ -> effects
+  }
   case next.site_socket, next.article_kv.state {
     Some(socket), sync.InSync -> {
       let key =
@@ -357,6 +394,11 @@ fn update_site(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
 
 fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
   case msg {
+    SessionBound(generation, _) if generation != model.session_generation -> #(
+      model,
+      effect.none(),
+    )
+    SessionBound(_, inner) -> update(model, inner)
     AccessMsg(action) -> {
       let #(screen, effects) = access.update(model.access, action)
       let #(model, fetch) = load_access(Model(..model, access: screen))
@@ -436,7 +478,11 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           let room = game.Model(..game_page(uri), auth: model.session)
           #(
             Model(..next, game: room),
-            effect.batch([effects, site_socket, effect.map(game.start(room), GameMsg)]),
+            effect.batch([
+              effects,
+              site_socket,
+              effect.map(game.start(room), GameMsg),
+            ]),
           )
         }
         _, _ -> #(next, effect.batch([effects, site_socket]))
@@ -598,16 +644,18 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           session.auth_check(AuthCheckResponse(generation, _), model.base_uri)
       }
       let next =
-        clear_user_forms(Model(
-          ..model,
-          session: session.Pending,
-          session_generation: generation,
-          login_form_open: False,
-          login_username: "",
-          login_password: "",
-          login_loading: False,
-          profile_menu_open: False,
-        ))
+        clear_user_forms(
+          Model(
+            ..model,
+            session: session.Pending,
+            session_generation: generation,
+            login_form_open: False,
+            login_username: "",
+            login_password: "",
+            login_loading: False,
+            profile_menu_open: False,
+          ),
+        )
       // Starting a pending game closes the old socket without reconnecting.
       #(
         next,
@@ -621,15 +669,24 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     AuthLogoutResponse(Ok(_)) -> session_changed(model, session.Unauthenticated)
     AuthLogoutResponse(Error(_)) -> set_session(model, session.Unauthenticated)
     AuthCheckResponse(generation, result) ->
-      case generation == model.session_generation && model.session == session.Pending {
-        True -> set_session(model, result.unwrap(result, session.Unauthenticated))
+      case
+        generation == model.session_generation
+        && model.session == session.Pending
+      {
+        True ->
+          set_session(model, result.unwrap(result, session.Unauthenticated))
         False -> #(model, effect.none())
       }
     AuthRefreshTimerFired -> {
       case model.session {
         session.Authenticated(_) -> #(
           model,
-          session.refresh(AuthRefreshResponse, model.base_uri),
+          session.refresh(
+            fn(res) {
+              SessionBound(model.session_generation, AuthRefreshResponse(res))
+            },
+            model.base_uri,
+          ),
         )
         _ -> #(model, effect.none())
       }
@@ -652,9 +709,20 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         modem.push(routes.to_string(routes.ChatRoom(id)), None, None),
       )
     }
+    ChatMsg(chat.Report(seq)) -> {
+      let action = case seq {
+        "" -> tools.ReportRoom(model.chat.room)
+        _ -> tools.ReportMessage(model.chat.room, seq)
+      }
+      update(model, ToolMsg(tools.Submit(action)))
+    }
     ChatMsg(action) -> {
       let #(next, effects) = chat.update(model.chat, action)
       #(Model(..model, chat: next), effect.map(effects, ChatMsg))
+    }
+    ToolMsg(msg) -> {
+      let #(next, fx) = tools.update(model.tools, msg, model.base_uri)
+      #(Model(..model, tools: next), effect.map(fx, ToolMsg))
     }
     // DJOT DEMO
     DjotDemoContentUpdated(content) -> {
@@ -679,6 +747,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           slug: "new-article",
           revision: 1,
           author: "current-user",
+          owner: "",
           // TODO: get from session
           tags: [],
           published_at: None,
@@ -694,6 +763,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           ArticleCreateResponse(model.session_generation, _),
           new_article,
           model.base_uri,
+          string.trim(model.tools.owner),
         ),
       )
     }
@@ -708,7 +778,10 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           #(
             model,
             modem.push(
-              case article.can_edit(created_article, model.session) {
+              case
+                article.can_view(created_article, model.session)
+                && article.can_edit(created_article, model.session)
+              {
                 True -> routes.ArticleEdit(created_article.id)
                 False -> routes.Articles
               }
@@ -809,7 +882,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       let short_code = model.short_url_form_short_code
       let target_url = model.short_url_form_target_url
       let #(is_valid, _) = url_utils.validate_target_url(target_url)
-      let allowed = session.permission_any(model.session, ["urls.create"])
+      let allowed = session.permission_any(model.session, ["url.create"])
       case is_valid, allowed, model.short_url_save {
         True, True, status if status != Saving -> {
           let req =
@@ -823,6 +896,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               ShortUrlCreateResponse,
               model.base_uri,
               req,
+              string.trim(model.tools.owner),
             ),
           )
         }
@@ -1455,7 +1529,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               article_feed: article_feed.Feed(..model.article_feed, focus: ""),
             )
           let #(kv_short_url, effect_short_url) =
-            sync.kv_ws_open(model.short_url_kv, w)
+            sync.kv_ws_open(reset_urls(model.short_url_kv), w)
           let #(sub_time, effect_sub_time) = sync.sub_ws_open(model.sub_time, w)
           let model =
             Model(
@@ -1619,9 +1693,14 @@ fn load_profile(model: Model) -> #(Model, Effect(Msg)) {
           ProfileMeGot,
         )
       let next = Model(..model, profile_user: profile)
-      case model.profile_user, session.subject(model.session), can_manage_notifications(model) {
+      case
+        model.profile_user,
+        session.subject(model.session),
+        can_manage_notifications(model)
+      {
         NotInitialized, Some(id), True -> {
-          let #(next, settings) = update(next, ProfileNotifications(id, alerts.Load))
+          let #(next, settings) =
+            update(next, ProfileNotifications(id, alerts.Load))
           #(next, effect.batch([fetch, settings]))
         }
         _, _, _ -> #(next, fetch)
@@ -1652,7 +1731,11 @@ fn clear_user_forms(model: Model) -> Model {
       short_url_form_target_url: "",
       short_url_form_short_code: "",
       short_url_save: Ready,
+      tools: tools.empty(model.tools.generation + 1),
       notification_form_message: "",
+      notification_sending: False,
+      expanded_urls: set.new(),
+      copy_feedback: None,
       delete_confirmation: None,
       game: game.clear_session(model.game),
     ),
@@ -1685,21 +1768,26 @@ fn session_changed(model: Model, auth: Session) -> #(Model, Effect(Msg)) {
   #(next, effect.batch([effects, session.notify_change()]))
 }
 
+// URLs replay a complete snapshot on every connection, without a cursor.
+fn reset_urls(
+  kv: sync.KV(String, short_url.ShortUrl),
+) -> sync.KV(String, short_url.ShortUrl) {
+  sync.KV(..kv, state: sync.NotInitialized, data: dict.new(), revision: 0)
+}
+
 fn set_session(model: Model, auth: Session) -> #(Model, Effect(Msg)) {
-  let identity_changed = session.subject(model.session) != session.subject(auth)
+  let identity_changed =
+    session.subject(model.session) != session.subject(auth)
     || session.permissions(model.session) != session.permissions(auth)
+    || session.wide(model.session) != session.wide(auth)
   let start_chat = identity_changed || model.session == session.Pending
   let model = case identity_changed {
     False -> model
-    True -> case model.session {
-      session.Pending -> clear_profile(model)
-      _ -> clear_user_forms(model)
-    }
-  }
-  let refresh = case session.expiry(auth) {
-    Some(expiry) ->
-      session.schedule_refresh(AuthRefreshTimerFired, model.base_uri, expiry)
-    None -> effect.none()
+    True ->
+      case model.session {
+        session.Pending -> clear_profile(model)
+        _ -> clear_user_forms(model)
+      }
   }
   let room = game.Model(..model.game, auth:)
   let reconnect = case model.route, model.session == auth {
@@ -1712,14 +1800,19 @@ fn set_session(model: Model, auth: Session) -> #(Model, Effect(Msg)) {
     True -> navigate_chat(model, True)
     False -> #(model, effect.none())
   }
-  #(model, effect.batch([refresh, fetch, directory, reconnect, chat_socket]))
+  #(model, effect.batch([fetch, directory, reconnect, chat_socket]))
 }
 
 fn update_navigation(model: Model, uri: Uri) -> #(Model, Effect(Msg)) {
   let route = routes.from_uri(uri)
+  let model = case model.route == route {
+    True -> model
+    False -> Model(..model, tools: tools.empty(model.tools.generation + 1))
+  }
   let model = case model.route, route {
     routes.Access(_), routes.Access(_) -> model
-    routes.Access(_), _ | routes.Join, _ -> Model(..model, access: access.clear(model.access))
+    routes.Access(_), _ | routes.Join, _ ->
+      Model(..model, access: access.clear(model.access))
     routes.Profile, routes.Profile -> model
     routes.Profile, _ -> clear_profile(model)
     routes.UiComponents, _ -> Model(..model, samples: initial_samples())
@@ -1788,13 +1881,30 @@ fn page_content(page: page.Page, model: Model) -> List(Element(Msg)) {
       |> list.map(element.map(_, AccessMsg))
     page.PageIndex -> index.view(UserMouseDownNavigation)
     page.PageGames -> [element.map(hnefatafl.games(model.game), GameMsg)]
-    page.PageHnefatafl(_) ->
+    page.PageHnefatafl(id) ->
       case model.session {
         session.Pending -> view_loading()
-        _ -> [element.map(hnefatafl.view(model.game), GameMsg)]
+        _ -> [
+          element.map(hnefatafl.view(model.game), GameMsg),
+          element.map(
+            tools.game(model.tools, model.session, id, case model.game.room {
+              Some(r) -> r.role != "spectator"
+              None -> False
+            }),
+            ToolMsg,
+          ),
+        ]
       }
     page.PageArticleList(_, _, session) ->
-      article_list.view(model.article_kv, session, ArticleCreateClicked)
+      article_list.view(
+        model.article_kv,
+        session,
+        ArticleCreateClicked,
+        element.map(
+          tools.owner_field(model.tools, session, "article.create"),
+          ToolMsg,
+        ),
+      )
     page.PageArticle(article, session) ->
       case article_feed.loaded(model.article_feed, article) {
         False -> view_loading()
@@ -1857,12 +1967,24 @@ fn page_content(page: page.Page, model: Model) -> List(Element(Msg)) {
         model.copy_feedback,
         model.delete_confirmation,
       )
+      |> list.append([
+        element.map(
+          tools.destination(model.tools, model.session, short),
+          ToolMsg,
+        ),
+      ])
     page.PageDjotDemo(_) -> view_djot_demo(model.djot_demo_content)
     page.PageUiComponents -> view_ui_components(model.samples)
     page.PageChatIndex ->
-      chat_index.view(model.chat) |> list.map(element.map(_, ChatMsg))
+      list.append(
+        chat_index.view(model.chat) |> list.map(element.map(_, ChatMsg)),
+        [element.map(tools.moderation(model.tools, model.session), ToolMsg)],
+      )
     page.PageChatRoom(_) ->
-      chat_room.view(model.chat) |> list.map(element.map(_, ChatMsg))
+      list.append(
+        chat_room.view(model.chat) |> list.map(element.map(_, ChatMsg)),
+        [element.map(tools.feedback(model.tools), ToolMsg)],
+      )
     page.PageNotifications -> view_notifications(model)
     page.PageProfile(_) -> view_profile(model)
     page.PageDashboard(query) -> [page_debug.phos_frame(model.session, query)]
@@ -1939,7 +2061,8 @@ fn view_profile(model: Model) -> List(Element(Msg)) {
         session.permission_any(model.session, ["profile.edit"]),
         session.permission_any(model.session, ["profile.password"])
       {
-        True, True -> Some("Update your personal information and change password")
+        True, True ->
+          Some("Update your personal information and change password")
         True, False -> Some("Update your personal information")
         False, True -> Some("Change your password")
         False, False -> None
@@ -1981,7 +2104,11 @@ fn view_profile(model: Model) -> List(Element(Msg)) {
         False -> element.none()
       },
       case can_manage_notifications(model) {
-        True -> element.map(alerts.view(model.profile_notifications), ProfileNotifications(profile.id, _))
+        True ->
+          element.map(
+            alerts.view(model.profile_notifications),
+            ProfileNotifications(profile.id, _),
+          )
         False -> element.none()
       },
     ]
@@ -2304,14 +2431,23 @@ fn view_header(model: Model) -> Element(Msg) {
                             case access.can_open(model.session) {
                               True -> [
                                 html.li([], [
-                                  ui.menu_link("Users & roles", ui.ColorTeal, routes.to_string(routes.Access("people"))),
+                                  ui.menu_link(
+                                    "Users & roles",
+                                    ui.ColorTeal,
+                                    routes.to_string(routes.Access("people")),
+                                  ),
                                 ]),
                               ]
                               False -> []
                             },
                             case model.session {
                               session.Unauthenticated -> [
-                                view_header_link(routes.Chat, model.route, "Chat", top_nav_attributes_small),
+                                view_header_link(
+                                  routes.Chat,
+                                  model.route,
+                                  "Chat",
+                                  top_nav_attributes_small,
+                                ),
                                 html.li([], [
                                   ui.button_menu(
                                     "Login",
@@ -2347,7 +2483,11 @@ fn view_header(model: Model) -> Element(Msg) {
                                   {
                                     False -> element.none()
                                     True ->
-                                      ui.menu_link("Profile", ui.ColorTeal, routes.to_string(routes.Profile))
+                                      ui.menu_link(
+                                        "Profile",
+                                        ui.ColorTeal,
+                                        routes.to_string(routes.Profile),
+                                      )
                                   },
                                   ui.button_menu(
                                     "Logout",
@@ -2409,6 +2549,7 @@ fn view_article_edit(model: Model, article: Article) -> List(Element(Msg)) {
       let draft_article =
         article.ArticleV1(
           author: article.author,
+          owner: article.owner,
           published_at: article.published_at,
           tags: article.tags,
           title: article.draft_title(draft),
@@ -2758,7 +2899,7 @@ fn view_article_edit_input(
 }
 
 fn view_url_form(model: Model) -> Element(Msg) {
-  case session.permission_any(model.session, ["urls.create"]) {
+  case session.permission_any(model.session, ["url.create"]) {
     True -> {
       let code = model.short_url_form_short_code
       let target = model.short_url_form_target_url
@@ -2770,6 +2911,10 @@ fn view_url_form(model: Model) -> Element(Msg) {
       }
       ui.card_with_title("create-url", "Create short URL", [
         ui.action_form(ShortUrlCreateClicked, [
+          element.map(
+            tools.owner_field(model.tools, model.session, "url.create"),
+            ToolMsg,
+          ),
           ui.form_input(
             "Target URL",
             target,
@@ -3222,13 +3367,7 @@ fn view_article_listing_loading() -> List(Element(Msg)) {
 }
 
 fn view_internal_link(uri: Uri, content: List(Element(Msg))) -> Element(Msg) {
-  html.a(
-    [
-      attr.class(""),
-      attr.href(uri.to_string(uri)),
-    ],
-    content,
-  )
+  html.a([attr.class(""), attr.href(uri.to_string(uri))], content)
 }
 
 fn view_djot_demo(content: String) -> List(Element(Msg)) {
@@ -3957,14 +4096,7 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
           "Role",
           "sample-role",
           "role",
-          [
-            #("", "No role"),
-            #("Admin", "Admin"),
-            #("Author", "Author"),
-            #("Editor", "Editor"),
-            #("Member", "Member"),
-            #("Observer", "Observer"),
-          ],
+          [#("", "No role"), #("User", "User")],
           samples.role,
           fn(role) { SampleChanged(fn(s) { Samples(..s, role:) }) },
           [],
@@ -3973,8 +4105,8 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
           "Disabled role",
           "sample-role-disabled",
           "disabled-role",
-          [#("Member", "Member")],
-          "Member",
+          [#("User", "User")],
+          "User",
           fn(_) { NoOp },
           [attr.disabled(True)],
         ),
@@ -3997,11 +4129,73 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
             Some(fn(search) { SampleChanged(fn(s) { Samples(..s, search:) }) }),
             [attr.placeholder("Name or email")],
           ),
-          ui.choice_table(#("Permission", "Act", "Delegate"), [
+          ui.scope_heading(),
+          ui.scope_group(
+            "URLs",
+            samples.scope_open,
+            SampleChanged(fn(s) { Samples(..s, scope_open: !s.scope_open) }),
+            ui.scoped_checkbox(
+              "URLs Use",
+              "user",
+              "urls",
+              !samples.global,
+              samples.personal || samples.global,
+              False,
+              "Use",
+              fn(on) { SampleChanged(fn(s) { Samples(..s, personal: on) }) },
+            ),
+            ui.scoped_checkbox(
+              "URLs Manage",
+              "admin",
+              "urls",
+              True,
+              samples.global,
+              False,
+              "Manage",
+              fn(on) { SampleChanged(fn(s) { Samples(..s, global: on) }) },
+            ),
+            [
+              ui.scope_row(
+                "Disable links",
+                "url.disable",
+                ui.scoped_checkbox(
+                  "Use · url.disable · url.{subject}.*",
+                  "act",
+                  "url.disable",
+                  !samples.global,
+                  samples.personal || samples.global,
+                  False,
+                  "url.{subject}.*",
+                  fn(on) { SampleChanged(fn(s) { Samples(..s, personal: on) }) },
+                ),
+                ui.scoped_checkbox(
+                  "Manage · url.disable · url.*",
+                  "wide",
+                  "url.disable",
+                  True,
+                  samples.global,
+                  False,
+                  "url.*",
+                  fn(on) { SampleChanged(fn(s) { Samples(..s, global: on) }) },
+                ),
+              ),
+            ],
+          ),
+          ui.scoped_checkbox(
+            "Partially selected service",
+            "sample",
+            "mixed",
+            False,
+            False,
+            True,
+            "Mixed selection",
+            fn(_) { NoOp },
+          ),
+          ui.choice_table(#("Permission", "Access", "Delegate"), [
             #(
               "Create articles",
               ui.checkbox(
-                "Act · Create articles",
+                "Use · Create articles",
                 "act",
                 "create",
                 True,
@@ -4022,7 +4216,7 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
             #(
               "Publish articles",
               ui.checkbox(
-                "Act · Publish articles",
+                "Manage · Publish articles",
                 "act",
                 "publish",
                 False,
@@ -4072,13 +4266,13 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
         ),
       ]),
       ui.card_with_title("action-summary", "Action summary", [
-        ui.status_badge("articles.edit", ui.ColorNeutral),
-        ui.choice_table(#("Person", "Act", "Delegate"), [
-          #("You", ui.status_badge("Yes", ui.ColorTeal), html.text("—")),
+        ui.status_badge("article.edit", ui.ColorNeutral),
+        ui.choice_table(#("Person", "Access", "Delegate"), [
+          #("You", ui.help_text("Use · article.{subject}.*"), html.text("—")),
           #(
             "@example-long-username-for-small-screens",
             html.text("—"),
-            ui.status_badge("Yes", ui.ColorTeal),
+            ui.help_text("article.*"),
           ),
         ]),
       ]),
@@ -4362,20 +4556,29 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
 fn view_notifications(model: Model) -> List(Element(Msg)) {
   [
     ui.page_title("Push notifications", "title-notifications"),
-    ui.card_with_title(
-      key: "want-to-get-in-touch",
-      title: "Want to get in touch?",
-      content: [
-        ui.simple_paragraph(
-          "You can send push notifications to my phone. I trust you, whoever you are to be respectfull. I am looking forward to hearing from you all!",
-        ),
-        ui.simple_paragraph(
-          "(please note that I have no way of knowing who you are so if you want me to get back to you, please include a way to contact you)",
-        ),
-        html.div([attr.class("h-16")], []),
-        view_notification_form(model),
-      ],
-    ),
+    element.map(tools.inbox(model.tools, model.session), ToolMsg),
+    case
+      model.session == session.Unauthenticated
+      || session.permission_any(model.session, ["notification.send"])
+    {
+      False ->
+        ui.help_text("Sending notifications is unavailable for this account.")
+      True ->
+        ui.card_with_title(
+          key: "want-to-get-in-touch",
+          title: "Want to get in touch?",
+          content: [
+            ui.simple_paragraph(
+              "You can send push notifications to my phone. I trust you, whoever you are to be respectfull. I am looking forward to hearing from you all!",
+            ),
+            ui.simple_paragraph(
+              "(please note that I have no way of knowing who you are so if you want me to get back to you, please include a way to contact you)",
+            ),
+            html.div([attr.class("h-16")], []),
+            view_notification_form(model),
+          ],
+        )
+    },
   ]
 }
 
@@ -4506,6 +4709,7 @@ fn init(_) -> #(Model, Effect(Msg)) {
         start_revision: 0,
       ),
       chat: chat.init(""),
+      tools: tools.empty(0),
       sub_time: sync.sub_new(
         id: "sub_time",
         subject: "time.seconds",
@@ -4524,7 +4728,10 @@ fn init(_) -> #(Model, Effect(Msg)) {
       navigation,
       site_socket,
       session.watch_changes(SessionChanged),
-      session.auth_check(AuthCheckResponse(model.session_generation, _), model.base_uri),
+      session.auth_check(
+        AuthCheckResponse(model.session_generation, _),
+        model.base_uri,
+      ),
       window_events.setup(WindowUnfocused),
     ]),
   )

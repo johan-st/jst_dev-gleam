@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strings"
 	"time"
 
 	rights "jst_dev/server/access/api"
@@ -61,7 +62,7 @@ func dashboardRoutes(mux *http.ServeMux, upstream *url.URL, check authorize) {
 			return
 		}
 		operation := func(ctx context.Context) error {
-			return check(r.WithContext(ctx), "phos", []byte(r.URL.RequestURI()), rights.ViewPhos)
+			return check(r.WithContext(ctx), phosResource(r), []byte(r.URL.RequestURI()), rights.ViewPhos)
 		}
 		if err := operation(r.Context()); err != nil {
 			accessError(w, err)
@@ -76,4 +77,22 @@ func dashboardRoutes(mux *http.ServeMux, upstream *url.URL, check authorize) {
 		proxy.ServeHTTP(w, r.WithContext(ctx))
 	})
 	mux.Handle("GET /dashboard/", guard)
+}
+
+func phosResource(r *http.Request) []string {
+	path := strings.TrimPrefix(r.URL.Path, "/dashboard/")
+	if path == "stream" || path == "live" || path == "live/close" {
+		id := r.URL.Query().Get("connection_id")
+		if id == "" {
+			id = "live"
+		}
+		return []string{"phos", "stream", id}
+	}
+	if path == "trace" && r.URL.Query().Get("trace_id") != "" {
+		return []string{"phos", "trace", r.URL.Query().Get("trace_id")}
+	}
+	if strings.HasPrefix(path, "traces/") {
+		return []string{"phos", "trace", strings.TrimPrefix(path, "traces/")}
+	}
+	return []string{"phos", "dashboard"}
 }

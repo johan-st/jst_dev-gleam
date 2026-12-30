@@ -35,6 +35,8 @@ var Subj = struct {
 
 // SHORT URL
 type ShortUrl struct {
+	IssuedBy    string `json:"issuedBy,omitempty"`
+	Suspended   bool   `json:"suspended"`
 	ID          string `json:"id"`
 	ShortCode   string `json:"shortCode"`
 	TargetURL   string `json:"targetUrl"`
@@ -46,6 +48,7 @@ type ShortUrl struct {
 }
 
 type ShortUrlCreateRequest struct {
+	IssuedBy  string `json:"issuedBy,omitempty"`
 	ShortCode string `json:"shortCode,omitempty"` // Optional: if empty, a 4-character code will be auto-generated
 	TargetURL string `json:"targetUrl"`
 	CreatedBy string `json:"createdBy,omitempty"` // Optional: if empty and user is authenticated, will use user's ID
@@ -57,10 +60,11 @@ type ShortUrlGetRequest struct {
 }
 
 type ShortUrlUpdateRequest struct {
-	ID        string `json:"id"`
-	ShortCode string `json:"shortCode,omitempty"`
-	TargetURL string `json:"targetUrl,omitempty"`
-	IsActive  *bool  `json:"isActive,omitempty"`
+	Moderation bool   `json:"moderation,omitempty"`
+	ID         string `json:"id"`
+	ShortCode  string `json:"shortCode,omitempty"`
+	TargetURL  string `json:"targetUrl,omitempty"`
+	IsActive   *bool  `json:"isActive,omitempty"`
 }
 
 type ShortUrlDeleteRequest struct {

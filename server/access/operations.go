@@ -73,14 +73,14 @@ func (s *Store) verify(token string, caller opgrant.Principal, op opgrant.Operat
 
 // Authorize verifies every required acting grant against the authenticated
 // caller and the actual command before dispatch. No proof crosses NATS.
-func (s *Store) Authorize(ctx context.Context, caller opgrant.Principal, resource string, command []byte, actions ...string) error {
-	if s == nil || s.issuer == nil || s.verifier == nil || len(actions) == 0 || resource == "" {
+func (s *Store) Authorize(ctx context.Context, caller opgrant.Principal, resource []string, command []byte, actions ...string) error {
+	if s == nil || s.issuer == nil || s.verifier == nil || len(actions) == 0 || len(resource) == 0 || slices.Contains(resource, "*") || slices.Contains(resource, "{subject}") || scion.ValidateResource(resource) != nil {
 		return api.ErrDenied
 	}
-	op := opgrant.Operation{Resource: []string{realm, resource}, Command: command}
+	op := opgrant.Operation{Resource: resource, Command: command}
 	tokens := make([]string, len(actions))
 	for i, action := range actions {
-		if !slices.Contains(Catalog(), action) {
+		if _, known := choices[action]; !known {
 			return api.ErrDenied
 		}
 		op.Permission = action

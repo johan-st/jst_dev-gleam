@@ -14,6 +14,8 @@ import (
 // --- ARTICLE ---
 
 type Article struct {
+	Owner         string    `json:"owner"`
+	CreatedBy     string    `json:"created_by"`
 	StructVersion int       `json:"struct_version"`
 	Id            uuid.UUID `json:"id"`
 	Rev           uint64    `json:"revision,omitempty"`

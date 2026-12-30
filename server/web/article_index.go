@@ -51,7 +51,7 @@ func (c *rtClient) handleIndex(cmd clientMsg) {
 	}
 	if cmd.Op == "article_watch" {
 		c.resume = input.Cursor
-		c.listen(feedKey{kind: "index", name: "article", editor: c.editorValid != nil}, ">", 0, 0)
+		c.listen(feedKey{kind: "index", name: "article", audience: c.audience}, ">", 0, 0)
 		return
 	}
 	c.srv.mu.Lock()
@@ -71,7 +71,7 @@ func (c *rtClient) handleIndex(cmd clientMsg) {
 	}
 	ctx, cancel := context.WithTimeout(c.ctx, 4*time.Second)
 	defer cancel()
-	a, err := c.srv.articles.Focus(ctx, l.feed.key.editor, input.Key)
+	a, err := c.srv.articles.Focus(ctx, l.feed.key.audience, input.Key)
 	if err != nil {
 		c.cancel()
 		return

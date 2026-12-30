@@ -193,39 +193,49 @@ func TestRealtimeSubscriptionsSharedWithGame(t *testing.T) {
 	waitForSubscriptions(t, nc, base)
 }
 
+func publishedArticle(id string) []byte {
+	return art.Article{Id: uuid.MustParse(id), PublishedAt: 1, Title: "hello"}.Bytes()
+}
+
 func TestFilteredReplayAndUnsubscribe(t *testing.T) {
 	_, nc := gameServerWithLimit(t, t.TempDir(), 0)
 	bridge, err := newRealtime(context.Background(), nc, jst_log.NewLogger("web", jst_log.DefaultSubjects()), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	kv, err := bridge.js.CreateKeyValue(&nats.KeyValueConfig{Bucket: "url_short", Storage: nats.MemoryStorage})
+	kv, err := bridge.js.CreateKeyValue(&nats.KeyValueConfig{Bucket: "article", Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatal(err)
 	}
+	bridge.articles, err = art.OpenStore(t.Context(), nc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(bridge.articles.Close)
 	srv := httptest.NewServer(bridge)
 	t.Cleanup(srv.Close)
 	base := nc.NumSubscriptions()
-	a := siteSocket(t, srv, clientMsg{Op: "sub", Target: "time.seconds"}, clientMsg{Op: "kv_sub", Target: "url_short"})
-	readKV(t, a, "url_short", "in_sync", "")
-	for _, key := range []string{"other.one", "my.one", "my.two", "my.one"} {
-		if _, err := kv.PutString(key, "value"); err != nil {
+	a := siteSocket(t, srv, clientMsg{Op: "sub", Target: "time.seconds"}, clientMsg{Op: "kv_sub", Target: "article"})
+	readKV(t, a, "article", "in_sync", "")
+	other, one, two := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	for _, key := range []string{other, one, two, one} {
+		if _, err := kv.Put(key, publishedArticle(key)); err != nil {
 			t.Fatal(err)
 		}
-		readKV(t, a, "url_short", "put", key)
+		readKV(t, a, "article", "put", key)
 	}
-	if err := kv.Delete("my.two"); err != nil {
+	if err := kv.Delete(two); err != nil {
 		t.Fatal(err)
 	}
-	readKV(t, a, "url_short", "delete", "my.two")
+	readKV(t, a, "article", "delete", two)
 
 	sub := clientMsg{Op: "sub", Target: "time.seconds"}
 	b := siteSocket(t, srv, sub, sub, clientMsg{Op: "sub", Target: "sync.game.hnefatafl.*"},
-		clientMsg{Op: "kv_sub", Target: "url_short", Filter: "my.*"})
-	readKV(t, b, "url_short", "put", "my.one")
-	readKV(t, b, "url_short", "delete", "my.two")
-	readKV(t, b, "url_short", "in_sync", "")
-	waitForSubscriptions(t, nc, base+2)
+		clientMsg{Op: "kv_sub", Target: "article", Filter: one})
+	readKV(t, b, "article", "put", one)
+	// A new listener must not learn about previously deleted private rows.
+	readKV(t, b, "article", "in_sync", "")
+	waitForSubscriptions(t, nc, base+1)
 	if err := nc.Publish(sub.Target, []byte("42")); err != nil {
 		t.Fatal(err)
 	}
@@ -238,14 +248,14 @@ func TestFilteredReplayAndUnsubscribe(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.Close()
-	waitForSubscriptions(t, nc, base+1)
-	for _, key := range []string{"other.two", "my.three"} {
-		if _, err := kv.PutString(key, "new"); err != nil {
+	waitForSubscriptions(t, nc, base)
+	for _, key := range []string{other, one} {
+		if _, err := kv.Put(key, publishedArticle(key)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	readKV(t, b, "url_short", "put", "my.three")
-	if err := b.WriteJSON(clientMsg{Op: "kv_unsub", Target: "url_short"}); err != nil {
+	readKV(t, b, "article", "put", one)
+	if err := b.WriteJSON(clientMsg{Op: "kv_unsub", Target: "article"}); err != nil {
 		t.Fatal(err)
 	}
 	waitForSubscriptions(t, nc, base)

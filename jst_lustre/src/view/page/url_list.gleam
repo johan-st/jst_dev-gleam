@@ -47,24 +47,53 @@ pub fn list(
 }
 
 fn allowed(cbs: Callbacks(msg), url: ShortUrl, key: String) -> Bool {
-  url.created_by != ""
-  && session.subject(cbs.auth) == Some(url.created_by)
-  && session.permission_any(cbs.auth, [key])
+  session.allowed(cbs.auth, url.created_by, key)
+}
+
+fn can_toggle(cbs: Callbacks(msg), url: ShortUrl) -> Bool {
+  case url.suspended && session.subject(cbs.auth) == Some(url.created_by) {
+    True -> False
+    False ->
+      allowed(cbs, url, case toggle_state(cbs, url) {
+        True -> "url.disable"
+        False -> "url.restore"
+      })
+  }
+}
+
+fn toggle_state(cbs: Callbacks(msg), url: ShortUrl) -> Bool {
+  case session.subject(cbs.auth) == Some(url.created_by) {
+    True -> url.is_active
+    False -> !url.suspended
+  }
+}
+
+fn toggle_label(cbs: Callbacks(msg), url: ShortUrl) -> String {
+  case
+    session.subject(cbs.auth) == Some(url.created_by),
+    toggle_state(cbs, url)
+  {
+    False, True -> "Suspend"
+    False, False -> "Release hold"
+    True, True -> "Deactivate"
+    True, False -> "Activate"
+  }
 }
 
 fn status(url: ShortUrl, cbs: Callbacks(msg)) -> Element(msg) {
-  let #(label, color, action) = case url.is_active {
-    True -> #("Active", ui.ColorGreen, "Deactivate ")
-    False -> #("Inactive", ui.ColorRed, "Activate ")
+  let #(label, color) = case url.suspended, url.is_active {
+    True, _ -> #("Suspended", ui.ColorRed)
+    False, True -> #("Active", ui.ColorGreen)
+    False, False -> #("Inactive", ui.ColorRed)
   }
-  case allowed(cbs, url, "urls.edit") {
+  case can_toggle(cbs, url) {
     False -> ui.status_badge(label, color)
     True ->
       ui.status_action(
         label,
         color,
-        action <> url.short_code,
-        cbs.toggle_active_clicked(url.id, url.is_active),
+        toggle_label(cbs, url) <> " " <> url.short_code,
+        cbs.toggle_active_clicked(url.id, toggle_state(cbs, url)),
       )
   }
 }
@@ -203,7 +232,13 @@ fn expanded_url_card(
           ),
         ]),
         html.div([attr.class("space-y-3 text-sm mb-4")], [
-          meta_row("Created By:", url.created_by),
+          meta_row("Owner", url.created_by),
+          ui.button_link(
+            "Link details",
+            routes.to_string(routes.UrlShortInfo(url.id)),
+            ui.ColorTeal,
+            False,
+          ),
           meta_row("Access Count:", int.to_string(url.access_count)),
           meta_row(
             "Created:",
@@ -238,23 +273,20 @@ fn link_actions(
       ui.ButtonStateNormal,
       cbs.copy_clicked(url.short_code),
     ),
-    case allowed(cbs, url, "urls.edit") {
+    case can_toggle(cbs, url) {
       False -> element.none()
       True ->
         ui.button_on_click(
-          case url.is_active {
-            True -> "Deactivate"
-            False -> "Activate"
-          },
-          case url.is_active {
+          toggle_label(cbs, url),
+          case toggle_state(cbs, url) {
             True -> ui.ColorOrange
             False -> ui.ColorTeal
           },
           ui.ButtonStateNormal,
-          cbs.toggle_active_clicked(url.id, url.is_active),
+          cbs.toggle_active_clicked(url.id, toggle_state(cbs, url)),
         )
     },
-    case allowed(cbs, url, "urls.delete") {
+    case !url.suspended && allowed(cbs, url, "url.delete") {
       False -> element.none()
       True ->
         ui.button_on_click(
@@ -286,7 +318,7 @@ pub fn details(
       ui.content_container([
         ui.help_text("Short code · " <> url.short_code),
         ui.help_text("Target URL · " <> url.target_url),
-        ui.help_text("Created by · " <> url.created_by),
+        ui.help_text("Owner · " <> url.created_by),
         ui.help_text(
           "Created · "
           <> birl.to_naive_date_string(birl.from_unix(url.created_at)),
@@ -296,9 +328,10 @@ pub fn details(
           <> birl.to_naive_date_string(birl.from_unix(url.updated_at)),
         ),
         ui.help_text("Access count · " <> int.to_string(url.access_count)),
-        case url.is_active {
-          True -> ui.status_badge("Active", ui.ColorGreen)
-          False -> ui.status_badge("Inactive", ui.ColorRed)
+        case url.suspended, url.is_active {
+          True, _ -> ui.status_badge("Suspended", ui.ColorRed)
+          False, True -> ui.status_badge("Active", ui.ColorGreen)
+          False, False -> ui.status_badge("Inactive", ui.ColorRed)
         },
         link_actions(url, cbs, copy_feedback, "Delete URL"),
       ]),
@@ -317,7 +350,7 @@ fn show_confirmation(
     Some(#(id, _)) ->
       case
         list.find(urls, fn(url) {
-          url.id == id && allowed(cbs, url, "urls.delete")
+          url.id == id && !url.suspended && allowed(cbs, url, "url.delete")
         })
       {
         Ok(url) -> delete_confirmation_modal(url, cbs)

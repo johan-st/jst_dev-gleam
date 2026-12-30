@@ -12,8 +12,6 @@ import (
 	"strconv"
 	"time"
 
-	"scion/opgrant"
-
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	"github.com/nats-io/nats.go"
@@ -45,6 +43,10 @@ func (m Management) chatRoutes(ctx context.Context, mux *http.ServeMux, nc *nats
 	mux.HandleFunc("POST "+chatPath+"session", b.post)
 	mux.HandleFunc("POST "+chatPath+"request", b.post)
 	mux.HandleFunc("GET "+chatPath+"live", b.live)
+	mux.HandleFunc("GET "+chatPath+"reports", b.reports)
+	for _, op := range []string{"report", "hide", "close"} {
+		mux.HandleFunc("POST "+chatPath+"{room}/"+op, b.control(op))
+	}
 	return nil
 }
 
@@ -81,11 +83,32 @@ func (b chatBoundary) check(r *http.Request, room string, c chatCommand, actions
 	if err != nil {
 		return err
 	}
-	if userIDFromRequest(r) != "" {
-		return b.authorize(r, "chat-"+room, data, actions...)
+	subject := userIDFromRequest(r)
+	guest := subject == ""
+	if guest {
+		subject = access.ChatGuest
 	}
-	guest := opgrant.Principal{SubjectID: access.ChatGuest, SessionExpiresAt: uint64(time.Now().Unix()) + opgrant.MaxAgeSeconds}
-	return b.Grants.Authorize(r.Context(), guest, "chat-"+room, data, actions...)
+	for _, action := range actions {
+		path := []string{"chat", "room"}
+		if action == rights.ChatRequest {
+			path = []string{"chat", "request", subject}
+		}
+		if action == rights.ChatClose {
+			path = append(path, subject)
+		}
+		if room != "" {
+			path = append(path, room)
+		}
+		if guest {
+			err = b.authorizeGuest(r, subject, path, data, action)
+		} else {
+			err = b.authorize(r, path, data, action)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (b chatBoundary) post(w http.ResponseWriter, r *http.Request) {
@@ -146,6 +169,76 @@ func (b chatBoundary) post(w http.ResponseWriter, r *http.Request) {
 		notified = err == nil && reply.Header.Get(micro.ErrorHeader) == ""
 	}
 	respJson(w, map[string]any{"room_id": req.ID, "notified": notified}, http.StatusOK)
+}
+
+func (b chatBoundary) reports(w http.ResponseWriter, r *http.Request) {
+	privateAccess(w)
+	path := []string{"chat", "room", "reported"}
+	closeRoom := b.authorize(r, path, []byte("reports"), rights.ChatClose) == nil
+	hide := b.authorize(r, path, []byte("reports"), rights.ChatHide) == nil
+	if !hide && !closeRoom {
+		accessError(w, rights.ErrDenied)
+		return
+	}
+	reports, err := b.store.Reports(r.Context(), closeRoom, hide)
+	if err != nil {
+		accessError(w, err)
+		return
+	}
+	respJson(w, reports, http.StatusOK)
+}
+
+func (b chatBoundary) control(op string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		privateAccess(w)
+		media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if media != "application/json" || r.Header.Get("Sec-Fetch-Site") == "cross-site" || r.Header.Get("Origin") != "" && !upgrader.CheckOrigin(r) {
+			accessError(w, rights.ErrDenied)
+			return
+		}
+		room, post := r.PathValue("room"), r.URL.Query().Get("message")
+		var seq uint64
+		var err error
+		if post != "" {
+			seq, err = strconv.ParseUint(post, 10, 64)
+			if err != nil || seq == 0 || strconv.FormatUint(seq, 10) != post {
+				http.Error(w, "Invalid post", 400)
+				return
+			}
+		}
+		if op == "report" {
+			err = b.check(r, room, chatCommand{Kind: op, ID: post}, rights.ChatRead)
+			if err == nil {
+				err = b.store.Report(r.Context(), room, chatIdentity(r), seq)
+			}
+		} else {
+			if (op == "hide") != (seq != 0) {
+				http.Error(w, "Invalid target", 400)
+				return
+			}
+			path := []string{"chat", "room", "reported", room}
+			action := rights.ChatClose
+			if op == "hide" {
+				path = append(path, "message", post)
+				action = rights.ChatHide
+			}
+			err = b.authorize(r, path, []byte(r.URL.RequestURI()), action)
+			if err == nil {
+				err = b.store.Moderate(r.Context(), room, seq)
+			}
+		}
+		if errors.Is(err, api.ErrDenied) {
+			err = rights.ErrDenied
+		}
+		if errors.Is(err, api.ErrConflict) {
+			err = rights.ErrConflict
+		}
+		if err != nil {
+			accessError(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
 }
 
 type chatRoom struct {
@@ -230,8 +323,8 @@ func (s *chatSession) update(rows []api.State, initial bool) bool {
 			continue
 		}
 		// A waiting responder should not learn when a private message arrives.
-		if s.room != "" && v.Status == "request" && s.visible[r.ID] == r.Version {
-			return true
+		if v.Status == "request" && s.visible[r.ID] != 0 {
+			continue
 		}
 		s.visible[r.ID] = r.Version
 		f.Rooms = append(f.Rooms, v)

@@ -18,7 +18,7 @@ import (
 
 const realm = "jst.dev"
 const root = "scion-root"
-const admin = "Admin"
+const currentSchema = 3
 const initialGrant = "bootstrap-admin"
 
 // GameGuest is a non-account subject. Only the game session boundary uses it.
@@ -35,36 +35,26 @@ func gameActions() []string {
 	return []string{api.GameCreate, api.GameJoin, api.GameLive, api.GameMove, api.GameRematch, api.GameWatch}
 }
 
-// Catalog lists every permission in Scion's canonical order.
-func Catalog() []string {
-	return slices.Concat(
-		[]string{api.Create, api.Delete, api.Edit, api.Publish,
-			api.ChatClose, api.ChatRead, api.ChatRequest, api.ChatRespond, api.ChatSend}, gameActions(),
-		[]string{api.ViewPhos, api.ProfileEdit, api.ProfilePassword, api.ProfileRead,
-			api.ManageRoles, api.URLCreate, api.URLDelete, api.URLEdit, api.Invite, api.ManageUsers})
+type assignment struct {
+	Role, Grant string
+	// Individual keeps the intent of a retired assignment. Scion alone grants access.
+	Individual *api.Role `json:",omitempty"`
 }
 
-func presets() map[string]api.Role {
-	member := func(name string, extra ...string) api.Role {
-		act := append(gameActions(), api.ProfileEdit, api.ProfilePassword, api.ProfileRead, api.URLCreate, api.URLDelete, api.URLEdit)
-		act = append(act, chatActions()...)
-		act = append(act, extra...)
-		slices.Sort(act)
-		return api.Role{Name: name, Act: act}
+func (t *transaction) assigned(m assignment) api.Role {
+	if m.Grant == initialGrant {
+		return bootstrapGrants()
 	}
-	return map[string]api.Role{
-		admin:      {Name: admin, Act: Catalog(), Delegate: Catalog()},
-		"Editor":   member("Editor", api.Create, api.Delete, api.Edit, api.Publish),
-		"Author":   member("Author", api.Create, api.Edit),
-		"Observer": member("Observer", api.ViewPhos),
-		"Member":   member("Member"),
+	if m.Individual != nil {
+		return *m.Individual
 	}
+	return t.Roles[m.Role]
 }
-
-type assignment struct{ Role, Grant string }
 
 type state struct {
 	Authority scion.StateData
+	Schema    int
+	Issued    map[string][]string
 	Roles     map[string]api.Role
 	Members   map[string]assignment
 	Invites   map[string]invite
@@ -124,7 +114,22 @@ func (t *transaction) register(id, authorizer string) error {
 }
 
 func (t *transaction) can(ctx context.Context, id, permission string) bool {
-	return scion.Evaluate(ctx, scion.View{Snapshot: t.snap, Mode: scion.Current}, id, permission, []string{realm}, t.at, scion.StandardPolicy()).Allowed()
+	return t.on(ctx, id, permission, scopeFor(choices[permission].acting(false), id).Path)
+}
+
+func (t *transaction) on(ctx context.Context, id, permission string, path []string) bool {
+	return scion.Evaluate(ctx, scion.View{Snapshot: t.snap, Mode: scion.Current}, id, permission, path, t.at, scion.StandardPolicy()).Allowed()
+}
+
+func (t *transaction) wide(ctx context.Context, id string) []string {
+	var result []string
+	for _, p := range Catalog() {
+		c := choices[p]
+		if c.User != "" && c.Admin != "" && t.on(ctx, id, p, scopeFor(c.Admin, id).Path) {
+			result = append(result, p)
+		}
+	}
+	return result
 }
 
 func (t *transaction) command(ctx context.Context, actor string, cmd scion.Command) (*scion.Transition, error) {
@@ -137,12 +142,12 @@ func (t *transaction) command(ctx context.Context, actor string, cmd scion.Comma
 	return tr, err
 }
 
-func (t *transaction) issue(ctx context.Context, actor, target, grant string, role api.Role, key ed25519.PrivateKey) (*scion.Transition, error) {
+func (t *transaction) issue(ctx context.Context, actor, target, grant string, part grantPart, key ed25519.PrivateKey) (*scion.Transition, error) {
 	env, err := scion.Sign(scion.Payload{
 		Version: 1, RealmID: realm, RootEpoch: t.Authority.Root.Epoch,
 		GrantID: grant, IssuerSubjectID: actor, IssuerKeyID: actor, SubjectID: target,
-		Permissions: append([]string{}, role.Act...), DelegatePermissions: append([]string{}, role.Delegate...),
-		Scope:    scion.Scope{Path: []string{}, Subtree: true},
+		Permissions: append([]string{}, part.act...), DelegatePermissions: append([]string{}, part.delegate...),
+		Scope:    part.scope,
 		IssuedAt: t.at.Latest, NotBefore: t.at.Latest, ExpiresAt: scion.MaxInteger,
 	}, key)
 	if err != nil {
@@ -151,41 +156,92 @@ func (t *transaction) issue(ctx context.Context, actor, target, grant string, ro
 	return t.command(ctx, actor, scion.Command{Kind: "issue", Grant: &env})
 }
 
-// Probe admission without applying the transition. Acting never implies delegation.
+// An invitation has no recipient yet. Probe the entire delegation scope
+// needed to instantiate each template, then recheck on real issuance.
 func (t *transaction) mayGrant(ctx context.Context, actor string, role api.Role) bool {
-	if len(role.Act)+len(role.Delegate) == 0 {
-		return true
+	keys := slices.Concat(role.Act, role.Delegate)
+	slices.Sort(keys)
+	for _, part := range parts(api.Role{Delegate: slices.Compact(keys)}, actor) {
+		if _, err := t.issue(ctx, actor, actor, uuid.NewString(), part, t.signer(actor)); err != nil {
+			return false
+		}
 	}
-	_, err := t.issue(ctx, actor, actor, uuid.NewString(), role, t.signer(actor))
-	return err == nil
+	return true
+}
+
+func (t *transaction) issueSet(ctx context.Context, actor, id, version string, role api.Role, key ed25519.PrivateKey) error {
+	for _, part := range parts(role, id) {
+		grantID := uuid.NewString()
+		if err := t.apply(t.issue(ctx, actor, id, grantID, part, key)); err != nil {
+			return err
+		}
+		t.Issued[version] = append(t.Issued[version], grantID)
+	}
+	return nil
+}
+
+// Only the offline bootstrap receives explicit delegation over the catalog.
+func (t *transaction) provision(ctx context.Context, id string, key ed25519.PrivateKey) error {
+	t.Schema = currentSchema
+	t.Issued = make(map[string][]string)
+	operator := bootstrapGrants()
+	if err := t.issueSet(ctx, root, id, initialGrant, operator, key); err != nil {
+		return err
+	}
+	if _, ok := t.Authority.Subjects[GameGuest]; !ok {
+		if err := t.register(GameGuest, "operator"); err != nil {
+			return err
+		}
+	}
+	if err := t.issueSet(ctx, root, GameGuest, "guest-games", api.Role{Act: gameActions()}, key); err != nil {
+		return err
+	}
+	if _, ok := t.Authority.Subjects[ChatGuest]; !ok {
+		if err := t.register(ChatGuest, "operator"); err != nil {
+			return err
+		}
+	}
+	return t.issueSet(ctx, root, ChatGuest, "guest-chat", api.Role{Act: chatActions()}, key)
 }
 
 func (t *transaction) assign(ctx context.Context, actor, id, name string) error {
-	if actor == id || t.Members[id].Grant == initialGrant {
-		return api.ErrDenied
-	}
 	role, ok := t.Roles[name]
 	if !ok && name != "" {
 		return api.ErrInvalid
 	}
+	return t.replace(ctx, actor, id, role)
+}
+
+// replace also accepts an invitation's immutable snapshot after a role is retired.
+func (t *transaction) replace(ctx context.Context, actor, id string, role api.Role) error {
+	if actor == id || t.Members[id].Grant == initialGrant {
+		return api.ErrDenied
+	}
 	if err := t.enroll(id); err != nil {
 		return err
 	}
-	if old := t.Members[id]; old.Grant != "" {
-		if err := t.apply(t.command(ctx, actor, scion.Command{Kind: "revoke", TargetGrantID: old.Grant})); err != nil {
-			return err
+	if version := t.Members[id].Grant; version != "" {
+		ids := t.Issued[version]
+		if len(ids) == 0 {
+			return scion.ErrStateCorrupt
 		}
+		for _, grant := range ids {
+			if err := t.apply(t.command(ctx, actor, scion.Command{Kind: "revoke", TargetGrantID: grant})); err != nil {
+				return err
+			}
+		}
+		delete(t.Issued, version)
 	}
 	delete(t.Members, id)
-	if name == "" {
+	if len(role.Act)+len(role.Delegate) == 0 {
 		return nil
 	}
-	member := assignment{Role: name}
-	if len(role.Act)+len(role.Delegate) > 0 {
-		member.Grant = uuid.NewString()
-		if err := t.apply(t.issue(ctx, actor, id, member.Grant, role, t.signer(actor))); err != nil {
-			return err
-		}
+	member := assignment{Role: role.Name, Grant: uuid.NewString()}
+	if role.Name == "" {
+		member.Individual = &role
+	}
+	if err := t.issueSet(ctx, actor, id, member.Grant, role, t.signer(actor)); err != nil {
+		return err
 	}
 	t.Members[id] = member
 	return nil
@@ -213,4 +269,13 @@ func (s *Store) clock() (scion.TimeBounds, error) {
 	}
 	s.lastTime = now
 	return scion.TimeBounds{Earliest: uint64(now), Latest: uint64(now)}, nil
+}
+
+// Hints projects acting keys and cross-owner scopes from one current snapshot.
+func (s *Store) Hints(ctx context.Context, id string) ([]string, []string, error) {
+	t, err := s.read(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return t.actions(ctx, id), t.wide(ctx, id), ctx.Err()
 }

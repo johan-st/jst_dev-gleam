@@ -59,8 +59,19 @@ func TestBootstrap(t *testing.T) {
 	ctx := t.Context()
 	d, err := s.Directory(ctx, id)
 	check(t, err)
-	if d.Revision != 1 || d.Admin != id || d.Members[id] != admin || !slices.Equal(d.Actions, Catalog()) || !slices.Equal(d.Delegations, Catalog()) {
+	if d.Revision != 1 || d.Admin != id || d.Members[id] != "" || len(d.Roles) != 1 || d.Roles["User"].Name != "User" || d.Custom["User"] || !slices.Equal(d.Actions, Catalog()) || !slices.Equal(d.Delegations, Catalog()) {
 		t.Fatal(d)
+	}
+	for _, old := range []string{"Member", "Author", "Editor", "Observer", "Admin"} {
+		if err := s.Assign(ctx, id, 1, uuid.NewString(), old); !errors.Is(err, api.ErrInvalid) {
+			t.Fatal("retired role assignable", old, err)
+		}
+		if _, err := s.Invite(ctx, id, 1, "new@example.test", old); !errors.Is(err, api.ErrInvalid) {
+			t.Fatal("retired role offered", old, err)
+		}
+	}
+	if err := s.RemoveRole(ctx, id, 1, "User"); !errors.Is(err, api.ErrInvalid) {
+		t.Fatal("removed built-in User", err)
 	}
 	for _, stranger := range []string{"johan-st", root, uuid.NewString()} {
 		got, err := s.Permissions(ctx, stranger)
@@ -86,10 +97,10 @@ func TestRolesAndRevocation(t *testing.T) {
 	other, err := Open(ctx, js, s.key)
 	check(t, err)
 	lead, writer := uuid.NewString(), uuid.NewString()
-	author := presets()["Author"].Act
-	check(t, s.AddRole(ctx, id, 1, api.Role{Name: "Team lead", Act: []string{api.Invite, api.ManageUsers}, Delegate: author}))
+	ordinary := presets()["User"].Act
+	check(t, s.AddRole(ctx, id, 1, api.Role{Name: "Team lead", Act: []string{api.Invite, api.ManageUsers}, Delegate: ordinary}))
 	check(t, s.Assign(ctx, id, 2, lead, "Team lead"))
-	if err = s.Assign(ctx, id, 2, writer, "Editor"); !errors.Is(err, api.ErrConflict) {
+	if err = s.Assign(ctx, id, 2, writer, "Team lead"); !errors.Is(err, api.ErrConflict) {
 		t.Fatal("stale revision", err)
 	}
 	d, err := other.Directory(ctx, lead)
@@ -100,17 +111,17 @@ func TestRolesAndRevocation(t *testing.T) {
 	if err = s.Assign(ctx, lead, 3, id, ""); !errors.Is(err, api.ErrDenied) {
 		t.Fatal(err)
 	}
-	if err = s.Assign(ctx, lead, 3, writer, "Editor"); !errors.Is(err, api.ErrDenied) {
+	if err = s.Assign(ctx, lead, 3, writer, "Team lead"); !errors.Is(err, api.ErrDenied) {
 		t.Fatal(err)
 	}
-	check(t, other.Assign(ctx, lead, 3, writer, "Author"))
+	check(t, other.Assign(ctx, lead, 3, writer, "User"))
 	report, err := s.ActionDirectory(ctx, id)
 	check(t, err)
-	if report.Revision != 4 || !slices.Equal(report.Effective[writer].Act, author) ||
+	if report.Revision != 4 || !slices.Equal(report.Effective[writer].Act, ordinary) ||
 		slices.Contains(report.Effective[lead].Act, api.Edit) || !slices.Contains(report.Effective[lead].Delegate, api.Edit) {
 		t.Fatal("actions and delegations must be evaluated separately", report.Effective)
 	}
-	if _, err = s.Invite(ctx, lead, 4, "editor@example.test", "Admin"); !errors.Is(err, api.ErrDenied) {
+	if _, err = s.Invite(ctx, lead, 4, "editor@example.test", "Team lead"); !errors.Is(err, api.ErrDenied) {
 		t.Fatal(err)
 	}
 	if _, err = s.Directory(ctx, writer); !errors.Is(err, api.ErrDenied) {
@@ -118,15 +129,15 @@ func TestRolesAndRevocation(t *testing.T) {
 	}
 	p, err := s.Permissions(ctx, writer)
 	check(t, err)
-	if !slices.Equal(p, author) {
+	if !slices.Equal(p, ordinary) {
 		t.Fatal(p)
 	}
-	link, err := s.Invite(ctx, lead, 4, "writer@example.test", "Author")
+	link, err := s.Invite(ctx, lead, 4, "writer@example.test", "User")
 	check(t, err)
-	check(t, s.Assign(ctx, id, 5, lead, "Member"))
+	check(t, s.Assign(ctx, id, 5, lead, "User"))
 	report, err = other.ActionDirectory(ctx, id)
 	check(t, err)
-	if report.Members[writer] != "Author" || len(report.Effective[writer].Act) != 0 ||
+	if report.Members[writer] != "User" || len(report.Effective[writer].Act) != 0 ||
 		len(report.Effective[lead].Delegate) != 0 {
 		t.Fatal("revoked authority shown as effective", report.Effective)
 	}
@@ -163,7 +174,7 @@ func TestSingleUse(t *testing.T) {
 	other, err := Open(ctx, js, s.key)
 	check(t, err)
 	email := "viewer@example.test"
-	token, err := s.Invite(ctx, id, 1, email, "Observer")
+	token, err := s.Invite(ctx, id, 1, email, "User")
 	check(t, err)
 	if err = s.Accept(ctx, token, "other@example.test", nil); !errors.Is(err, api.ErrInvite) {
 		t.Fatal(err)
@@ -205,7 +216,7 @@ func TestExpiredAndCancelled(t *testing.T) {
 	s, _, id := fixture(t)
 	ctx := context.Background()
 	email := "new@example.test"
-	link, err := s.Invite(ctx, id, 1, email, "Member")
+	link, err := s.Invite(ctx, id, 1, email, "User")
 	check(t, err)
 	d, err := s.Directory(ctx, id)
 	check(t, err)
@@ -215,7 +226,7 @@ func TestExpiredAndCancelled(t *testing.T) {
 	if err = s.Accept(ctx, link, email, nil); !errors.Is(err, api.ErrInvite) {
 		t.Fatal(err)
 	}
-	link, err = s.Invite(ctx, id, 3, email, "Member")
+	link, err = s.Invite(ctx, id, 3, email, "User")
 	check(t, err)
 	now := time.Now().Add(24 * time.Hour)
 	s.now = func() time.Time { return now }
@@ -232,7 +243,7 @@ func TestFailedRegistrationDoesNotRetainGrant(t *testing.T) {
 	s, _, id := fixture(t)
 	ctx := t.Context()
 	email := "invite@example.test"
-	token, err := s.Invite(ctx, id, 1, email, "Admin")
+	token, err := s.Invite(ctx, id, 1, email, "User")
 	check(t, err)
 	failure := errors.New("Who write failed")
 	var account string
@@ -257,7 +268,7 @@ func TestTemplatesCannotEscalateOrChangeUnderAnInvite(t *testing.T) {
 	s, _, id := fixture(t)
 	ctx := t.Context()
 	for _, r := range []api.Role{
-		{Name: "admin", Act: []string{api.Edit}},
+		{Name: "user", Act: []string{api.Edit}},
 		{Name: "Unknown", Act: []string{"all.permissions"}},
 		{Name: "Broken", Delegate: []string{api.Edit, api.Edit}},
 	} {

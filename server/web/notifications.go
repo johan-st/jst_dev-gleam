@@ -65,7 +65,7 @@ func handleProfileNotifications(nc *nats.Conn, check authorize) http.HandlerFunc
 			http.Error(w, "invalid notification request", http.StatusInternalServerError)
 			return
 		}
-		if !check.require(w, r, userID, data, rights.ProfileRead, rights.ProfileEdit) {
+		if !check.require(w, r, []string{"profile", userID}, data, rights.ProfileRead, rights.ProfileEdit) {
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)

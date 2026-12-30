@@ -19,13 +19,14 @@ import (
 // One bridge per HTTP server. The first listener opens the upstream subscription
 // and the last one releases it. Socket writes always run outside the bridge lock.
 type realtime struct {
-	ctx      context.Context
-	nc       *nats.Conn
-	js       nats.JetStreamContext
-	log      *jst_log.Logger
-	slow     time.Duration
-	articles *articles.Store
-	check    authorize
+	management Management
+	changes    directoryChanges
+	ctx        context.Context
+	nc         *nats.Conn
+	js         nats.JetStreamContext
+	log        *jst_log.Logger
+	slow       time.Duration
+	articles   *articles.Store
 
 	mu    sync.Mutex
 	feeds map[feedKey]*feed
@@ -41,8 +42,8 @@ func newRealtime(ctx context.Context, nc *nats.Conn, log *jst_log.Logger, slow t
 
 type feedKey struct {
 	kind, name   string
-	user, filter string // only for durable pull consumers
-	editor       bool   // separate shared article feeds for public readers and editors
+	user, filter string            // only for durable pull consumers
+	audience     articles.Audience // cursors and snapshots belong to one draft scope
 }
 
 type clientKey struct {
@@ -176,11 +177,11 @@ func (f *feed) publishSubject(msg *nats.Msg) {
 func (f *feed) run(ctx context.Context, startSeq uint64, batch int) {
 	var err error
 	if f.key.kind == "index" {
-		err = f.bridge.articles.WatchIndex(ctx, f.key.editor, f.indexChanged, f.finishSnapshot)
+		err = f.bridge.articles.WatchIndex(ctx, f.key.audience, f.indexChanged, f.finishSnapshot)
 	} else if f.key.kind == "js" {
 		err = f.pull(ctx, startSeq, batch)
 	} else if f.key.kind == "kv" && f.key.name == "article" && f.bridge.articles != nil {
-		err = f.bridge.articles.Watch(ctx, f.key.editor, f.articleChanged, f.finishSnapshot)
+		err = f.bridge.articles.Watch(ctx, f.key.audience, f.articleChanged, f.finishSnapshot)
 	} else {
 		err = f.watch(ctx)
 	}

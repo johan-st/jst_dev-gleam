@@ -49,19 +49,19 @@ func TestWarmKVRecovery(t *testing.T) {
 	}
 	check := func(s *Store) {
 		t.Helper()
-		public, err := s.List(ctx, false)
+		public, err := s.List(ctx, Audience{})
 		if err != nil || len(public) != 10 {
 			t.Fatal("incorrect public snapshot", len(public), err)
 		}
-		all, err := s.List(ctx, true)
+		all, err := s.List(ctx, Audience{AllDrafts: true})
 		if err != nil || len(all) != 11 {
 			t.Fatal("incorrect private snapshot", len(all), err)
 		}
-		a, err := s.Focus(ctx, false, last.Id.String())
+		a, err := s.Focus(ctx, Audience{}, last.Id.String())
 		if err != nil || a.Rev != last.Rev || a.Content != body {
 			t.Fatal("lost overflow revision", err)
 		}
-		if a, err = s.Focus(ctx, false, draft.Id.String()); err != nil || a.Id != uuid.Nil {
+		if a, err = s.Focus(ctx, Audience{}, draft.Id.String()); err != nil || a.Id != uuid.Nil {
 			t.Fatal("draft in public focus", err)
 		}
 	}

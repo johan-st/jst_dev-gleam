@@ -20,6 +20,7 @@ const linkStream = "SHORT_URL_EVENTS"
 const linkPrefix = "url.events."
 
 var (
+	errHeld     = errors.New("release the moderation hold first")
 	errTaken    = errors.New("short code already exists")
 	errMissing  = errors.New("short URL not found")
 	errInactive = errors.New("short URL is inactive")
@@ -40,17 +41,17 @@ func applyLink(r projection.Item[api.ShortUrl], e linkEvent) (api.ShortUrl, erro
 	old, next := r.State, e.Value
 	switch e.Kind {
 	case "Created.v1":
-		if r.Version != 0 || next.AccessCount != 0 || !next.IsActive {
+		if r.Version != 0 || next.AccessCount != 0 || !next.IsActive || next.Suspended {
 			return old, errInvalid
 		}
 	case "Edited.v1", "Accessed.v1":
-		if old.ID == "" || next.CreatedAt != old.CreatedAt || next.CreatedBy != old.CreatedBy {
+		if old.ID == "" || next.CreatedAt != old.CreatedAt || next.CreatedBy != old.CreatedBy || next.IssuedBy != old.IssuedBy {
 			return old, errInvalid
 		}
 		if e.Kind == "Accessed.v1" {
 			old.AccessCount++
 			old.UpdatedAt = next.UpdatedAt
-			if !old.IsActive || next != old {
+			if !old.IsActive || old.Suspended || next != old {
 				return old, errInvalid
 			}
 		} else if next.AccessCount != old.AccessCount {
@@ -164,7 +165,7 @@ func (s *ShortUrlService) open(mode string) error {
 		s.runner, err = projection.Open(s.ctx, s.nc, projection.Model[api.ShortUrl, linkEvent]{
 			Stream: linkStream, Prefix: linkPrefix, Schema: 1, CacheBytes: 4 << 20, JournalBytes: 64 << 20, CheckpointEvery: 16,
 			Apply: applyLink, Size: func(u api.ShortUrl) int {
-				return 128 + len(u.ID) + len(u.ShortCode) + len(u.CreatedBy) + len(u.TargetURL)
+				return 128 + len(u.ID) + len(u.ShortCode) + len(u.CreatedBy) + len(u.IssuedBy) + len(u.TargetURL)
 			},
 		})
 	} else {
@@ -240,6 +241,10 @@ func (s *ShortUrlService) list(by string) ([]api.ShortUrl, error) {
 }
 
 func (s *ShortUrlService) create(code, target, creator string) (api.ShortUrl, error) {
+	return s.issue(api.ShortUrlCreateRequest{ShortCode: code, TargetURL: target, CreatedBy: creator, IssuedBy: creator})
+}
+func (s *ShortUrlService) issue(req api.ShortUrlCreateRequest) (api.ShortUrl, error) {
+	code := req.ShortCode
 	if code == "" {
 		var err error
 		code, err = s.generateUniqueShortCode()
@@ -248,7 +253,7 @@ func (s *ShortUrlService) create(code, target, creator string) (api.ShortUrl, er
 		}
 	}
 	now := time.Now().Unix()
-	u := api.ShortUrl{ID: uuid.NewString(), ShortCode: canonical(code), TargetURL: target, CreatedBy: creator, CreatedAt: now, UpdatedAt: now, IsActive: true}
+	u := api.ShortUrl{ID: uuid.NewString(), ShortCode: canonical(code), TargetURL: req.TargetURL, CreatedBy: req.CreatedBy, IssuedBy: req.IssuedBy, CreatedAt: now, UpdatedAt: now, IsActive: true}
 	return s.change("Created.v1", u.ID, "", func(api.ShortUrl) api.ShortUrl { return u })
 }
 
@@ -261,7 +266,11 @@ func (s *ShortUrlService) edit(req api.ShortUrlUpdateRequest) (api.ShortUrl, err
 			u.TargetURL = req.TargetURL
 		}
 		if req.IsActive != nil {
-			u.IsActive = *req.IsActive
+			if req.Moderation {
+				u.Suspended = !*req.IsActive
+			} else {
+				u.IsActive = *req.IsActive
+			}
 		}
 		u.UpdatedAt = time.Now().Unix()
 		return u
@@ -308,7 +317,10 @@ func (s *ShortUrlService) change(kind, id, code string, decide func(api.ShortUrl
 		if before.Version == 0 && kind != "Created.v1" {
 			return zero, errMissing
 		}
-		if kind == "Accessed.v1" && !before.State.IsActive {
+		if before.State.Suspended && (kind == "Deleted.v1" || kind == "Edited.v1" && (event.Value.Suspended || event.Value.ShortCode != before.State.ShortCode || event.Value.TargetURL != before.State.TargetURL)) {
+			return zero, errHeld
+		}
+		if kind == "Accessed.v1" && (!before.State.IsActive || before.State.Suspended) {
 			return zero, errInactive
 		}
 		if taken {

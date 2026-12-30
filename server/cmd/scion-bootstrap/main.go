@@ -25,7 +25,7 @@ func main() {
 	creds := flag.String("creds", "", "path to operator credentials")
 	id := flag.String("id", "", "verified, permanent Who UUID")
 	username := flag.String("username", "johan-st", "expected Who username")
-	upgrade := flag.Bool("upgrade", false, "upgrade an eight- or twenty-action realm with the offline root")
+	upgrade := flag.Bool("upgrade", false, "migrate legacy roles to scoped grants with the offline root")
 	flag.Parse()
 	if *server == "" || *creds == "" || *username == "" || uuid.Validate(*id) != nil {
 		log.Fatal("supply -server, -creds, -id and the expected -username")

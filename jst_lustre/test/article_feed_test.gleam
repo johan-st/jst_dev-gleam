@@ -19,6 +19,7 @@ pub fn metadata_focus_and_resume_test() {
       id: "doc",
       slug: "hello",
       revision: 3,
+      owner: "owner",
       title: "Welcome",
       author: "a",
       subtitle: "",

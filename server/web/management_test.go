@@ -187,8 +187,8 @@ func TestUserManagement(t *testing.T) {
 	if !strings.Contains(w.Body.String(), "johan-st") || strings.Contains(w.Body.String(), "argon2id") {
 		t.Fatal("expected a filtered directory")
 	}
-	request("POST", path+"?tab=roles", admin, "op=role&revision=1&role=Writer&act=articles.create&delegate=phos.view", http.StatusOK)
-	request("POST", path, admin, "op=assign&revision=2&id="+id+"&role=Member", 403)
+	request("POST", path+"?tab=roles", admin, "op=role&revision=1&role=Writer&act=article.create&delegate=phos.view", http.StatusOK)
+	request("POST", path, admin, "op=assign&revision=2&id="+id+"&role=User", 403)
 	w = request("POST", path+"?tab=invites", admin, "op=invite&revision=2&role=Writer&email=writer%40example.test", 200)
 	match := regexp.MustCompile(`/join#([A-Z2-7]+)`).FindStringSubmatch(w.Body.String())
 	if len(match) != 2 {
@@ -221,7 +221,7 @@ func TestUserManagement(t *testing.T) {
 	request("GET", path, writer, "", 403)
 	request("GET", "/admin/users/live", writer, "", 403)
 	request("GET", "/dashboard/stream", writer, "", 403)
-	request("POST", path, writer, "op=assign&revision=4&id="+writerID+"&role=Admin", 403)
+	request("POST", path, writer, "op=assign&revision=4&id="+writerID+"&role=User", 403)
 	// A signed-in author without profile permissions cannot use the personal topic.
 	settings := "/api/users/" + writerID + "/notifications"
 	request("GET", settings, writer, "", 403)
@@ -295,7 +295,7 @@ func TestAccessModel(t *testing.T) {
 	}
 	request("GET", path, nil, "", 401)
 	p := read("GET", admin, "", 200)
-	if p.Revision != "1" || len(p.People) != 1 || len(p.Roles) != 5 || len(p.Available) != 5 ||
+	if p.Revision != "1" || len(p.People) != 1 || len(p.Roles) != 1 || !slices.Equal(p.Available, []string{"User"}) || p.Roles[0].Name != "User" || p.Roles[0].Custom ||
 		len(p.Holders) < 1 || !slices.Equal(p.Holders[0].Act, access.Catalog()) || !slices.Equal(p.Delegations, access.Catalog()) {
 		t.Fatal("missing data for one or more tabs")
 	}
@@ -307,12 +307,12 @@ func TestAccessModel(t *testing.T) {
 	if w.Code != http.StatusForbidden {
 		t.Fatal("cross-origin write accepted")
 	}
-	p = read("POST", admin, "op=role&revision=1&role=Recruiter&act=users.invite", 200)
-	if p.Revision != "2" || p.Notice == "" || len(p.Roles) != 6 {
+	p = read("POST", admin, "op=role&revision=1&role=Recruiter&act=invitation.create", 200)
+	if p.Revision != "2" || p.Notice == "" || len(p.Roles) != 2 {
 		t.Fatal("write did not return the new snapshot")
 	}
 	p = read("POST", admin, "op=remove&revision=1&role=Recruiter", 409)
-	if p.Problem == "" || p.Revision != "2" || len(p.Roles) != 6 {
+	if p.Problem == "" || p.Revision != "2" || len(p.Roles) != 2 {
 		t.Fatal("stale mutation did not return current directory")
 	}
 	p = read("POST", admin, "op=invite&revision=2&role=Recruiter&email=staff%40example.test", 200)
@@ -324,7 +324,7 @@ func TestAccessModel(t *testing.T) {
 		"token": {token}, "email": {"staff@example.test"}, "username": {"staff"}, "password": {samplePassword},
 	}.Encode(), 200)
 	staff, id := login("staff")
-	p = read("POST", admin, "op=invite&revision=4&role=Member&email=other%40example.test", 200)
+	p = read("POST", admin, "op=invite&revision=4&role=User&email=other%40example.test", 200)
 	if len(p.Invites) != 1 || len(p.People) != 2 || p.PeopleCount != 2 {
 		t.Fatal("incomplete directory")
 	}
@@ -334,7 +334,7 @@ func TestAccessModel(t *testing.T) {
 		p.Holders[1].Name != "Guest game sessions" || p.Holders[2].Name != "Guest chat sessions" {
 		t.Fatal("inviter can see other users or their invitations")
 	}
-	request("POST", path, staff, "op=role&role=Bad&revision=5&act=users.manage", 403)
+	request("POST", path, staff, "op=role&role=Bad&revision=5&act=user.assign", 403)
 	read("POST", admin, "op=assign&revision=5&id="+id+"&role=", 200)
 	request("GET", path, staff, "", 403)
 }
@@ -379,7 +379,7 @@ func TestPrivateAccessStream(t *testing.T) {
 		return managementPage{}
 	}
 	first := bufio.NewScanner(response.Body)
-	if p := next(first); p.Tab != "roles" || p.Revision != "1" || len(p.Roles) != 5 {
+	if p := next(first); p.Tab != "roles" || p.Revision != "1" || len(p.Roles) != 1 {
 		t.Fatal("missing initial roles")
 	}
 	second, err := s.Client().Do(req.Clone(ctx))
@@ -391,7 +391,7 @@ func TestPrivateAccessStream(t *testing.T) {
 		t.Fatal(second.Status)
 	}
 	other := bufio.NewScanner(second.Body)
-	if p := next(other); p.Revision != "1" || p.RoleCount != 5 {
+	if p := next(other); p.Revision != "1" || p.RoleCount != 1 {
 		t.Fatal("missing second initial snapshot")
 	}
 	if got := site.nc.NumSubscriptions() - base; got != 2 {
@@ -399,7 +399,7 @@ func TestPrivateAccessStream(t *testing.T) {
 	}
 	request("POST", "/admin/users/data", admin, "op=role&revision=1&role=Live&act=profile.read", 200)
 	for _, tab := range []*bufio.Scanner{first, other} {
-		if p := next(tab); p.Revision != "2" || p.RoleCount != 6 || !slices.Contains(p.Available, "Live") {
+		if p := next(tab); p.Revision != "2" || p.RoleCount != 2 || !slices.Contains(p.Available, "Live") {
 			t.Fatal("did not receive the new projection")
 		}
 	}

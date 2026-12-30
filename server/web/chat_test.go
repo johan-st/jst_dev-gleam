@@ -168,7 +168,7 @@ func TestChatConversation(t *testing.T) {
 	}
 	user, _ := login("visitor")
 	request("POST", chatPath+"request", user, `{"name":"Sam"}`, 403)
-	if err := m.Grants.Assign(ctx, owner, 1, account, "Member"); err != nil {
+	if err := m.Grants.Assign(ctx, owner, 1, account, "User"); err != nil {
 		t.Fatal(err)
 	}
 	id = uuid.NewString()

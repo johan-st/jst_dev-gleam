@@ -3,32 +3,46 @@ package api
 
 import "errors"
 
+// Action names are exact Scion permissions. Resource scope is selected separately.
 const (
-	Create          = "articles.create"
-	Edit            = "articles.edit"
-	Publish         = "articles.publish"
-	Delete          = "articles.delete"
-	ChatClose       = "chat.close"
-	ChatRead        = "chat.read"
-	ChatRequest     = "chat.request"
-	ChatRespond     = "chat.respond"
-	ChatSend        = "chat.send"
-	GameCreate      = "hnefatafl.create"
-	GameJoin        = "hnefatafl.join"
-	GameLive        = "hnefatafl.live"
-	GameMove        = "hnefatafl.move"
-	GameRematch     = "hnefatafl.rematch"
-	GameWatch       = "hnefatafl.watch"
-	ViewPhos        = "phos.view"
-	ProfileEdit     = "profile.edit"
-	ProfilePassword = "profile.password"
-	ProfileRead     = "profile.read"
-	ManageRoles     = "roles.manage"
-	URLCreate       = "urls.create"
-	URLDelete       = "urls.delete"
-	URLEdit         = "urls.edit"
-	Invite          = "users.invite"
-	ManageUsers     = "users.manage"
+	Create                 = "article.create"
+	ArticleRead            = "article.read"
+	Edit                   = "article.edit"
+	Publish                = "article.publish"
+	Delete                 = "article.delete"
+	GameCreate             = "hnefatafl.create"
+	GameJoin               = "hnefatafl.join"
+	GameLive               = "hnefatafl.live"
+	GameMove               = "hnefatafl.move"
+	GameRematch            = "hnefatafl.rematch"
+	GameWatch              = "hnefatafl.watch"
+	GameClose              = "hnefatafl.close"
+	GameRevoke             = "hnefatafl.revoke_links"
+	URLCreate              = "url.create"
+	URLRead                = "url.read"
+	URLEdit                = "url.edit"
+	URLDisable             = "url.disable"
+	URLRestore             = "url.restore"
+	URLDelete              = "url.delete"
+	ChatRespond            = "chat.respond"
+	ChatRequest            = "chat.request"
+	ChatRead               = "chat.read"
+	ChatSend               = "chat.send"
+	ChatHide               = "chat.hide"
+	ChatClose              = "chat.close"
+	ProfileRead            = "profile.read"
+	ProfileEdit            = "profile.edit"
+	ProfilePassword        = "profile.password"
+	UserRead               = "user.read"
+	ManageUsers            = "user.assign"
+	Invite                 = "invitation.create"
+	RevokeInvite           = "invitation.revoke"
+	RoleRead               = "role.read"
+	ManageRoles            = "role.create"
+	RoleDelete             = "role.delete"
+	Notify                 = "notification.send"
+	ConfigureNotifications = "notification.configure"
+	ViewPhos               = "phos.view"
 )
 
 var (
@@ -42,6 +56,8 @@ var (
 type Role struct {
 	Name          string
 	Act, Delegate []string
+	// Wide selects the service-wide scope for acting keys that also have a personal scope.
+	Wide []string
 }
 
 // Invitation is safe to list. The one-time link is returned separately.
@@ -57,10 +73,9 @@ type Directory struct {
 	Roles    map[string]Role
 	Members  map[string]string
 	// Effective contains current grants by subject only on the actions screen.
-	Effective            map[string]Role
-	Inactive, Custom     map[string]bool
-	Invitations          map[string]Invitation
-	Actions, Delegations []string
-	GameGuests           []string
-	ChatGuests           []string
+	Effective                  map[string]Role
+	Inactive, Custom           map[string]bool
+	Invitations                map[string]Invitation
+	Actions, Delegations, Wide []string
+	GameGuests, ChatGuests     []string
 }

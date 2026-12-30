@@ -15,7 +15,7 @@ import (
 	"jst_dev/server/projection"
 )
 
-// Store keeps one ordered, preloaded catalog for all HTTP lists and both socket
+// Store keeps one ordered, preloaded catalog for all HTTP lists and all socket
 // audiences. Cache only a bounded amount of content. An older client asking
 // for a full replay can fetch an uncached body by its exact commit sequence.
 type Store struct {
@@ -115,7 +115,7 @@ func (c *Store) materialize(ctx context.Context, r row) (Article, error) {
 		if err = json.Unmarshal(msg.Data, &a); err != nil {
 			return Article{}, err
 		}
-		if a.Id != r.article.Id || a.PublishedAt != r.article.PublishedAt {
+		if a.Id != r.article.Id || a.PublishedAt != r.article.PublishedAt || a.Owner != r.article.Owner {
 			return Article{}, projection.ErrGap
 		}
 		a.Rev = r.version
@@ -124,10 +124,21 @@ func (c *Store) materialize(ctx context.Context, r row) (Article, error) {
 	return a, nil
 }
 
-func (e entries) visible(editor bool) []row {
+// Audience is the verified draft scope for a catalog or feed. Its zero value
+// shows only published articles. Unowned legacy drafts require AllDrafts.
+type Audience struct {
+	DraftOwner string
+	AllDrafts  bool
+}
+
+func (v Audience) includes(a Article) bool {
+	return a.PublishedAt > 0 || v.AllDrafts || v.DraftOwner != "" && a.Owner == v.DraftOwner
+}
+
+func (e entries) visible(audience Audience) []row {
 	rows := make([]row, 0, len(e.items))
 	for _, r := range e.items {
-		if editor || r.article.PublishedAt > 0 {
+		if audience.includes(r.article) {
 			rows = append(rows, r)
 		}
 	}
@@ -136,10 +147,10 @@ func (e entries) visible(editor bool) []row {
 
 // Focus loads the visible revision for a tab following the live index.
 // The body is read by exact sequence only when it exceeded the cache budget.
-func (c *Store) Focus(ctx context.Context, editor bool, key string) (Article, error) {
+func (c *Store) Focus(ctx context.Context, audience Audience, key string) (Article, error) {
 	var r row
 	err := c.view.Read(ctx, c.committed.Load(), func(e entries, _ uint64) { r = e.items[key] })
-	if err != nil || r.version == 0 || (!editor && r.article.PublishedAt <= 0) {
+	if err != nil || r.version == 0 || !audience.includes(r.article) {
 		return Article{}, err
 	}
 	return c.materialize(ctx, r)
@@ -147,9 +158,9 @@ func (c *Store) Focus(ctx context.Context, editor bool, key string) (Article, er
 
 // List returns the audience's committed documents without checking every
 // subject head. A read after a local save waits for the corresponding event.
-func (c *Store) List(ctx context.Context, editor bool) ([]Article, error) {
+func (c *Store) List(ctx context.Context, audience Audience) ([]Article, error) {
 	var rows []row
-	if err := c.view.Read(ctx, c.committed.Load(), func(e entries, _ uint64) { rows = e.visible(editor) }); err != nil {
+	if err := c.view.Read(ctx, c.committed.Load(), func(e entries, _ uint64) { rows = e.visible(audience) }); err != nil {
 		return nil, err
 	}
 	result := make([]Article, 0, len(rows))
@@ -164,23 +175,23 @@ func (c *Store) List(ctx context.Context, editor bool) ([]Article, error) {
 }
 
 // Watch supplies one permission-filtered snapshot followed by ordered commits.
-func (c *Store) Watch(ctx context.Context, editor bool, emit func(string, uint64, Article), ready func()) error {
-	return c.watch(ctx, editor, false, emit, ready)
+func (c *Store) Watch(ctx context.Context, audience Audience, emit func(string, uint64, Article), ready func()) error {
+	return c.watch(ctx, audience, false, emit, ready)
 }
 
 // WatchIndex omits the body in the initial snapshot. The gateway strips
 // unfocused live bodies before sending them to index subscribers.
-func (c *Store) WatchIndex(ctx context.Context, editor bool, emit func(string, uint64, Article), ready func()) error {
-	return c.watch(ctx, editor, true, emit, ready)
+func (c *Store) WatchIndex(ctx context.Context, audience Audience, emit func(string, uint64, Article), ready func()) error {
+	return c.watch(ctx, audience, true, emit, ready)
 }
 
-func (c *Store) watch(ctx context.Context, editor, index bool, emit func(string, uint64, Article), ready func()) error {
+func (c *Store) watch(ctx context.Context, audience Audience, index bool, emit func(string, uint64, Article), ready func()) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if err := c.view.Read(ctx, c.committed.Load(), func(entries, uint64) {}); err != nil {
 		return err
 	}
-	rows, tail, err := projection.Subscribe(ctx, c.view, func(e entries) []row { return e.visible(editor) }, func(e entries) (row, bool) { return e.last, true })
+	rows, tail, err := projection.Subscribe(ctx, c.view, func(e entries) []row { return e.visible(audience) }, func(e entries) (row, bool) { return e.last, true })
 	if err != nil {
 		return err
 	}
@@ -206,7 +217,7 @@ func (c *Store) watch(ctx context.Context, editor, index bool, emit func(string,
 			return ctx.Err()
 		}
 		a := r.article
-		if a.Id == uuid.Nil || (!editor && a.PublishedAt <= 0) {
+		if a.Id == uuid.Nil || !audience.includes(a) {
 			if !visible[r.key] {
 				continue
 			}

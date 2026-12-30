@@ -56,7 +56,7 @@ func (s *ShortUrlService) Run(ctx context.Context) error {
 	defer svc.Stop()
 	g := svc.AddGroup(api.Subj.ShortUrlGroup, micro.WithGroupQueueGroup(api.Subj.ShortUrlGroup))
 	for name, handler := range map[string]micro.HandlerFunc{
-		api.Subj.ShortUrlCreate: handle(func(r api.ShortUrlCreateRequest) (any, error) { return s.create(r.ShortCode, r.TargetURL, r.CreatedBy) }),
+		api.Subj.ShortUrlCreate: handle(func(r api.ShortUrlCreateRequest) (any, error) { return s.issue(r) }),
 		api.Subj.ShortUrlGet: handle(func(r api.ShortUrlGetRequest) (any, error) {
 			if r.ID == "" && r.ShortCode == "" {
 				return nil, errInvalid
@@ -119,6 +119,8 @@ func handle[T any](call func(T) (any, error)) micro.HandlerFunc {
 			code = "SHORT_CODE_TAKEN"
 		case errors.Is(err, errMissing):
 			code = "NOT_FOUND"
+		case errors.Is(err, errHeld):
+			code = "HELD"
 		case errors.Is(err, errInactive):
 			code = "GONE"
 		case errors.Is(err, errInvalid):

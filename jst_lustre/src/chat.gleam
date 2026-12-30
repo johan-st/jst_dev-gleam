@@ -46,6 +46,7 @@ pub type Msg {
   ConfirmClose
   CancelClose
   Close
+  Report(String)
   Requested(String, Bool)
 }
 
@@ -259,7 +260,7 @@ pub fn update(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         }
         False -> #(m, effect.none())
       }
-    Requested(_, _) -> #(m, effect.none())
+    Report(_) | Requested(_, _) -> #(m, effect.none())
   }
 }
 

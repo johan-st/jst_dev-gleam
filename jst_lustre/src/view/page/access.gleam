@@ -32,6 +32,7 @@ type Person {
     role: String,
     admin: Bool,
     inactive: Bool,
+    individual: Bool,
   )
 }
 
@@ -39,12 +40,37 @@ type Invite {
   Invite(id: String, email: String, role: String, expires: String)
 }
 
+type Choice {
+  Choice(
+    label: String,
+    action: String,
+    user: String,
+    admin: String,
+    delegated_scope: String,
+  )
+}
+
+type Service {
+  Service(name: String, note: String, choices: List(Choice))
+}
+
 type Role {
-  Role(name: String, act: List(String), delegations: List(String), custom: Bool)
+  Role(
+    name: String,
+    act: List(String),
+    delegations: List(String),
+    wide: List(String),
+    custom: Bool,
+  )
 }
 
 type Holder {
-  Holder(name: String, act: List(String), delegations: List(String))
+  Holder(
+    name: String,
+    act: List(String),
+    delegations: List(String),
+    wide: List(String),
+  )
 }
 
 type Page {
@@ -68,6 +94,11 @@ type Page {
     invites: List(Invite),
     roles: List(Role),
     holders: List(Holder),
+    services: List(Service),
+    can_assign: Bool,
+    can_revoke: Bool,
+    can_delete: Bool,
+    can_read_roles: Bool,
   )
 }
 
@@ -93,13 +124,16 @@ type InviteDraft {
 }
 
 type RoleDraft {
-  RoleDraft(name: String, checks: Set(#(String, String)))
+  RoleDraft(name: String, checks: Set(#(String, String)), preview: String)
 }
 
 /// Identify panels by resource, independent of filtering and list order.
 pub type Panel {
   RolePanel(String)
   ActionPanel(String)
+  ServicePanel(String)
+  DelegationPanel
+  ReviewPanel
 }
 
 type ScreenState {
@@ -138,6 +172,10 @@ pub type Msg {
   Build(Bool)
   RoleName(String)
   Choose(String, String, Bool)
+  Preset(String, Bool, Bool)
+  ResetDefaults
+  Preview(String)
+  ExpandAll(Bool)
   Copy
   Copied(Bool)
   Accept
@@ -189,8 +227,8 @@ pub fn from_response(data: String, origin: String) -> Model {
         "" -> ""
         path -> origin <> path
       }
-      let role = case list.contains(page.available, "Member") {
-        True -> "Member"
+      let role = case list.contains(page.available, "User") {
+        True -> "User"
         False -> ""
       }
       let screen =
@@ -212,7 +250,7 @@ fn allowed_tab(page: Page, tab: String) -> String {
   case tab {
     "actions" | "roles" -> tab
     "people" if page.can_manage -> tab
-    _ if page.can_manage || page.can_invite -> "invites"
+    _ if page.can_revoke || page.can_invite -> "invites"
     _ -> "roles"
   }
 }
@@ -251,7 +289,10 @@ fn stop_access() -> Nil
 /// Use the session to decide whether to show the menu and open the stream.
 /// The server verifies the grant for every projection and every write.
 pub fn can_open(auth: session.Session) -> Bool {
-  session.permission_any(auth, ["users.manage", "users.invite", "roles.manage"])
+  session.permission_any(auth, [
+    "user.read", "user.assign", "invitation.create", "invitation.revoke",
+    "role.read", "role.create", "role.delete",
+  ])
 }
 
 /// One subscription per visit. Switching tabs never restarts it.
@@ -321,11 +362,17 @@ pub fn change_fields(
       case change {
         Assign(id) ->
           case list.find(page.people, fn(person) { person.id == id }) {
-            Ok(person) ->
-              Some([
-                #("role", selected_role(selected, id, person.role)),
-                ..fixed
-              ])
+            Ok(person) if person.admin -> None
+            Ok(person) -> {
+              let choice = selected_role(selected, id, person.role)
+              case
+                choice == "_individual"
+                || { person.individual && !dict.has_key(selected, id) }
+              {
+                True -> None
+                False -> Some([#("role", choice), ..fixed])
+              }
+            }
             Error(_) -> None
           }
         IssueInvite ->
@@ -339,7 +386,7 @@ pub fn change_fields(
             Some(draft) ->
               Some([
                 #("role", draft.name),
-                ..list.append(set.to_list(draft.checks), fixed)
+                ..list.append(set.to_list(normalized(draft.checks)), fixed)
               ])
             None -> None
           }
@@ -460,6 +507,9 @@ fn refresh(
         set.filter(before.expanded, fn(panel) {
           case panel {
             ActionPanel(key) -> list.contains(page.catalog, key)
+            ServicePanel(name) ->
+              list.any(page.services, fn(s) { s.name == name })
+            DelegationPanel | ReviewPanel -> fresh.can_define
             RolePanel(name) ->
               list.any(page.roles, fn(role) { role.name == name })
           }
@@ -505,7 +555,8 @@ fn person_decoder() -> Decoder(Person) {
   use role <- decode.field("Role", decode.string)
   use admin <- decode.field("Admin", decode.bool)
   use inactive <- decode.field("Inactive", decode.bool)
-  decode.success(Person(id, username, email, role, admin, inactive))
+  use individual <- decode.optional_field("Individual", False, decode.bool)
+  decode.success(Person(id, username, email, role, admin, inactive, individual))
 }
 
 fn invite_decoder() -> Decoder(Invite) {
@@ -520,15 +571,33 @@ fn role_decoder() -> Decoder(Role) {
   use name <- decode.field("Name", decode.string)
   use act <- decode.field("Act", rows(decode.string))
   use delegations <- decode.field("Delegate", rows(decode.string))
+  use wide <- decode.optional_field("Wide", [], rows(decode.string))
   use custom <- decode.field("Custom", decode.bool)
-  decode.success(Role(name, act, delegations, custom))
+  decode.success(Role(name, act, delegations, wide, custom))
 }
 
 fn holder_decoder() -> Decoder(Holder) {
   use name <- decode.field("Name", decode.string)
   use act <- decode.field("Act", rows(decode.string))
   use delegations <- decode.field("Delegate", rows(decode.string))
-  decode.success(Holder(name, act, delegations))
+  use wide <- decode.optional_field("Wide", [], rows(decode.string))
+  decode.success(Holder(name, act, delegations, wide))
+}
+
+fn choice_decoder() -> Decoder(Choice) {
+  use label <- decode.field("Label", decode.string)
+  use action <- decode.field("Action", decode.string)
+  use user <- decode.field("User", decode.string)
+  use admin <- decode.field("Admin", decode.string)
+  use delegated_scope <- decode.field("Delegate", decode.string)
+  decode.success(Choice(label, action, user, admin, delegated_scope))
+}
+
+fn service_decoder() -> Decoder(Service) {
+  use name <- decode.field("Name", decode.string)
+  use note <- decode.field("Note", decode.string)
+  use choices <- decode.field("Choices", decode.list(choice_decoder()))
+  decode.success(Service(name, note, choices))
 }
 
 fn page_decoder() -> Decoder(Page) {
@@ -551,6 +620,11 @@ fn page_decoder() -> Decoder(Page) {
   use invites <- decode.field("Invites", rows(invite_decoder()))
   use roles <- decode.field("Roles", rows(role_decoder()))
   use holders <- decode.optional_field("Holders", [], rows(holder_decoder()))
+  use services <- decode.optional_field("Services", [], rows(service_decoder()))
+  use assign <- decode.optional_field("CanAssign", False, decode.bool)
+  use revoke <- decode.optional_field("CanRevoke", False, decode.bool)
+  use delete <- decode.optional_field("CanDelete", False, decode.bool)
+  use read_roles <- decode.optional_field("CanReadRoles", False, decode.bool)
   decode.success(Page(
     tab,
     subject,
@@ -571,6 +645,11 @@ fn page_decoder() -> Decoder(Page) {
     invites,
     roles,
     holders,
+    services,
+    assign,
+    revoke,
+    delete,
+    read_roles,
   ))
 }
 
@@ -694,11 +773,75 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         effect.none(),
       )
     }
-    Build(open), Screen(..) as screen -> #(
+    Preview(subject), Screen(builder: Some(draft), ..) as screen -> #(
+      Model(
+        ..model,
+        screen: Screen(
+          ..screen,
+          builder: Some(RoleDraft(..draft, preview: subject)),
+        ),
+      ),
+      effect.none(),
+    )
+    ExpandAll(open), Screen(page:, expanded:, ..) as screen -> {
+      let panels =
+        list.fold(page.services, expanded, fn(acc, service) {
+          membership(acc, ServicePanel(service.name), open)
+        })
+      #(
+        Model(..model, screen: Screen(..screen, expanded: panels)),
+        effect.none(),
+      )
+    }
+    ResetDefaults, Screen(page:, builder: Some(draft), ..) as screen -> #(
+      Model(
+        ..model,
+        screen: Screen(
+          ..screen,
+          builder: Some(RoleDraft(..draft, checks: defaults(page))),
+        ),
+      ),
+      effect.none(),
+    )
+    Preset(name, admin, on), Screen(page:, builder: Some(draft), ..) as screen -> {
+      let checks = case list.find(page.services, fn(s) { s.name == name }) {
+        Error(_) -> draft.checks
+        Ok(service) ->
+          list.fold(service.choices, draft.checks, fn(acc, c) {
+            case list.contains(page.delegations, c.action) {
+              False -> acc
+              True -> {
+                let next = case admin && c.admin != "" {
+                  True -> membership(acc, #(admin_field(c), c.action), on)
+                  False -> acc
+                }
+                case
+                  c.user != ""
+                  && {
+                    { admin && on }
+                    || { !admin && !set.contains(acc, #("wide", c.action)) }
+                  }
+                {
+                  True -> membership(next, #("act", c.action), on)
+                  False -> next
+                }
+              }
+            }
+          })
+      }
+      #(
+        Model(
+          ..model,
+          screen: Screen(..screen, builder: Some(RoleDraft(..draft, checks:))),
+        ),
+        effect.none(),
+      )
+    }
+    Build(open), Screen(page:, ..) as screen -> #(
       Model(
         ..model,
         screen: Screen(..screen, builder: case open {
-          True -> Some(RoleDraft("", set.new()))
+          True -> Some(RoleDraft("", defaults(page), "{subject}"))
           False -> None
         }),
       ),
@@ -823,7 +966,7 @@ fn tabs(page: Page) -> Element(msg) {
         True -> tab("people", "People", page.people_count)
         False -> element.none()
       },
-      case page.can_manage || page.can_invite {
+      case page.can_revoke || page.can_invite {
         True -> tab("invites", "Invitations", page.invite_count)
         False -> element.none()
       },
@@ -895,24 +1038,29 @@ fn person(page: Page, p: Person, selected: Dict(String, String)) -> Element(Msg)
     True -> p.username <> " (you)"
     False -> p.username
   }
-  let role = case p.role {
-    "" -> "No role"
-    name -> name
+  let role = case p.individual, p.role {
+    True, _ -> "Individual grants"
+    _, "" -> "No role"
+    _, name -> name
   }
   let fixed =
-    me || p.admin || { p.role != "" && !list.contains(page.available, p.role) }
+    !page.can_assign
+    || me
+    || p.admin
+    || { p.role != "" && !list.contains(page.available, p.role) }
   ui.card_with_title(p.id, name, [
     ui.help_text(p.email),
+    ui.help_text("ID · " <> p.id),
     html.div([attr.class("flex flex-wrap gap-2 mt-3")], [
       case p.admin {
-        True -> ui.status_badge("Bootstrap admin", ui.ColorTeal)
+        True -> ui.status_badge("Bootstrap operator", ui.ColorTeal)
         False -> element.none()
       },
       case p.inactive {
         True -> ui.status_badge("Inactive", ui.ColorOrange)
         False -> element.none()
       },
-      case fixed {
+      case fixed && !p.admin {
         True -> ui.status_badge(role, ui.ColorPink)
         False -> element.none()
       },
@@ -920,8 +1068,18 @@ fn person(page: Page, p: Person, selected: Dict(String, String)) -> Element(Msg)
     case fixed {
       True -> element.none()
       False -> {
-        let chosen = selected_role(selected, p.id, p.role)
-        let state = case chosen == p.role && !p.inactive {
+        let choices = [#("", "No role"), ..options(page)]
+        let #(current, choices) = case p.individual {
+          True -> #("_individual", [
+            #("_individual", "Keep individual grants"),
+            ..choices
+          ])
+          False -> #(p.role, choices)
+        }
+        let chosen = selected_role(selected, p.id, current)
+        let state = case
+          chosen == "_individual" || { chosen == current && !p.inactive }
+        {
           True -> ui.ButtonStateDisabled
           False -> ui.ButtonStateNormal
         }
@@ -932,7 +1090,7 @@ fn person(page: Page, p: Person, selected: Dict(String, String)) -> Element(Msg)
                 "Role for " <> p.username,
                 "role-" <> p.id,
                 "role",
-                [#("", "No role"), ..options(page)],
+                choices,
                 chosen,
                 Select(p.id, _),
                 [],
@@ -1023,6 +1181,13 @@ fn invitations(
               ),
             ]),
             ui.content_container([
+              case invite.role {
+                "User" ->
+                  ui.help_text(
+                    "The User role includes all available Use permissions. Manage and Delegate are off.",
+                  )
+                _ -> element.none()
+              },
               ui.help_text("Share the link privately. No email will be sent."),
               ui.submit("Create link", ui.ColorTeal, case invite.role {
                 "" -> ui.ButtonStateDisabled
@@ -1050,10 +1215,24 @@ fn invitations(
                     ui.help_text(i.email),
                     ui.help_text("Expires " <> i.expires),
                   ]),
-                  ui.status_badge(i.role, ui.ColorPink),
-                  form(page, CancelInvite(i.id), [
-                    ui.submit("Revoke link", ui.ColorRed, ui.ButtonStateNormal),
-                  ]),
+                  ui.status_badge(
+                    case i.role {
+                      "" -> "Individual grants"
+                      name -> name
+                    },
+                    ui.ColorPink,
+                  ),
+                  case page.can_revoke {
+                    False -> element.none()
+                    True ->
+                      form(page, CancelInvite(i.id), [
+                        ui.submit(
+                          "Revoke link",
+                          ui.ColorRed,
+                          ui.ButtonStateNormal,
+                        ),
+                      ])
+                  },
                 ],
               )
             }),
@@ -1063,76 +1242,59 @@ fn invitations(
   ]
 }
 
-fn permission(key: String) -> String {
-  case key {
-    "articles.create" -> "Create articles"
-    "articles.edit" -> "Edit articles"
-    "articles.delete" -> "Delete articles"
-    "articles.publish" -> "Publish and unpublish"
-    "chat.close" -> "Close a chat"
-    "chat.read" -> "Read chats"
-    "chat.request" -> "Request a chat"
-    "chat.respond" -> "Answer chat requests"
-    "chat.send" -> "Send chat messages"
-    "hnefatafl.create" -> "Create a Hnefatafl game"
-    "hnefatafl.join" -> "Join a Hnefatafl game"
-    "hnefatafl.live" -> "View a Hnefatafl board"
-    "hnefatafl.move" -> "Make a Hnefatafl move"
-    "hnefatafl.rematch" -> "Manage Hnefatafl rematches"
-    "hnefatafl.watch" -> "Use a Hnefatafl spectator link"
-    "phos.view" -> "View Phos traces"
-    "profile.edit" -> "Edit your profile"
-    "profile.password" -> "Change your password"
-    "profile.read" -> "View your profile"
-    "roles.manage" -> "Manage role templates"
-    "urls.create" -> "Create your own short links"
-    "urls.delete" -> "Delete your short links"
-    "urls.edit" -> "Edit your short links"
-    "users.invite" -> "Invite people"
-    "users.manage" -> "View users and assign roles"
-    _ -> key
+fn choices(page: Page) -> List(Choice) {
+  list.flat_map(page.services, fn(s) { s.choices })
+}
+
+fn choice(page: Page, key: String) -> Choice {
+  list.find(choices(page), fn(c) { c.action == key })
+  |> result.unwrap(Choice(key, key, "", "", ""))
+}
+
+fn admin_field(c: Choice) -> String {
+  case c.user {
+    "" -> "act"
+    _ -> "wide"
   }
 }
 
-fn scope(key: String) -> String {
-  case key {
-    "articles.create" -> "Start an unpublished article."
-    "articles.edit" ->
-      "Edit drafts. Editing a published article also requires articles.publish."
-    "articles.publish" ->
-      "Publish or unpublish an article. Changing the text also requires articles.edit."
-    "articles.delete" -> "Delete a draft or a published article."
-    "chat.close" -> "End a conversation you belong to."
-    "chat.read" -> "Read your conversations and their live updates."
-    "chat.request" -> "Open a private chat request."
-    "chat.respond" -> "See open requests and join one as the responder."
-    "chat.send" -> "Send messages and typing indicators in your open chats."
-    "hnefatafl.create" ->
-      "Start a private game and choose a side. Viewing the board also requires hnefatafl.live."
-    "hnefatafl.join" -> "Take an open seat with a valid player invitation."
-    "hnefatafl.live" ->
-      "Follow a game or replay as a player or invited spectator. Players can acknowledge moves."
-    "hnefatafl.move" -> "Play a legal move on your turn from your own seat."
-    "hnefatafl.rematch" ->
-      "Offer, accept or decline a rematch as a player in a finished game."
-    "hnefatafl.watch" ->
-      "Redeem a spectator invitation. Viewing the board also requires hnefatafl.live."
-    "phos.view" -> "Open the Phos dashboard and follow live traces in Debug."
-    "profile.edit" -> "Change your username or email. With profile read access, manage notification topics and send tests."
-    "profile.password" ->
-      "Change your own password using your current password."
-    "profile.read" -> "Read your account details. Notification settings also require profile edit access."
-    "roles.manage" ->
-      "Create role templates and remove unused custom roles within your delegation rights."
-    "urls.create" -> "Create a short link owned by your account."
-    "urls.delete" -> "Remove a short link owned by your account."
-    "urls.edit" ->
-      "Change, activate or deactivate a short link owned by your account."
-    "users.invite" ->
-      "Invite someone to a role you can grant and revoke your own invitations."
-    "users.manage" ->
-      "View people and their access, assign or remove roles, and revoke invitations. You cannot change your own role or the bootstrap admin."
-    _ -> ""
+fn normalized(checks: Set(#(String, String))) -> Set(#(String, String)) {
+  set.fold(checks, checks, fn(acc, pair) {
+    case pair {
+      #("wide", key) -> set.insert(acc, #("act", key))
+      _ -> acc
+    }
+  })
+}
+
+fn defaults(page: Page) -> Set(#(String, String)) {
+  choices(page)
+  |> list.filter(fn(c) {
+    c.user != "" && list.contains(page.delegations, c.action)
+  })
+  |> list.map(fn(c) { #("act", c.action) })
+  |> set.from_list
+}
+
+fn access_label(c: Choice, wide: Bool) -> String {
+  case c.user, c.admin, wide {
+    "", "", _ -> ""
+    "", scope, _ | _, scope, True -> "Manage · " <> scope
+    scope, _, False -> "Use · " <> scope
+  }
+}
+
+fn action_count(keys: List(String)) -> String {
+  case list.length(keys) {
+    1 -> "1 action"
+    n -> int.to_string(n) <> " actions"
+  }
+}
+
+fn scope_text(scope: String) -> Element(msg) {
+  case scope {
+    "" -> element.none()
+    _ -> ui.help_text(scope)
   }
 }
 
@@ -1151,7 +1313,10 @@ fn actions(
   let term = string.lowercase(string.trim(query))
   let matches =
     list.filter(page.catalog, fn(key) {
-      string.contains(string.lowercase(key <> " " <> permission(key)), term)
+      string.contains(
+        string.lowercase(key <> " " <> choice(page, key).label),
+        term,
+      )
     })
   [
     ui.form_field(
@@ -1165,7 +1330,7 @@ fn actions(
       [attr.placeholder("Name or permission key")],
     ),
     ui.help_text(
-      "Act lets you use an action. Delegate lets you pass it on through roles or invitations. Role templates show what a role grants.",
+      "Use and Manage show who can perform each action and where. Delegate shows who can pass it on through roles or invitations.",
     ),
     ..case matches {
       [] -> [
@@ -1181,11 +1346,18 @@ fn actions(
 }
 
 fn action_card(page: Page, key: String, expanded: Set(Panel)) -> Element(Msg) {
-  let row = fn(name, act, delegations) {
+  let c = choice(page, key)
+  let row = fn(name, act, delegations, wide) {
     #(
       name,
-      allowed_cell(list.contains(act, key)),
-      allowed_cell(list.contains(delegations, key)),
+      case list.contains(act, key) {
+        False -> allowed_cell(False)
+        True -> scope_text(access_label(c, list.contains(wide, key)))
+      },
+      case list.contains(delegations, key) {
+        False -> allowed_cell(False)
+        True -> scope_text(c.delegated_scope)
+      },
     )
   }
   let includes = fn(act, delegations) {
@@ -1197,19 +1369,32 @@ fn action_card(page: Page, key: String, expanded: Set(Panel)) -> Element(Msg) {
     |> list.map(fn(h) {
       let label = case h.name {
         "" -> "You"
-        "Guest game sessions" -> h.name
+        "Guest game sessions" | "Guest chat sessions" -> h.name
         name -> "@" <> name
       }
-      row(label, h.act, h.delegations)
+      row(label, h.act, h.delegations, h.wide)
     })
   let templates =
     page.roles
     |> list.filter(fn(r) { includes(r.act, r.delegations) })
-    |> list.map(fn(r) { row(r.name, r.act, r.delegations) })
-  ui.card_with_title(key, permission(key), [
+    |> list.map(fn(r) { row(r.name, r.act, r.delegations, r.wide) })
+  ui.card_with_title(key, choice(page, key).label, [
     ui.status_badge(key, ui.ColorNeutral),
-    html.div([attr.class("mt-3")], [ui.help_text(scope(key))]),
-    ui.choice_table(#("Person", "Act", "Delegate"), people),
+    html.div([attr.class("mt-3")], [
+      case c.user {
+        "" -> element.none()
+        path -> ui.help_text("Use · " <> path)
+      },
+      case c.admin {
+        "" -> element.none()
+        path -> ui.help_text("Manage · " <> path)
+      },
+      case c.delegated_scope {
+        "" -> element.none()
+        path -> ui.help_text("Delegate · " <> path)
+      },
+    ]),
+    ui.choice_table(#("Person", "Access", "Delegate"), people),
     ui.disclosure(
       "Role templates",
       ui.WithBadge(ui.status_badge(
@@ -1220,44 +1405,227 @@ fn action_card(page: Page, key: String, expanded: Set(Panel)) -> Element(Msg) {
       TogglePanel(ActionPanel(key)),
       case templates {
         [] -> [ui.help_text("No role grants this action.")]
-        _ -> [ui.choice_table(#("Role", "Act", "Delegate"), templates)]
+        _ -> [ui.choice_table(#("Role", "Access", "Delegate"), templates)]
       },
     ),
   ])
 }
 
-type Permissions {
-  Template(Role)
-  Draft(RoleDraft)
-}
-
-fn permissions(page: Page, role: Permissions) -> Element(Msg) {
+fn review(
+  page: Page,
+  act: List(String),
+  wide: List(String),
+  delegated_scope: List(String),
+  subject: String,
+) -> Element(Msg) {
   let rows =
-    list.map(page.catalog, fn(key) {
-      let name = permission(key)
-      let cell = fn(action, field) {
-        case role {
-          Draft(draft) ->
-            ui.checkbox(
-              action <> " · " <> name,
-              field,
-              key,
-              list.contains(page.delegations, key),
-              set.contains(draft.checks, #(field, key)),
-              Choose(field, key, _),
-            )
-          Template(r) -> {
-            let allowed = case field {
-              "act" -> r.act
-              _ -> r.delegations
-            }
-            allowed_cell(list.contains(allowed, key))
-          }
+    choices(page)
+    |> list.filter(fn(c) {
+      list.contains(act, c.action) || list.contains(delegated_scope, c.action)
+    })
+    |> list.map(fn(c) {
+      let scope =
+        access_label(c, list.contains(wide, c.action))
+        |> string.replace("{subject}", subject)
+      let cell = fn(items, value) {
+        case list.contains(items, c.action) {
+          True -> scope_text(value)
+          False -> allowed_cell(False)
         }
       }
-      #(name, cell("Act", "act"), cell("Delegate", "delegate"))
+      #(c.action, cell(act, scope), cell(delegated_scope, c.delegated_scope))
     })
-  ui.choice_table(#("Permission", "Act", "Delegate"), rows)
+  ui.choice_table(#("Action", "Access", "Delegate"), rows)
+}
+
+fn preset_box(
+  page: Page,
+  draft: RoleDraft,
+  s: Service,
+  admin: Bool,
+) -> Element(Msg) {
+  let flag = case admin {
+    True -> "Manage"
+    False -> "Use"
+  }
+  let entries =
+    list.filter(s.choices, fn(c) {
+      case admin {
+        True -> c.admin != ""
+        False -> c.user != ""
+      }
+    })
+  let selected = normalized(draft.checks)
+  let on = fn(c) {
+    set.contains(selected, #(
+      case admin {
+        True -> admin_field(c)
+        False -> "act"
+      },
+      c.action,
+    ))
+  }
+  let count = list.length(list.filter(entries, on))
+  let total = list.length(entries)
+  let complete =
+    count == total
+    && total > 0
+    && {
+      !admin
+      || list.all(s.choices, fn(c) {
+        c.user == "" || set.contains(selected, #("act", c.action))
+      })
+    }
+  let enabled =
+    total > 0
+    && list.all(s.choices, fn(c) {
+      { !admin && c.user == "" } || list.contains(page.delegations, c.action)
+    })
+    && {
+      admin
+      || list.any(entries, fn(c) {
+        !set.contains(selected, #("wide", c.action))
+      })
+    }
+  ui.scoped_checkbox(
+    s.name <> " " <> flag,
+    "preset",
+    s.name,
+    enabled,
+    complete,
+    count > 0 && !complete,
+    case total {
+      0 -> "N/A"
+      _ -> int.to_string(count) <> "/" <> int.to_string(total)
+    },
+    Preset(s.name, admin, _),
+  )
+}
+
+fn action_box(
+  page: Page,
+  draft: RoleDraft,
+  c: Choice,
+  field: String,
+  scope: String,
+  title: String,
+) -> Element(Msg) {
+  use <- bool.guard(scope == "", allowed_cell(False))
+  let included =
+    field == "act" && set.contains(draft.checks, #("wide", c.action))
+  let shown = string.replace(scope, "{subject}", draft.preview)
+  let enabled = list.contains(page.delegations, c.action) && !included
+  ui.scoped_checkbox(
+    title <> " · " <> c.action <> " · " <> shown,
+    field,
+    c.action,
+    enabled,
+    included || set.contains(draft.checks, #(field, c.action)),
+    False,
+    shown,
+    Choose(field, c.action, _),
+  )
+}
+
+fn editor(page: Page, draft: RoleDraft, expanded: Set(Panel)) -> Element(Msg) {
+  let all =
+    list.all(page.services, fn(s) {
+      set.contains(expanded, ServicePanel(s.name))
+    })
+  let items = set.to_list(normalized(draft.checks))
+  let keys = fn(field) {
+    items
+    |> list.filter(fn(pair) { pair.0 == field })
+    |> list.map(fn(pair) { pair.1 })
+  }
+  let groups =
+    list.map(page.services, fn(s) {
+      let panel = ServicePanel(s.name)
+      let rows =
+        list.map(s.choices, fn(c) {
+          ui.scope_row(
+            c.label,
+            c.action,
+            action_box(page, draft, c, "act", c.user, "Use"),
+            action_box(page, draft, c, admin_field(c), c.admin, "Manage"),
+          )
+        })
+      ui.scope_group(
+        s.name,
+        set.contains(expanded, panel),
+        TogglePanel(panel),
+        preset_box(page, draft, s, False),
+        preset_box(page, draft, s, True),
+        list.append(rows, [ui.help_text(s.note)]),
+      )
+    })
+  let delegates =
+    list.map(choices(page), fn(c) {
+      ui.scope_row(
+        c.label,
+        c.action,
+        element.none(),
+        action_box(page, draft, c, "delegate", c.delegated_scope, "Delegate"),
+      )
+    })
+  ui.content_container([
+    ui.form_select(
+      "Subject preview",
+      "subject-preview",
+      "preview",
+      [
+        #("{subject}", "Template · {subject}"),
+        #(page.subject, "Preview with my ID"),
+      ],
+      draft.preview,
+      Preview,
+      [],
+    ),
+    html.div([attr.class("flex flex-wrap gap-3")], [
+      ui.button_on_click(
+        case all {
+          True -> "Collapse all"
+          False -> "Expand all"
+        },
+        ui.ColorNeutral,
+        ui.ButtonStateNormal,
+        ExpandAll(!all),
+      ),
+      ui.button_on_click(
+        "Restore User defaults",
+        ui.ColorNeutral,
+        ui.ButtonStateNormal,
+        ResetDefaults,
+      ),
+    ]),
+    ui.help_text(
+      "Expand a service to choose individual actions. Selecting Manage for a service includes Use. A scope ending in .* includes all descendants.",
+    ),
+    ui.help_text("You can select only rights you can delegate."),
+    html.div([], [ui.scope_heading(), ..groups]),
+    ui.disclosure(
+      "Advanced · Delegate",
+      ui.WithBadge(ui.status_badge(
+        int.to_string(list.length(keys("delegate"))),
+        ui.ColorNeutral,
+      )),
+      set.contains(expanded, DelegationPanel),
+      TogglePanel(DelegationPanel),
+      [
+        ui.help_text(
+          "Delegate lets this role pass on selected permissions, including the right to delegate them again. Use and Manage remain separate.",
+        ),
+        ..delegates
+      ],
+    ),
+    ui.disclosure(
+      "Review Scion grants",
+      ui.WithBadge(ui.status_badge(action_count(keys("act")), ui.ColorTeal)),
+      set.contains(expanded, ReviewPanel),
+      TogglePanel(ReviewPanel),
+      [review(page, keys("act"), keys("wide"), keys("delegate"), draft.preview)],
+    ),
+  ])
 }
 
 fn roles(
@@ -1268,7 +1636,7 @@ fn roles(
   [
     ui.content_container([
       ui.help_text(
-        "Act lets a person use a permission. Delegate lets them pass it on when assigning roles or inviting people.",
+        "Use covers everyday actions. Manage adds tools for running the service. Delegate lets people pass permissions on to others and is off by default.",
       ),
       case page.can_define, builder {
         False, _ -> element.none()
@@ -1296,9 +1664,16 @@ fn roles(
                   attr.pattern("[A-Za-z][A-Za-z0-9 _\\-]{0,39}"),
                 ],
               ),
-              permissions(page, Draft(draft)),
+              editor(page, draft, expanded),
               html.div([attr.class("flex flex-wrap gap-3 mt-4")], [
-                ui.submit("Save role", ui.ColorTeal, ui.ButtonStateNormal),
+                ui.submit(
+                  "Save role",
+                  ui.ColorTeal,
+                  case set.size(draft.checks) {
+                    0 -> ui.ButtonStateDisabled
+                    _ -> ui.ButtonStateNormal
+                  },
+                ),
                 ui.button_on_click(
                   "Cancel",
                   ui.ColorNeutral,
@@ -1310,38 +1685,48 @@ fn roles(
           ])
       },
     ]),
-    ..list.map(page.roles, fn(role) {
-      let counts =
-        int.to_string(list.length(role.act))
-        <> " act · "
-        <> int.to_string(list.length(role.delegations))
-        <> " delegate"
-      ui.card("role", [
-        ui.disclosure(
-          role.name,
-          ui.WithBadge(ui.status_badge(counts, ui.ColorNeutral)),
-          set.contains(expanded, RolePanel(role.name)),
-          TogglePanel(RolePanel(role.name)),
-          [
-            permissions(page, Template(role)),
-            case
-              page.can_define
-              && role.custom
-              && list.contains(page.available, role.name)
-            {
-              True ->
-                form(page, RemoveRole(role.name), [
-                  ui.content_container([
-                    ui.help_text("Only unused roles can be removed."),
-                    ui.submit("Remove role", ui.ColorRed, ui.ButtonStateNormal),
-                  ]),
-                ])
-              False -> element.none()
-            },
-          ],
-        ),
-      ])
-    })
+    ..list.map(
+      case page.can_read_roles {
+        True -> page.roles
+        False -> []
+      },
+      fn(role) {
+        let counts =
+          action_count(role.act)
+          <> " · "
+          <> int.to_string(list.length(role.delegations))
+          <> " delegated"
+        ui.card("role", [
+          ui.disclosure(
+            role.name,
+            ui.WithBadge(ui.status_badge(counts, ui.ColorNeutral)),
+            set.contains(expanded, RolePanel(role.name)),
+            TogglePanel(RolePanel(role.name)),
+            [
+              review(page, role.act, role.wide, role.delegations, "{subject}"),
+              case
+                page.can_delete
+                && role.custom
+                && list.contains(page.available, role.name)
+              {
+                True ->
+                  form(page, RemoveRole(role.name), [
+                    ui.content_container([
+                      ui.help_text("Only unused roles can be removed."),
+                      ui.submit(
+                        "Remove role",
+                        ui.ColorRed,
+                        ui.ButtonStateNormal,
+                      ),
+                    ]),
+                  ])
+                False -> element.none()
+              },
+            ],
+          ),
+        ])
+      },
+    )
   ]
 }
 

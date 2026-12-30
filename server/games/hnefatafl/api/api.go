@@ -13,12 +13,15 @@ import (
 )
 
 const (
-	Group   = "svc.game.hnefatafl"
-	Create  = "create"
-	Join    = "join"
-	Move    = "move"
-	Rematch = "rematch"
-	Get     = "get"
+	Group       = "svc.game.hnefatafl"
+	Create      = "create"
+	Report      = "report"
+	Close       = "close"
+	RevokeLinks = "revoke_links"
+	Join        = "join"
+	Move        = "move"
+	Rematch     = "rematch"
+	Get         = "get"
 )
 
 var roomPattern = regexp.MustCompile("^[A-Z2-7]{8}$")
@@ -67,6 +70,7 @@ type View struct {
 	Rematch        string        `json:"rematch"`
 	RematchVersion int           `json:"rematch_version"`
 	Role           string        `json:"role"`
+	LinksRevoked   bool          `json:"links_revoked,omitempty"`
 	Host           bool          `json:"host"`
 	Ready          bool          `json:"ready"`
 	History        []rules.Frame `json:"history"`

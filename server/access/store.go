@@ -82,7 +82,7 @@ func Bootstrap(ctx context.Context, js jetstream.JetStream, key, rootSeed [32]by
 		return err
 	}
 	t := &transaction{Store: s, at: at, state: state{
-		Roles: presets(), Members: map[string]assignment{id: {admin, initialGrant}}, Invites: map[string]invite{},
+		Roles: presets(), Members: map[string]assignment{id: {Grant: initialGrant}}, Invites: map[string]invite{},
 	}}
 	signer := ed25519.NewKeyFromSeed(rootSeed[:])
 	trust := scion.RootTrust{RealmID: realm, SubjectID: root, KeyID: root, PublicKey: signer.Public().(ed25519.PublicKey), Epoch: 1}
@@ -92,16 +92,10 @@ func Bootstrap(ctx context.Context, js jetstream.JetStream, key, rootSeed [32]by
 	if err = t.enroll(id); err != nil {
 		return err
 	}
-	if err = t.apply(t.issue(ctx, root, id, initialGrant, t.Roles[admin], signer)); err != nil {
+	if err = t.provision(ctx, id, signer); err != nil {
 		return err
 	}
-	if err = t.grantGameGuests(ctx, signer); err != nil {
-		return err
-	}
-	if err = t.grantChatGuests(ctx, signer); err != nil {
-		return err
-	}
-	if !t.mayGrant(ctx, id, t.Roles[admin]) || len(t.actions(ctx, id)) != len(Catalog()) {
+	if !t.mayGrant(ctx, id, bootstrapGrants()) || len(t.actions(ctx, id)) != len(Catalog()) {
 		return api.ErrDenied
 	}
 
@@ -121,6 +115,17 @@ func Bootstrap(ctx context.Context, js jetstream.JetStream, key, rootSeed [32]by
 }
 
 func (s *Store) read(ctx context.Context) (*transaction, error) {
+	t, err := s.readStored(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if t.Schema != currentSchema || t.Issued == nil {
+		return nil, errors.New("scoped Scion grants required: run scion-bootstrap -upgrade offline")
+	}
+	return t, nil
+}
+
+func (s *Store) readStored(ctx context.Context) (*transaction, error) {
 	if s == nil {
 		return nil, errors.New("Scion is not configured")
 	}

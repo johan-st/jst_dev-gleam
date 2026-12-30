@@ -12,12 +12,15 @@ import (
 
 const subject = "game.hnefatafl."
 const (
-	created   = "GameCreated"
-	joined    = "PlayerJoined"
-	moved     = "MoveAccepted"
-	offered   = "RematchOffered"
-	closed    = "RematchClosed"
-	restarted = "RematchStarted"
+	reported     = "GameReported"
+	terminated   = "GameTerminated"
+	linksRevoked = "LinksRevoked"
+	created      = "GameCreated"
+	joined       = "PlayerJoined"
+	moved        = "MoveAccepted"
+	offered      = "RematchOffered"
+	closed       = "RematchClosed"
+	restarted    = "RematchStarted"
 )
 
 // Private events never cross the WebSocket bridge. Previous is a stream
@@ -39,6 +42,7 @@ func (e event) Base() uint64 { return e.Previous }
 // Only the current round stays in memory. Finished holds the last sequence
 // before each rematch, so a replay can read exactly one earlier round.
 type room struct {
+	Reported, Terminated   bool
 	NotifyUsers            map[string]string
 	Creation               event
 	Opponent               string
@@ -65,6 +69,12 @@ func apply(item projection.Item[room], e event) (room, error) {
 		r.Creation = e
 		r.Commands = make(map[string]int)
 		r.History = append(slices.Clip(r.History), *e.Frame)
+	case reported:
+		r.Reported = true
+	case terminated:
+		r.Terminated = true
+	case linksRevoked:
+		r.Creation.WatchHash, r.Creation.InviteHash = "", ""
 	case joined:
 		if item.Version == 0 || r.Opponent != "" {
 			return room{}, errors.New("bad join event")

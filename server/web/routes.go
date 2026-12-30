@@ -41,10 +41,11 @@ func routes(
 	bridge http.Handler,
 	lookup permissionLookup,
 	check authorize,
+	management Management,
 ) {
 	// Add routes with their respective handlers
 	articleRoutes(mux, repo, check)
-	mux.Handle("POST /api/article", handleArticleNew(l, repo, nc, check))
+	mux.Handle("POST /api/article", handleArticleNew(l, repo, nc, check, management))
 
 	// auth
 	mux.Handle("POST /api/auth", handleAuth(l, nc, jwtSecret, lookup))
@@ -57,9 +58,9 @@ func routes(
 	mux.Handle("PUT /api/users/{id}", handleUserUpdateByID(l, nc, check))
 
 	// short urls
-	mux.Handle("GET /api/url", handleShortUrlList(l, nc))
-	mux.Handle("POST /api/url", handleShortUrlCreate(l, nc, check))
-	mux.Handle("GET /api/url/{id}", handleShortUrlGet(nc))
+	mux.Handle("GET /api/url", handleShortUrlList(l, nc, check))
+	mux.Handle("POST /api/url", handleShortUrlCreate(l, nc, check, management))
+	mux.Handle("GET /api/url/{id}", handleShortUrlGet(nc, check))
 	mux.Handle("PUT /api/url/{id}", handleShortUrlUpdate(l, nc, check))
 	mux.Handle("DELETE /api/url/{id}", handleShortUrlDelete(l, nc, check))
 	mux.Handle("GET /u/{shortCode}", handleShortUrlRedirect(l, nc))
@@ -67,12 +68,13 @@ func routes(
 	mux.Handle("GET url.jst.dev/{shortCode}", handleShortUrlRedirect(l, nc))
 
 	// notifications
-	mux.Handle("POST /api/notifications", handleNotificationSend(l, nc))
+	mux.Handle("POST /api/notifications", handleNotificationSend(l, nc, check))
 	profileNotifications := handleProfileNotifications(nc, check)
 	mux.Handle("GET /api/users/{id}/notifications", profileNotifications)
 	mux.Handle("PUT /api/users/{id}/notifications", profileNotifications)
 	mux.Handle("POST /api/users/{id}/notifications/test", profileNotifications)
 
+	mux.HandleFunc("POST /api/notifications/{mode}", configureInbox(nc, check))
 	// realtime websocket bridge
 	mux.Handle("GET /ws", bridge)
 
@@ -219,6 +221,7 @@ func handleAuth(l *jst_log.Logger, nc *nats.Conn, jwtSecret string, lookup permi
 		Subject     string              `json:"subject"`
 		ExpiresAt   int64               `json:"expiresAt"`
 		Permissions []whoApi.Permission `json:"permissions"`
+		Wide        []string            `json:"wide,omitempty"`
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -280,14 +283,15 @@ func handleAuth(l *jst_log.Logger, nc *nats.Conn, jwtSecret string, lookup permi
 			return
 		}
 
-		subject, _, err = whoApi.JwtVerify(jwtSecret, audience, whoResp.Token)
+		claims, err := whoApi.VerifyClaims(jwtSecret, audience, whoResp.Token)
 		if err != nil {
 			l.Error("error verifying jwt (subject: %s): %s\n", subject, err)
 			http.Error(w, "error verifying jwt", http.StatusInternalServerError)
 			return
 		}
+		subject = claims.Subject
 		l.Debug("subject: %s\n", subject)
-		permissions, err := lookup(r.Context(), subject)
+		permissions, wide, err := lookup(r.Context(), subject)
 		if err != nil {
 			http.Error(w, "permissions unavailable", http.StatusServiceUnavailable)
 			return
@@ -311,8 +315,9 @@ func handleAuth(l *jst_log.Logger, nc *nats.Conn, jwtSecret string, lookup permi
 		http.SetCookie(w, cookie)
 
 		resp.Subject = subject
+		resp.Wide = wide
 		resp.Permissions = permissions
-		resp.ExpiresAt = time.Now().Add(30 * time.Minute).Unix()
+		resp.ExpiresAt = claims.ExpiresAt
 
 		respJson(w, resp, http.StatusOK)
 	})
@@ -325,6 +330,7 @@ func handleAuthRefresh(l *jst_log.Logger, nc *nats.Conn, jwtSecret string, looku
 		Subject     string              `json:"subject"`
 		ExpiresAt   int64               `json:"expiresAt"`
 		Permissions []whoApi.Permission `json:"permissions"`
+		Wide        []string            `json:"wide,omitempty"`
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -381,13 +387,14 @@ func handleAuthRefresh(l *jst_log.Logger, nc *nats.Conn, jwtSecret string, looku
 		}
 
 		// Verify refreshed token and set cookie
-		subject2, _, err := whoApi.JwtVerify(jwtSecret, audience, whoResp.Token)
+		claims, err := whoApi.VerifyClaims(jwtSecret, audience, whoResp.Token)
 		if err != nil {
 			l.Error("error verifying jwt: %s\n", err)
 			http.Error(w, "error verifying jwt", http.StatusInternalServerError)
 			return
 		}
-		permissions2, err := lookup(r.Context(), subject2)
+		subject2 := claims.Subject
+		permissions2, wide, err := lookup(r.Context(), subject2)
 		if err != nil || subject2 != subject {
 			http.Error(w, "permissions unavailable", http.StatusServiceUnavailable)
 			return
@@ -410,8 +417,9 @@ func handleAuthRefresh(l *jst_log.Logger, nc *nats.Conn, jwtSecret string, looku
 		http.SetCookie(w, cookie)
 
 		resp.Subject = subject2
+		resp.Wide = wide
 		resp.Permissions = permissions2
-		resp.ExpiresAt = time.Now().Add(30 * time.Minute).Unix()
+		resp.ExpiresAt = claims.ExpiresAt
 		respJson(w, resp, http.StatusOK)
 	})
 }
@@ -427,6 +435,7 @@ func handleAuthCheck(l *jst_log.Logger, _ *nats.Conn, _ string) http.Handler {
 		Subject     string              `json:"subject"`
 		ExpiresAt   int64               `json:"expiresAt"`
 		Permissions []whoApi.Permission `json:"permissions"`
+		Wide        []string            `json:"wide,omitempty"`
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -439,12 +448,12 @@ func handleAuthCheck(l *jst_log.Logger, _ *nats.Conn, _ string) http.Handler {
 			}, http.StatusUnauthorized)
 			return
 		}
-		l.Debug("user: %+v\n", user)
+		expiry, _ := r.Context().Value(sessionExpiryKey{}).(int64)
 
 		respJson(w, Resp{
 			Subject:     user.ID,
-			ExpiresAt:   time.Now().Add(30 * time.Minute).Unix(), // Unix seconds
-			Permissions: user.Permissions,
+			ExpiresAt:   expiry,
+			Permissions: user.Permissions, Wide: user.Wide,
 		}, http.StatusOK)
 	})
 }
@@ -491,7 +500,7 @@ func handleUserGetByID(l *jst_log.Logger, nc *nats.Conn, check authorize) http.H
 			return
 		}
 
-		if !check.require(w, r, id, reqBytes, rights.ProfileRead) {
+		if !check.require(w, r, []string{"profile", id}, reqBytes, rights.ProfileRead) {
 			return
 		}
 		msg, err = tracing.Request(r.Context(), nc, whoApi.Subj.UserGroup+"."+whoApi.Subj.UserGet, reqBytes, 4*time.Second)
@@ -587,7 +596,7 @@ func handleUserUpdateByID(l *jst_log.Logger, nc *nats.Conn, check authorize) htt
 			http.Error(w, "No changes supplied.", http.StatusBadRequest)
 			return
 		}
-		if !check.require(w, r, id, reqBytes, actions...) {
+		if !check.require(w, r, []string{"profile", id}, reqBytes, actions...) {
 			return
 		}
 		msg, err = tracing.Request(r.Context(), nc, whoApi.Subj.UserGroup+"."+whoApi.Subj.UserUpdate, reqBytes, 4*time.Second)
@@ -624,7 +633,7 @@ func handleUserUpdateByID(l *jst_log.Logger, nc *nats.Conn, check authorize) htt
 // handleArticleNew creates a handler for creating a new article
 // We do not use any information from the Post request body when
 // creating the new article.
-func handleArticleNew(l *jst_log.Logger, repo *articles.Store, nc *nats.Conn, check authorize) http.Handler {
+func handleArticleNew(l *jst_log.Logger, repo *articles.Store, nc *nats.Conn, check authorize, m Management) http.Handler {
 	logger := l.WithBreadcrumb("article").WithBreadcrumb("new")
 	logger.Debug("ready")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -638,9 +647,12 @@ func handleArticleNew(l *jst_log.Logger, repo *articles.Store, nc *nats.Conn, ch
 			return
 		}
 
-		// get full user
+		owner, ok := m.createOwner(w, r, check, "article", rights.Create)
+		if !ok {
+			return
+		}
 		whoReq, err := json.Marshal(whoApi.UserGetRequest{
-			ID: user.ID,
+			ID: owner,
 		})
 		if err != nil {
 			logger.Error("failed to marshal user request: %v", err)
@@ -670,11 +682,13 @@ func handleArticleNew(l *jst_log.Logger, repo *articles.Store, nc *nats.Conn, ch
 		}
 
 		// build article and save it in repo
-		articleHeaders(w)
+		privateDataHeaders(w)
 		art.StructVersion = 1
 		art.Id = uuid.New()
 		art.Slug = art.Id.String()
 		art.Author = user.Username
+		art.Owner = owner
+		art.CreatedBy = userIDFromRequest(r)
 		art.Tags = []string{"new"}
 		art.Content = "no content yet"
 		art.Title = "new article"
@@ -685,7 +699,7 @@ func handleArticleNew(l *jst_log.Logger, repo *articles.Store, nc *nats.Conn, ch
 			accessError(w, err)
 			return
 		}
-		if !check.require(w, r, art.Id.String(), data, rights.Create) {
+		if !check.require(w, r, []string{"article", art.Owner}, data, rights.Create) {
 			return
 		}
 		art, err = repo.Save(r.Context(), art)
@@ -695,7 +709,7 @@ func handleArticleNew(l *jst_log.Logger, repo *articles.Store, nc *nats.Conn, ch
 			return
 		}
 		// A create-only grant receives a receipt, without draft content.
-		if !check.canReadDrafts(r) {
+		if check(r, articlePath(art), []byte(art.Id.String()), rights.ArticleRead) != nil {
 			art = articles.Article{Id: art.Id, Rev: art.Rev}
 		}
 		respJson(w, art, http.StatusOK)
@@ -751,20 +765,13 @@ func handleStaticFs(l *jst_log.Logger, embeddedFS fs.FS) http.Handler {
 // - short urls
 
 // handleShortUrlList creates a handler for listing short URLs
-func handleShortUrlList(l *jst_log.Logger, nc *nats.Conn) http.Handler {
+func handleShortUrlList(l *jst_log.Logger, nc *nats.Conn, check authorize) http.Handler {
 	logger := l.WithBreadcrumb("shorturls").WithBreadcrumb("list")
 	logger.Debug("ready")
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		privateDataHeaders(w)
 		logger.Debug("called")
-
-		// Get user from context
-		// user, ok := r.Context().Value(who.UserKey).(whoApi.User)
-		// if !ok {
-		// 	logger.Warn("user not found in context")
-		// 	http.Error(w, "unauthorized", http.StatusUnauthorized)
-		// 	return
-		// }
 
 		// Parse query parameters
 		createdBy := r.URL.Query().Get("createdBy")
@@ -783,11 +790,20 @@ func handleShortUrlList(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 			}
 		}
 
-		// If no createdBy specified, use current user
-		// if createdBy == "" {
-		// 	createdBy = user.ID
-		// }
-
+		if offset < 0 || limit < 1 || limit > 500 || offset > 1<<30 {
+			http.Error(w, "invalid pagination", 400)
+			return
+		}
+		resource := []string{"url"}
+		if createdBy == "" && check(r, resource, nil, rights.URLRead) != nil {
+			createdBy = userIDFromRequest(r)
+		}
+		if createdBy != "" {
+			resource = append(resource, createdBy)
+		}
+		if !check.require(w, r, resource, []byte(r.URL.RequestURI()), rights.URLRead) {
+			return
+		}
 		// Create request
 		req := shortUrlApi.ShortUrlListRequest{
 			CreatedBy: createdBy,
@@ -833,7 +849,7 @@ func handleShortUrlList(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 }
 
 // handleShortUrlCreate creates a handler for creating new short URLs
-func handleShortUrlCreate(l *jst_log.Logger, nc *nats.Conn, check authorize) http.Handler {
+func handleShortUrlCreate(l *jst_log.Logger, nc *nats.Conn, check authorize, m Management) http.Handler {
 	logger := l.WithBreadcrumb("shorturls").WithBreadcrumb("create")
 	logger.Debug("ready")
 
@@ -849,7 +865,12 @@ func handleShortUrlCreate(l *jst_log.Logger, nc *nats.Conn, check authorize) htt
 		}
 
 		// An anonymous request must never claim a Who identity.
-		req.CreatedBy = userIDFromRequest(r)
+		owner, ok := m.createOwner(w, r, check, "url", rights.URLCreate)
+		if !ok {
+			return
+		}
+		req.CreatedBy = owner
+		req.IssuedBy = userIDFromRequest(r)
 
 		// Validate required fields
 		if req.TargetURL == "" {
@@ -864,7 +885,7 @@ func handleShortUrlCreate(l *jst_log.Logger, nc *nats.Conn, check authorize) htt
 			return
 		}
 
-		if req.CreatedBy != "" && !check.require(w, r, req.CreatedBy, reqBytes, rights.URLCreate) {
+		if req.CreatedBy != "" && !check.require(w, r, []string{"url", req.CreatedBy}, reqBytes, rights.URLCreate) {
 			return
 		}
 		msg, err := tracing.Request(r.Context(), nc,
@@ -961,25 +982,24 @@ func getShortURL(w http.ResponseWriter, r *http.Request, nc *nats.Conn, id strin
 	return resp, true
 }
 
-func handleShortUrlGet(nc *nats.Conn) http.Handler {
+func handleShortUrlGet(nc *nats.Conn, check authorize) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		privateDataHeaders(w)
 		if link, ok := getShortURL(w, r, nc, r.PathValue("id")); ok {
+			if !check.require(w, r, linkPath(link), nil, rights.URLRead) {
+				return
+			}
 			respJson(w, link, http.StatusOK)
 		}
 	})
 }
 
-// CreatedBy is immutable. No role, including Admin, transfers ownership.
-func ownsShortURL(w http.ResponseWriter, r *http.Request, nc *nats.Conn, id string) bool {
-	link, ok := getShortURL(w, r, nc, id)
-	if !ok {
-		return false
+func linkPath(link shortUrlApi.ShortUrl) []string {
+	owner := link.CreatedBy
+	if owner == "" {
+		owner = "guest"
 	}
-	if link.CreatedBy == "" || link.CreatedBy != userIDFromRequest(r) {
-		accessError(w, rights.ErrDenied)
-		return false
-	}
-	return true
+	return []string{"url", owner, link.ID}
 }
 
 // handleShortUrlUpdate creates a handler for updating short URLs
@@ -1013,7 +1033,26 @@ func handleShortUrlUpdate(l *jst_log.Logger, nc *nats.Conn, check authorize) htt
 		}
 
 		req.ID = id
-
+		link, ok := getShortURL(w, r, nc, id)
+		if !ok {
+			return
+		}
+		var actions []string
+		if req.ShortCode != "" || req.TargetURL != "" {
+			actions = append(actions, rights.URLEdit)
+		}
+		req.Moderation = link.CreatedBy != user.ID
+		if req.IsActive != nil {
+			if *req.IsActive {
+				actions = append(actions, rights.URLRestore)
+			} else {
+				actions = append(actions, rights.URLDisable)
+			}
+		}
+		if len(actions) == 0 {
+			http.Error(w, "No link changes", 400)
+			return
+		}
 		reqBytes, err := json.Marshal(req)
 		if err != nil {
 			logger.Error("failed to marshal request: %v", err)
@@ -1021,7 +1060,7 @@ func handleShortUrlUpdate(l *jst_log.Logger, nc *nats.Conn, check authorize) htt
 			return
 		}
 
-		if !check.require(w, r, id, reqBytes, rights.URLEdit) || !ownsShortURL(w, r, nc, id) {
+		if !check.require(w, r, linkPath(link), reqBytes, actions...) {
 			return
 		}
 		msg, err := tracing.Request(r.Context(), nc,
@@ -1047,6 +1086,8 @@ func handleShortUrlUpdate(l *jst_log.Logger, nc *nats.Conn, check authorize) htt
 			logger.Error("service error: %s - %s", errorCode, errorMsg)
 
 			switch errorCode {
+			case "HELD":
+				http.Error(w, "Release the moderation hold first.", http.StatusConflict)
 			case "NOT_FOUND":
 				http.NotFound(w, r)
 			case "LINK_TOO_LARGE":
@@ -1070,6 +1111,10 @@ func handleShortUrlUpdate(l *jst_log.Logger, nc *nats.Conn, check authorize) htt
 		}
 
 		logger.Debug("updated short url: %s", resp.ShortCode)
+		if check(r, linkPath(link), nil, rights.URLRead) != nil {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		respJson(w, resp, http.StatusOK)
 	})
 }
@@ -1108,7 +1153,11 @@ func handleShortUrlDelete(l *jst_log.Logger, nc *nats.Conn, check authorize) htt
 			return
 		}
 
-		if !check.require(w, r, id, reqBytes, rights.URLDelete) || !ownsShortURL(w, r, nc, id) {
+		link, ok := getShortURL(w, r, nc, id)
+		if !ok {
+			return
+		}
+		if !check.require(w, r, linkPath(link), reqBytes, rights.URLDelete) {
 			return
 		}
 		msg, err := tracing.Request(r.Context(), nc,
@@ -1130,6 +1179,10 @@ func handleShortUrlDelete(l *jst_log.Logger, nc *nats.Conn, check authorize) htt
 		// Check for service errors
 		if msg.Header.Get("Nats-Service-Error") != "" {
 			errorCode := msg.Header.Get("Nats-Service-Error-Code")
+			if errorCode == "HELD" {
+				http.Error(w, "Release the moderation hold first.", http.StatusConflict)
+				return
+			}
 			if errorCode == "NOT_FOUND" {
 				http.NotFound(w, r)
 				return
@@ -1157,6 +1210,7 @@ func handleShortUrlRedirect(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 	logger.Debug("ready")
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		logger.Debug("called")
 
 		shortCode := r.PathValue("shortCode")
@@ -1214,7 +1268,7 @@ func handleShortUrlRedirect(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 		}
 
 		// Check if short URL is active
-		if !shortUrl.IsActive {
+		if !shortUrl.IsActive || shortUrl.Suspended {
 			http.Error(w, "short URL is inactive", http.StatusGone)
 			return
 		}
@@ -1255,7 +1309,7 @@ func handleShortUrlRedirect(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 		}()
 
 		logger.Debug("redirecting %s to %s", shortCode, shortUrl.TargetURL)
-		http.Redirect(w, r, shortUrl.TargetURL, http.StatusMovedPermanently)
+		http.Redirect(w, r, shortUrl.TargetURL, http.StatusFound)
 	})
 }
 
@@ -1263,7 +1317,7 @@ func handleShortUrlRedirect(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 
 const guestNotificationID = "-"
 
-func handleNotificationSend(l *jst_log.Logger, nc *nats.Conn) http.Handler {
+func handleNotificationSend(l *jst_log.Logger, nc *nats.Conn, check authorize) http.Handler {
 	type Req struct {
 		Message string `json:"message"`
 	}
@@ -1354,6 +1408,18 @@ func handleNotificationSend(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 			return
 		}
 
+		if userIDFromRequest(r) != "" {
+			if !check.require(w, r, []string{"notification", "contact"}, notificationBytes, rights.Notify) {
+				return
+			}
+		} else if hasLoginCookie(r) {
+			accessError(w, rights.ErrDenied)
+			return
+		}
+		if !acceptingNotifications(nc) {
+			http.Error(w, "Inbox unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		// Send notification via NATS
 		msg, err := tracing.Request(r.Context(), nc, ntfy.SubjectNotification, notificationBytes, 4*time.Second)
 		if err != nil {
@@ -1391,6 +1457,9 @@ func handleNotificationSend(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 
 // respJson builds and writes a JSON response
 func respJson(w http.ResponseWriter, content any, code int) {
+	if w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
 	respBytes, err := json.Marshal(content)
 	if err != nil {
 		http.Error(w, "failed to marshal json", http.StatusInternalServerError)
