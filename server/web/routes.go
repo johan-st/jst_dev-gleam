@@ -3,13 +3,11 @@ package web
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 
@@ -19,7 +17,6 @@ import (
 
 	rights "jst_dev/server/access/api"
 	"jst_dev/server/articles"
-	"jst_dev/server/core"
 	"jst_dev/server/jst_log"
 	ntfy "jst_dev/server/ntfy/api"
 	tracing "jst_dev/server/phos/api"
@@ -36,7 +33,7 @@ const (
 func routes(
 	mux *http.ServeMux,
 	l *jst_log.Logger,
-	repo core.Repo[articles.Article],
+	repo *articles.Store,
 	nc *nats.Conn,
 	embeddedFS fs.FS,
 	jwtSecret string,
@@ -46,13 +43,8 @@ func routes(
 	check authorize,
 ) {
 	// Add routes with their respective handlers
-	mux.Handle("GET /api/article", handleArticleList(l, repo))
+	articleRoutes(mux, repo, check)
 	mux.Handle("POST /api/article", handleArticleNew(l, repo, nc, check))
-	mux.Handle("GET /api/article/{id}", handleArticle(l, repo))
-	mux.Handle("PUT /api/article/{id}", handleArticleUpdate(l, repo, check))
-	mux.Handle("DELETE /api/article/{id}", handleArticleDelete(l, repo, check))
-	mux.Handle("GET /api/article/{id}/revisions", handleArticleRevisions(l, repo))
-	mux.Handle("GET /api/article/{id}/revisions/{revision}", handleArticleRevision(l, repo))
 
 	// auth
 	mux.Handle("POST /api/auth", handleAuth(l, nc, jwtSecret, lookup))
@@ -629,75 +621,10 @@ func handleUserUpdateByID(l *jst_log.Logger, nc *nats.Conn, check authorize) htt
 	})
 }
 
-// - articles
-
-// handleArticleList creates a handler for listing all articles
-func handleArticleList(l *jst_log.Logger, repo core.Repo[articles.Article]) http.Handler {
-	type Resp struct {
-		Articles []articles.Article `json:"articles"`
-	}
-
-	logger := l.WithBreadcrumb("articles").WithBreadcrumb("list")
-	logger.Debug("ready")
-
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		logger.Debug("called")
-		keysChan, err := repo.Keys()
-		if err != nil {
-			logger.Error("failed to get all articles: %s", err.Error())
-			http.Error(w, "failed to get all articles", http.StatusInternalServerError)
-			return
-		}
-		articles := []articles.Article{}
-		for key := range keysChan {
-			article, err := repo.Get(key)
-			if err != nil {
-				logger.Error("failed to get article: %s", err.Error())
-				continue
-			}
-			articles = append(articles, article)
-		}
-		logger.Debug("articles count: %d", len(articles))
-		respJson(w, Resp{Articles: articles}, http.StatusOK)
-	})
-}
-
-// handleArticle creates a handler for getting a single article by slug
-func handleArticle(l *jst_log.Logger, repo core.Repo[articles.Article]) http.Handler {
-	logger := l.WithBreadcrumb("article").WithBreadcrumb("get")
-	logger.Debug("ready")
-
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var art articles.Article
-		logger.Debug("called")
-		id := r.PathValue("id")
-		idUuid, err := uuid.Parse(id)
-		if err != nil {
-			logger.Error("failed to parse id: %s", err.Error())
-			http.Error(w, "failed to parse id", http.StatusBadRequest)
-			return
-		}
-		logger.Debug("idUuid: %s", idUuid)
-		art, err = repo.Get(idUuid.String())
-		if err != nil {
-			logger.Error("failed to get article: %s", err.Error())
-			http.Error(w, "failed to get article", http.StatusInternalServerError)
-			return
-		}
-		if art.Id == uuid.Nil {
-			logger.Info("not found, article \"%s\"", id)
-			http.NotFound(w, r)
-			return
-		}
-		logger.Debug("article: %s (rev: %d)", art.Slug, art.Rev)
-		respJson(w, art, http.StatusOK)
-	})
-}
-
 // handleArticleNew creates a handler for creating a new article
 // We do not use any information from the Post request body when
 // creating the new article.
-func handleArticleNew(l *jst_log.Logger, repo core.Repo[articles.Article], nc *nats.Conn, check authorize) http.Handler {
+func handleArticleNew(l *jst_log.Logger, repo *articles.Store, nc *nats.Conn, check authorize) http.Handler {
 	logger := l.WithBreadcrumb("article").WithBreadcrumb("new")
 	logger.Debug("ready")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -743,6 +670,8 @@ func handleArticleNew(l *jst_log.Logger, repo core.Repo[articles.Article], nc *n
 		}
 
 		// build article and save it in repo
+		articleHeaders(w)
+		art.StructVersion = 1
 		art.Id = uuid.New()
 		art.Slug = art.Id.String()
 		art.Author = user.Username
@@ -759,188 +688,16 @@ func handleArticleNew(l *jst_log.Logger, repo core.Repo[articles.Article], nc *n
 		if !check.require(w, r, art.Id.String(), data, rights.Create) {
 			return
 		}
-		err = repo.Put(art.Id.String(), art)
+		art, err = repo.Save(r.Context(), art)
 		if err != nil {
 			logger.Error("failed to Create new article in repo: %v", err)
 			http.Error(w, "failed to Create new article in repo", http.StatusInternalServerError)
 			return
 		}
-		if art.Id == uuid.Nil {
-			logger.Error("article was nil")
-			http.Error(w, "article was nil", http.StatusInternalServerError)
-			return
+		// A create-only grant receives a receipt, without draft content.
+		if !check.canReadDrafts(r) {
+			art = articles.Article{Id: art.Id, Rev: art.Rev}
 		}
-
-		// log and respond
-		logger.Debug("created article with slug: %s", art.Slug)
-		respJson(w, art, http.StatusOK)
-	})
-}
-
-// handleArticleUpdate creates a handler for updating an existing article
-func handleArticleUpdate(l *jst_log.Logger, repo core.Repo[articles.Article], check authorize) http.Handler {
-	logger := l.WithBreadcrumb("article").WithBreadcrumb("save")
-	logger.Debug("ready")
-
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var art articles.Article
-		logger.Debug("called")
-		id := r.PathValue("id")
-		idUuid, err := uuid.Parse(id)
-		if err != nil {
-			logger.Error("failed to parse id: %s", err.Error())
-			http.Error(w, "failed to parse id", http.StatusBadRequest)
-			return
-		}
-		logger.Debug("idUuid: %s", idUuid)
-		if userIDFromRequest(r) == "" {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		// The publication state used for authorization must still hold at Put.
-		art, err = repo.Get(idUuid.String())
-		if err != nil {
-			logger.Error("failed to get current article: %s", err.Error())
-			http.Error(w, "failed to get current article", http.StatusInternalServerError)
-			return
-		}
-		if art.Id == uuid.Nil {
-			logger.Error("article not found: %s", id)
-			http.Error(w, "article not found", http.StatusNotFound)
-			return
-		}
-
-		before := art
-		art.Tags = slices.Clone(art.Tags)
-		if err := json.NewDecoder(r.Body).Decode(&art); err != nil {
-			logger.Warn("Failed to decode request", "error", err)
-			http.Error(w, "Invalid request body", http.StatusBadRequest)
-			return
-		}
-
-		// Bind the normalized article. Its storage revision comes only from Get.
-		art.Id, art.StructVersion = idUuid, 1
-		data, err := json.Marshal(art)
-		if err != nil {
-			accessError(w, err)
-			return
-		}
-		if !check.require(w, r, idUuid.String(), data, articleActions(before, art)...) {
-			return
-		}
-		err = repo.Put(idUuid.String(), art)
-		if errors.Is(err, articles.ErrConflict) {
-			http.Error(w, "Article changed. Reload and try again.", http.StatusConflict)
-			return
-		}
-		if err != nil {
-			logger.Error("failed to save article in repo: %v", err)
-			http.Error(w, fmt.Sprintf("failed to save article in repo: %s", err.Error()), http.StatusInternalServerError)
-			return
-		}
-
-		logger.Debug("updated article with slug: %s", art.Slug)
-		respJson(w, art, http.StatusOK)
-	})
-}
-
-// handleArticleDelete creates a handler for deleting an article
-func handleArticleDelete(l *jst_log.Logger, repo core.Repo[articles.Article], check authorize) http.Handler {
-	logger := l.WithBreadcrumb("article").WithBreadcrumb("delete")
-	logger.Debug("ready")
-
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		logger.Debug("called")
-		id := r.PathValue("id")
-		idUuid, err := uuid.Parse(id)
-		if err != nil {
-			logger.Error("failed to parse id: %s", err.Error())
-			http.Error(w, "failed to parse id", http.StatusBadRequest)
-			return
-		}
-		logger.Debug("idUuid: %s", idUuid)
-		if !check.require(w, r, idUuid.String(), nil, rights.Delete) {
-			return
-		}
-		err = repo.Delete(idUuid.String())
-		if err != nil {
-			logger.Error("failed to delete article: %s", err.Error())
-			http.Error(w, "failed to delete article", http.StatusInternalServerError)
-			return
-		}
-
-		logger.Debug("deleted article: %s", id)
-		respJson(w, "deleted", http.StatusOK)
-	})
-}
-
-// handleArticleRevisions creates a handler for getting all revisions of an article
-func handleArticleRevisions(l *jst_log.Logger, repo core.Repo[articles.Article]) http.Handler {
-	logger := l.WithBreadcrumb("article_revisions").WithBreadcrumb("list")
-	logger.Debug("ready")
-
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		logger.Debug("called")
-		id := r.PathValue("id")
-		idUuid, err := uuid.Parse(id)
-		if err != nil {
-			logger.Error("failed to parse id: %s", err.Error())
-			http.Error(w, "failed to parse id", http.StatusBadRequest)
-			return
-		}
-		logger.Debug("idUuid: %s", idUuid)
-		revisions, err := repo.History(idUuid.String())
-		if err != nil {
-			logger.Error("failed to get article revisions: %s", err.Error())
-			http.Error(w, "failed to get article revisions", http.StatusInternalServerError)
-			return
-		}
-
-		logger.Debug("found %d revisions for article: %s", len(revisions), id)
-		respJson(w, revisions, http.StatusOK)
-	})
-}
-
-// handleArticleRevision creates a handler for getting a specific revision of an article
-func handleArticleRevision(l *jst_log.Logger, repo core.Repo[articles.Article]) http.Handler {
-	logger := l.WithBreadcrumb("article_revisions").WithBreadcrumb("get")
-	logger.Debug("ready")
-
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var art articles.Article
-		id := r.PathValue("id")
-		revision := r.PathValue("revision")
-
-		logger.Debug("called with id: %s and revision: %s", id, revision)
-
-		idUuid, err := uuid.Parse(id)
-		if err != nil {
-			logger.Error("failed to parse id: %s", err.Error())
-			http.Error(w, "failed to parse id", http.StatusBadRequest)
-			return
-		}
-
-		// Parse revision as uint64
-		var rev uint64
-		if _, err := fmt.Sscanf(revision, "%d", &rev); err != nil {
-			logger.Error("failed to parse revision: %s", err.Error())
-			http.Error(w, "failed to parse revision", http.StatusBadRequest)
-			return
-		}
-
-		art, err = repo.Get(idUuid.String())
-		if err != nil {
-			logger.Error("failed to get article revision: %s", err.Error())
-			http.Error(w, "failed to get article revision", http.StatusInternalServerError)
-			return
-		}
-		if art.Id == uuid.Nil {
-			logger.Info("not found, article \"%s\" revision %d", id, rev)
-			http.NotFound(w, r)
-			return
-		}
-
-		logger.Debug("article: %s (rev: %d)", art.Slug, art.Rev)
 		respJson(w, art, http.StatusOK)
 	})
 }

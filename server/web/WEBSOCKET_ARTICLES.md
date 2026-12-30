@@ -1,12 +1,28 @@
 # WebSocket Articles API
 
-This document describes the WebSocket realtime bridge used for articles and other features. It does not replace HTTP CRUD; article create/update/delete and reads remain HTTP. The WebSocket connection is used for realtime updates (KV watchers), NATS subject subscriptions, and JetStream consumption.
+Lustre uses HTTP for commands and a focused WebSocket feed for reads. The same article store supports HTTP reads and older WebSocket clients. Each server builds one ordered projection from the latest record per key in `KV_article` and follows new commits. No new stream, copy or migration is needed.
 
-## Overview
+## Live articles
 
-- **Realtime updates (preferred)**: Subscribe to KV bucket `article` to drive UI state
-- **Subject subscription**: Subscribe to allowed NATS subjects
-- **JetStream subscription**: Pull-based consumption from allowed streams
+Connect to `/ws` with the usual session cookie. Send the following message to subscribe.
+
+```json
+{"op":"article_watch","target":"article","data":{"cursor":""}}
+```
+
+The first replay contains metadata in `kv_msg` events, followed by `in_sync` with an opaque cursor. Keep the cursor in the Lustre model only after sync or an applied live change. Send the selected article ID when opening a document. Supply the revision of a cached body, or zero to request the body.
+
+```json
+{"op":"article_focus","target":"article","data":{"key":"<uuid>","rev":0}}
+```
+
+A focused `article_body` has the same payload as a KV put. A point read carries no cursor. Live commits carry a cursor and send the body only to focused readers. A blank key clears focus. Unpublishing sends a delete to public readers. Keep local edits separate from the server version and submit the original `revision` on PUT. A 409 means the document changed.
+
+On reconnect, send the last applied cursor on `article_watch`. The server coalesces changes by key and retains 256 removals and an idle feed for 30 seconds. A cursor from a different audience, machine, or expired feed causes `article_reset` and a full metadata replay. Reapply focus after sync. Drop the previous model on a change of identity or permissions.
+
+## Visibility
+
+Publication requires `published_at > 0`. Scion acting authority for `articles.edit` **or** `articles.publish` permits drafts and all retained history. This rule covers HTTP, focused feeds and the older `kv_sub` protocol. Delegation by itself grants no read access. The server checks again before sending private batches, periodically and at session expiry. A 1008 close signals a session change.
 
 ## Connection
 
@@ -58,7 +74,7 @@ Client → Server
 
 Also stops a KV watcher if `target` matches a previously watched bucket.
 
-### 3) Subscribe to KV bucket (recommended for Articles)
+### 3) Subscribe to a KV bucket (older article clients)
 
 Client → Server
 ```json
@@ -76,7 +92,7 @@ Server → Client
 Notes:
 - Each server shares one watcher per bucket and filters updates locally for each subscriber.
 - The server replays the matching snapshot in revision order, sends `in_sync`, then forwards live updates.
-- This path aligns with the frontend rule: update KV-derived state via WebSocket messages only.
+- Older article clients receive full visible records and use the same Scion audience as the index.
 
 ### 4) Subscribe to JetStream (pull)
 
@@ -119,7 +135,7 @@ alone. See [access management](../access/README.md).
 
 ## Articles CRUD (HTTP)
 
-All CRUD operations are HTTP. WebSocket is for realtime updates only.
+The API returns actual JetStream revisions. History lookup uses the exact retained revision.
 
 | HTTP Endpoint | Purpose |
 |---------------|---------|
@@ -130,10 +146,6 @@ All CRUD operations are HTTP. WebSocket is for realtime updates only.
 | `DELETE /api/article/{id}` | Delete article |
 | `GET /api/article/{id}/revisions` | Article history |
 | `GET /api/article/{id}/revisions/{revision}` | Specific revision |
-
-Recommended frontend flow:
-- Perform CRUD via HTTP
-- Maintain live UI state by subscribing to `kv_sub` on bucket `article` and applying `kv_msg` events
 
 ## Errors
 

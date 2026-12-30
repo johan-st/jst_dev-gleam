@@ -1,26 +1,31 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
-	"sort"
+	"slices"
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
+	"jst_dev/server/articles"
 	"jst_dev/server/jst_log"
 )
 
 // One bridge per HTTP server. The first listener opens the upstream subscription
 // and the last one releases it. Socket writes always run outside the bridge lock.
 type realtime struct {
-	ctx  context.Context
-	nc   *nats.Conn
-	js   nats.JetStreamContext
-	log  *jst_log.Logger
-	slow time.Duration
+	ctx      context.Context
+	nc       *nats.Conn
+	js       nats.JetStreamContext
+	log      *jst_log.Logger
+	slow     time.Duration
+	articles *articles.Store
+	check    authorize
 
 	mu    sync.Mutex
 	feeds map[feedKey]*feed
@@ -37,6 +42,7 @@ func newRealtime(ctx context.Context, nc *nats.Conn, log *jst_log.Logger, slow t
 type feedKey struct {
 	kind, name   string
 	user, filter string // only for durable pull consumers
+	editor       bool   // separate shared article feeds for public readers and editors
 }
 
 type clientKey struct {
@@ -44,12 +50,14 @@ type clientKey struct {
 }
 
 type listener struct {
+	cursor  string
 	client  *rtClient
 	feed    *feed
 	pattern string
 }
 
 type feed struct {
+	index     articleIndex
 	bridge    *realtime
 	key       feedKey
 	stop      func()
@@ -60,10 +68,13 @@ type feed struct {
 	synced       bool
 }
 
+func compareRecords(a, b kvRecord) int { return cmp.Compare(a.rev, b.rev) }
+
 type kvRecord struct {
-	key string
-	rev uint64
-	msg serverMsg
+	removed bool
+	key     string
+	rev     uint64
+	msg     serverMsg
 }
 
 func (c *rtClient) listen(key feedKey, pattern string, startSeq uint64, batch int) {
@@ -103,7 +114,11 @@ func (c *rtClient) listen(key feedKey, pattern string, startSeq uint64, batch in
 		}
 		b.feeds[key] = f
 	}
-	l := &listener{client: c, feed: f, pattern: pattern}
+	if f.index.idle != nil {
+		f.index.idle.Stop()
+		f.index.idle = nil
+	}
+	l := &listener{client: c, feed: f, pattern: pattern, cursor: c.resume}
 	c.listeners[id] = l
 	f.listeners[l] = struct{}{}
 	if f.synced {
@@ -118,6 +133,10 @@ func (c *rtClient) detach(id clientKey) {
 	f := l.feed
 	delete(f.listeners, l)
 	if len(f.listeners) == 0 && c.srv.feeds[f.key] == f {
+		if f.key.kind == "index" && c.srv.ctx.Err() == nil {
+			f.keepForResume()
+			return
+		}
 		delete(c.srv.feeds, f.key)
 		f.stop()
 	}
@@ -156,8 +175,12 @@ func (f *feed) publishSubject(msg *nats.Msg) {
 
 func (f *feed) run(ctx context.Context, startSeq uint64, batch int) {
 	var err error
-	if f.key.kind == "js" {
+	if f.key.kind == "index" {
+		err = f.bridge.articles.WatchIndex(ctx, f.key.editor, f.indexChanged, f.finishSnapshot)
+	} else if f.key.kind == "js" {
 		err = f.pull(ctx, startSeq, batch)
+	} else if f.key.kind == "kv" && f.key.name == "article" && f.bridge.articles != nil {
+		err = f.bridge.articles.Watch(ctx, f.key.editor, f.articleChanged, f.finishSnapshot)
 	} else {
 		err = f.watch(ctx)
 	}
@@ -174,6 +197,18 @@ func (f *feed) run(ctx context.Context, startSeq uint64, batch int) {
 	for l := range f.listeners {
 		l.client.cancel()
 	}
+}
+
+// Preserve the existing Gleam envelope. Only a filtered Article can cross
+// this boundary. Private journal records and snapshot keys stay on the server.
+func (f *feed) articleChanged(key string, rev uint64, a articles.Article) {
+	value := serverKvMsg{Op: "delete", Key: key, Rev: rev}
+	if a.Id != uuid.Nil {
+		value.Op = "put"
+		value.Value = string(a.Bytes())
+	}
+	data, _ := json.Marshal(value)
+	f.publishKV(kvRecord{key: key, removed: a.Id == uuid.Nil, rev: rev, msg: serverMsg{Op: "kv_msg", Target: "article", Data: data, private: a.Id != uuid.Nil && a.PublishedAt <= 0}})
 }
 
 func (f *feed) watch(ctx context.Context) error {
@@ -245,7 +280,11 @@ func (f *feed) publishKV(record kvRecord) {
 	if f.latest[record.key].rev >= record.rev {
 		return
 	}
-	f.latest[record.key] = record
+	if record.removed {
+		delete(f.latest, record.key)
+	} else {
+		f.latest[record.key] = record
+	}
 	f.fullSnapshot = nil
 	if f.synced {
 		for l := range f.listeners {
@@ -268,6 +307,10 @@ func (f *feed) finishSnapshot() {
 // Enqueue the snapshot and sync marker as one batch under the same lock as
 // live updates. Large buckets need only one slot in the socket's output queue.
 func (f *feed) replay(l *listener) {
+	if f.key.kind == "index" {
+		f.replayIndex(l)
+		return
+	}
 	if f.key.kind == "auth" {
 		if record, ok := f.latest[l.client.id]; ok {
 			l.client.send(record.msg)
@@ -284,7 +327,7 @@ func (f *feed) replay(l *listener) {
 			records = append(records, record)
 		}
 	}
-	sort.Slice(records, func(i, j int) bool { return records[i].rev < records[j].rev })
+	slices.SortFunc(records, compareRecords)
 	batch := make([]serverMsg, 0, len(records)+1)
 	for _, record := range records {
 		batch = append(batch, record.msg)

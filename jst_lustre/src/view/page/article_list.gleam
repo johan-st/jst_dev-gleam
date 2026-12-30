@@ -20,20 +20,10 @@ pub fn view(
   session sess: session.Session,
   create_article_msg msg_create: msg,
 ) -> List(Element(msg)) {
-  let filtered_articles = case sess {
-    session.Unauthenticated ->
-      kv.data
-      |> dict.values
-      |> list.filter(fn(article) {
-        case article.published_at {
-          Some(_) -> True
-          None -> False
-        }
-      })
-    _ ->
-      kv.data
-      |> dict.values
-  }
+  let filtered_articles =
+    kv.data
+    |> dict.values
+    |> list.filter(fn(a) { article.can_view(a, sess) })
 
   let articles_elements =
     filtered_articles

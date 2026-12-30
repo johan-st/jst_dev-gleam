@@ -119,10 +119,11 @@ func accessSite(t *testing.T) (*httpServer, Management, string) {
 		t.Fatal(err)
 	}
 	management := Management{Users: users, Grants: store}
-	repo, err := articles.NewRepo(ctx, nc, logger)
+	repo, err := articles.OpenStore(ctx, nc)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(repo.Close)
 	site, err := New(ctx, nc, secret, logger, repo, false, 0, "18409", nil, management)
 	if err != nil {
 		t.Fatal(err)
@@ -226,14 +227,19 @@ func TestUserManagement(t *testing.T) {
 	request("GET", settings, writer, "", 403)
 	request("PUT", settings, writer, "{}", 403)
 	request("POST", settings+"/test", writer, "{}", 403)
-	request("POST", "/api/article", writer, "", 200)
+	receipt := request("POST", "/api/article", writer, "", 200)
+	var created articles.Article
+	if json.Unmarshal(receipt.Body.Bytes(), &created) != nil || created.Rev == 0 || created.Title != "" || created.Content != "" {
+		t.Fatal("create-only grant returned draft data")
+	}
+	request("GET", "/api/article/"+created.Id.String(), writer, "", 404)
 	request("POST", path, admin, "op=assign&revision=4&id="+writerID+"&role=", http.StatusOK)
 	if strings.Contains(request("GET", actions, admin, "", 200).Body.String(), `"Name":"writer"`) {
 		t.Fatal("revoked holder still listed")
 	}
 	request("POST", "/api/article", writer, "", 403)
 	token := jwt.NewWithClaims(jwt.SigningMethodHS512, whoAPI.JwtClaims{
-		Permissions:    whoAPI.Permissions{"post_edit_any", "articles.create", "users.manage", "phos.view"},
+		Permissions:    whoAPI.Permissions{"post_edit_any", "articles.create", "articles.edit", "articles.publish", "users.manage", "phos.view"},
 		StandardClaims: jwt.StandardClaims{Audience: audience, Subject: writerID, ExpiresAt: time.Now().Add(time.Hour).Unix()},
 	})
 	raw, err := token.SignedString([]byte(secret))
@@ -244,6 +250,8 @@ func TestUserManagement(t *testing.T) {
 	request("GET", "/admin/users?tab=people", stale, "", http.StatusOK)
 	request("GET", path, stale, "", 403)
 	request("POST", "/api/article", stale, "", 403)
+	request("GET", "/api/article/"+created.Id.String(), stale, "", 404)
+	request("GET", "/api/article/"+created.Id.String()+"/revisions", stale, "", 403)
 	request("GET", "/dashboard", stale, "", http.StatusOK)
 	request("GET", "/dashboard/frame", stale, "", http.StatusForbidden)
 	for _, method := range []string{"GET", "POST"} {

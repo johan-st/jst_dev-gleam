@@ -1,10 +1,11 @@
 // IMPORTS ---------------------------------------------------------------------
 
 import article.{type Article, ArticleV1}
+import article_feed
 import birl
 import games/hnefatafl as game
 import gleam/dict.{type Dict}
-import gleam/dynamic/decode.{type Decoder}
+import gleam/dynamic/decode
 import gleam/int
 import gleam/json
 import gleam/list
@@ -37,7 +38,6 @@ import utils/http.{type HttpError}
 import utils/jot_to_lustre
 import utils/mouse
 import utils/notification.{type NotificationResponse}
-import utils/persist.{type PersistentModel, PersistentModelV0, PersistentModelV1}
 import utils/remote_data.{
   type RemoteData, Errored, Loaded, NotInitialized, Pending,
 } as rd
@@ -65,6 +65,9 @@ fn clipboard_copy(text: String) -> Nil
 
 @external(javascript, "./app.ffi.mjs", "set_timeout")
 fn set_timeout(callback: fn() -> Nil, delay: Int) -> Nil
+
+@external(javascript, "./app.ffi.mjs", "close_site_socket")
+fn close_site_socket(socket: ws.WebSocket) -> Nil
 
 type SaveStatus {
   Ready
@@ -121,7 +124,6 @@ type Model {
     profile_menu_open: Bool,
     samples: Samples,
     notice: SaveStatus,
-    debug_use_local_storage: Bool,
     delete_confirmation: Option(#(String, Msg)),
     copy_feedback: Option(String),
     expanded_urls: Set(String),
@@ -154,6 +156,9 @@ type Model {
     debug_ws_msg_count: Int,
     // Sync
     site_ws_started: Bool,
+    site_generation: Int,
+    site_socket: Option(ws.WebSocket),
+    article_feed: article_feed.Feed,
     article_kv: sync.KV(String, article.Article),
     article_edits: Dict(String, Article),
     short_url_kv: sync.KV(String, short_url.ShortUrl),
@@ -188,20 +193,21 @@ pub type Msg {
   UiModalToggled
   SampleChanged(fn(Samples) -> Samples)
   ProfileMenuAction(msg: Msg)
-  PersistGotModel(opt: Option(PersistentModel))
-  ArticleHovered(article: Article)
-  ArticleGot(id: String, result: Result(Article, HttpError))
   ArticleDraftChanged(String, fn(article.Draft) -> article.Draft)
-  ArticleDraftSaved(Article, Article, Result(Article, HttpError))
-  ArticleUpdateResponse(Result(Article, HttpError))
+  ArticleDraftSaved(Int, Article, Article, Result(Article, HttpError))
+  ArticleUpdateResponse(Int, Result(Article, HttpError))
   ArticleDraftSaveClicked(String)
   ArticleDraftDiscardClicked(String)
   ArticleCreateClicked
-  ArticleCreateResponse(result: Result(Article, HttpError))
+  ArticleCreateResponse(generation: Int, result: Result(Article, HttpError))
   ArticleDeleteClicked(article: Article)
   ArticleDeleteConfirmClicked(article: Article)
   ArticleDeleteCancelClicked
-  ArticleDeleteResponse(id: String, result: Result(String, HttpError))
+  ArticleDeleteResponse(
+    generation: Int,
+    id: String,
+    result: Result(String, HttpError),
+  )
   ArticlePublishClicked(article: Article)
   ArticleUnpublishClicked(article: Article)
   AuthLoginResponse(result: Result(session.Session, HttpError))
@@ -226,8 +232,6 @@ pub type Msg {
   ShortUrlToggleActiveResponse(id: String, result: Result(ShortUrl, HttpError))
   ShortUrlToggleExpanded(id: String)
   EditViewModeToggled
-  DebugToggleLocalStorage
-  GotLocalModelResult(res: Option(PersistentModel))
   LoginFormToggled
   LoginUsernameUpdated(String)
   LoginPasswordUpdated(String)
@@ -276,54 +280,78 @@ pub type Msg {
   ChatMsg(chat.Msg)
 
   // Sync
-  WebSocketMsg(ws.WebSocketEvent)
+  WebSocketMsg(Int, ws.WebSocketEvent)
+  RetrySiteSocket(Int)
 }
 
-fn update_with_localstorage(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
-  let #(next, effects) = update_site(model, msg)
-  #(next, access.with_cleanup(model.access, next.access, effects))
-}
-
+// Authentication belongs to the socket upgrade. Retire the last audience
+// before applying any more socket frames or HTTP acknowledgements.
 fn update_site(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
-  case model.debug_use_local_storage {
+  let #(next, effects) = update(model, msg)
+  let effects = access.with_cleanup(model.access, next.access, effects)
+  let changed =
+    session.subject(model.session) != session.subject(next.session)
+    || session.permissions(model.session) != session.permissions(next.session)
+    || { model.session != session.Pending && next.session == session.Pending }
+  let #(next, effects) = case changed {
     True -> {
-      let #(new_model, effect) = update(model, msg)
-      // let sync.KV(
-      //   id:,
-      //   state:,
-      //   bucket:,
-      //   filter:,
-      //   revision:,
-      //   data:,
-      //   encoder_key:,
-      //   encoder_value:,
-      //   decoder_key:,
-      //   decoder_value:,
-      // ) = model.article_kv
-
-      let articles =
-        model.article_kv.data
-        |> dict.to_list
-        |> list.map(fn(kv) {
-          case kv {
-            #(_key, value) -> {
-              value
-            }
-          }
-        })
-
-      case msg {
-        ArticleGot(_, _) -> {
-          persist.localstorage_set(
-            persist.model_localstorage_key,
-            persist.encode(PersistentModelV1(articles: articles)),
+      let close = stop_site_socket(model.site_socket)
+      let next =
+        Model(
+          ..next,
+          site_ws_started: False,
+          site_socket: None,
+          site_generation: next.site_generation + 1,
+          article_feed: article_feed.new(),
+          article_kv: article_feed.reset(next.article_kv),
+          article_edits: dict.new(),
+          session_generation: case next.session {
+            session.Pending -> next.session_generation
+            _ -> next.session_generation + 1
+          },
+        )
+      let #(next, open) = ensure_site_socket(next)
+      #(next, effect.batch([effects, close, open]))
+    }
+    // Renew the upgraded credential before the old token expires. Keep
+    // edits and the cursor across a refresh with unchanged authority.
+    False
+      if model.session != session.Pending
+      && model.session != next.session
+      && model.site_ws_started
+    -> {
+      let close = stop_site_socket(model.site_socket)
+      let #(next, open) = open_site_socket(next)
+      #(next, effect.batch([effects, close, open]))
+    }
+    False
+      if model.session == session.Pending && next.session != session.Pending
+    -> {
+      let #(next, open) = ensure_site_socket(next)
+      #(next, effect.batch([effects, open]))
+    }
+    False -> #(next, effects)
+  }
+  case next.site_socket, next.article_kv.state {
+    Some(socket), sync.InSync -> {
+      let key =
+        article_feed.selected(
+          next.route,
+          next.article_kv,
+          next.article_feed.focus,
+        )
+      case key == next.article_feed.focus {
+        True -> #(next, effects)
+        False -> {
+          let feed = article_feed.Feed(..next.article_feed, focus: key)
+          #(
+            Model(..next, article_feed: feed),
+            effect.batch([effects, ws.send(socket, article_feed.focus(feed))]),
           )
         }
-        _ -> Nil
       }
-      #(new_model, effect)
     }
-    False -> update(model, msg)
+    _, _ -> #(next, effects)
   }
 }
 
@@ -342,37 +370,6 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       let #(next, effects) = game.update(model.game, action)
       #(Model(..model, game: next), effect.map(effects, GameMsg))
     }
-    // LOCAL MODEL
-    GotLocalModelResult(res) -> {
-      let uri = routes.to_uri(model.route)
-      case res {
-        Some(persistent_model) -> {
-          case persistent_model {
-            PersistentModelV0 -> update_navigation(model, uri)
-            PersistentModelV1(articles:) ->
-              update_navigation(
-                Model(
-                  ..model,
-                  debug_use_local_storage: True,
-                  article_kv: model.article_kv
-                    |> sync.kv_set_data(
-                      articles
-                      |> list.map(fn(article) { #(article.id, article) })
-                      |> dict.from_list,
-                    ),
-                ),
-                uri,
-              )
-          }
-        }
-        None -> {
-          Model(..model, debug_use_local_storage: False)
-          |> update_navigation(uri)
-          |> fetch_articles_model()
-        }
-      }
-    }
-
     // LOGIN FORM HANDLERS
     LoginFormToggled -> {
       let new_login_form_open = !model.login_form_open
@@ -499,58 +496,6 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       #(model, effect.none())
     }
 
-    // Messages
-    // Browser Persistance
-    PersistGotModel(opt:) -> {
-      case opt {
-        Some(PersistentModelV1(articles)) -> {
-          #(
-            Model(
-              ..model,
-              article_kv: model.article_kv
-                |> sync.kv_set_data(
-                  dict.from_list(
-                    list.map(articles, fn(article) { #(article.id, article) }),
-                  ),
-                ),
-            ),
-            effect.none(),
-          )
-        }
-        Some(PersistentModelV0) -> {
-          #(model, effect.none())
-        }
-        None -> {
-          #(model, effect.none())
-        }
-      }
-    }
-    ArticleGot(id, result) -> {
-      case result {
-        Ok(article) -> {
-          let assert True = id == article.id
-          let updated_articles =
-            model.article_kv.data
-            |> dict.insert(id, article)
-          let model =
-            Model(
-              ..model,
-              article_kv: model.article_kv |> sync.kv_set_data(updated_articles),
-            )
-          #(model, effect.none())
-        }
-        Error(err) -> {
-          echo "article got error"
-          echo err
-          #(model, effect.none())
-        }
-      }
-    }
-    ArticleHovered(article:) -> {
-      echo "article hovered"
-      #(model, effect.none())
-    }
-
     // Keep each unsaved draft separate from incoming article snapshots.
     ArticleDraftChanged(id, change) -> {
       case dict.get(model.article_kv.data, id) {
@@ -580,7 +525,13 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       }
     }
     ArticleDraftSaveClicked(id) -> save_article(model, id)
-    ArticleDraftSaved(edit, submitted, result) -> {
+    ArticleDraftSaved(generation, _, _, _)
+      | ArticleUpdateResponse(generation, _)
+      | ArticleDeleteResponse(generation, _, _)
+      | ArticleCreateResponse(generation, _)
+      if generation != model.session_generation
+    -> #(model, effect.none())
+    ArticleDraftSaved(_, edit, submitted, result) -> {
       // Only clear the version we submitted. A newer edit or sign-out wins.
       let same = dict.get(model.article_edits, edit.id) == Ok(edit)
       let #(next, stored) = case result {
@@ -609,7 +560,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         False -> #(next, effect.none())
       }
     }
-    ArticleUpdateResponse(result) -> {
+    ArticleUpdateResponse(_, result) -> {
       case result {
         Ok(saved_article) -> #(put_article(model, saved_article), effect.none())
         Error(err) -> {
@@ -740,25 +691,22 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       #(
         model,
         article.article_create(
-          ArticleCreateResponse,
+          ArticleCreateResponse(model.session_generation, _),
           new_article,
           model.base_uri,
         ),
       )
     }
-    ArticleCreateResponse(result) -> {
+    ArticleCreateResponse(_, result) -> {
       case result {
         Ok(created_article) -> {
           echo "article created successfully with id: " <> created_article.id
-          // Add the new article to the local state
-          let updated_articles =
-            model.article_kv.data
-            |> dict.insert(created_article.id, created_article)
+          let model = case article.can_view(created_article, model.session) {
+            True -> put_article(model, created_article)
+            False -> model
+          }
           #(
-            Model(
-              ..model,
-              article_kv: model.article_kv |> sync.kv_set_data(updated_articles),
-            ),
+            model,
             modem.push(
               case article.can_edit(created_article, model.session) {
                 True -> routes.ArticleEdit(created_article.id)
@@ -772,7 +720,10 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           )
         }
         Error(err) -> {
-          #(Model(..model, notice: SaveFailed(error_string.http_error(err))), effect.none())
+          #(
+            Model(..model, notice: SaveFailed(error_string.http_error(err))),
+            effect.none(),
+          )
         }
       }
     }
@@ -793,7 +744,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         Model(..model, delete_confirmation: None),
         effect.batch([
           article.article_delete(
-            ArticleDeleteResponse(article.id, _),
+            ArticleDeleteResponse(model.session_generation, article.id, _),
             article.id,
             model.base_uri,
           ),
@@ -808,7 +759,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     ArticleDeleteCancelClicked -> {
       #(Model(..model, delete_confirmation: None), effect.none())
     }
-    ArticleDeleteResponse(id, result) -> {
+    ArticleDeleteResponse(_, id, result) -> {
       case result {
         Ok(_) -> {
           let updated_articles =
@@ -836,7 +787,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       #(
         model,
         article.article_update(
-          ArticleUpdateResponse,
+          ArticleUpdateResponse(model.session_generation, _),
           updated_article,
           model.base_uri,
         ),
@@ -847,7 +798,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       #(
         model,
         article.article_update(
-          ArticleUpdateResponse,
+          ArticleUpdateResponse(model.session_generation, _),
           ArticleV1(..article, published_at: None),
           model.base_uri,
         ),
@@ -1266,25 +1217,6 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         _, _ -> #(model, effect.none())
       }
     }
-    DebugToggleLocalStorage -> {
-      // Fells a bit wierd to call a function just for the side-effect and not use the result.. 
-      case model.debug_use_local_storage {
-        True -> persist.localstorage_set(persist.model_localstorage_key, "")
-        False -> {
-          let persistent_model = {
-            PersistentModelV1(articles: dict.values(model.article_kv.data))
-          }
-          persist.localstorage_set(
-            persist.model_localstorage_key,
-            persist.encode(persistent_model),
-          )
-        }
-      }
-      #(
-        Model(..model, debug_use_local_storage: !model.debug_use_local_storage),
-        effect.none(),
-      )
-    }
     NoOp -> #(model, effect.none())
     // Debug realtime messages
     DebugWsOpen(_sock) -> {
@@ -1375,7 +1307,19 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       }
     }
     // Sync ----------------------------------------------------------------------
-    WebSocketMsg(msg) -> {
+    RetrySiteSocket(generation) -> {
+      case model.site_socket {
+        None if generation == model.site_generation -> open_site_socket(model)
+        _ -> #(model, effect.none())
+      }
+    }
+    WebSocketMsg(generation, msg) if generation != model.site_generation -> {
+      case msg {
+        ws.OnOpen(w) -> #(model, effect.from(fn(_) { close_site_socket(w) }))
+        _ -> #(model, effect.none())
+      }
+    }
+    WebSocketMsg(generation, msg) -> {
       case msg {
         ws.OnTextMessage(text) -> {
           case json.parse(from: text, using: sync.decoder_envelope()) {
@@ -1383,10 +1327,30 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               let sub = model.sub_time |> sync.sub_ws_text_message(body)
               #(Model(..model, sub_time: sub), effect.none())
             }
-            Ok(sync.Envelope("kv_msg", "article", body:)) -> {
-              let #(kv, effect) =
-                model.article_kv |> sync.kv_ws_text_message(body)
-              #(Model(..model, article_kv: kv), effect)
+            Ok(sync.Envelope("article_reset", "article", _)) -> #(
+              Model(
+                ..model,
+                article_feed: article_feed.new(),
+                article_kv: article_feed.reset(model.article_kv),
+              ),
+              effect.none(),
+            )
+            Ok(sync.Envelope(op, "article", body:))
+              if op == "kv_msg" || op == "article_body"
+            -> {
+              let #(feed, kv) =
+                article_feed.receive(
+                  model.article_feed,
+                  model.article_kv,
+                  body,
+                  op == "article_body",
+                )
+              let recover = case kv.state, model.site_socket {
+                sync.KVError(_), Some(socket) ->
+                  effect.from(fn(_) { close_site_socket(socket) })
+                _, _ -> effect.none()
+              }
+              #(Model(..model, article_kv: kv, article_feed: feed), recover)
             }
             Ok(sync.Envelope("kv_msg", "url_short", body:)) -> {
               let #(kv, effect) =
@@ -1452,6 +1416,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             effect.none(),
           )
         }
+        ws.OnClose(ws.PolicyViolated) -> update(model, SessionChanged)
         ws.OnClose(reason) -> {
           let #(kv_article, effect) = sync.kv_ws_close(model.article_kv, reason)
           let #(kv_short_url, effect_short_url) =
@@ -1465,16 +1430,30 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               short_url_kv: kv_short_url,
               sub_time: sub_time,
             )
-          let effect =
+          let effect = effect.batch([effect, effect_short_url, effect_sub_time])
+          #(
+            Model(..model, site_socket: None),
             effect.batch([
               effect,
-              effect_short_url,
-              effect_sub_time,
-            ])
-          #(model, effect)
+              effect.from(fn(dispatch) {
+                set_timeout(fn() { dispatch(RetrySiteSocket(generation)) }, 500)
+              }),
+            ]),
+          )
         }
         ws.OnOpen(w) -> {
-          let #(kv_article, effect) = sync.kv_ws_open(model.article_kv, w)
+          let cursor = model.article_feed.cursor
+          let kv_article = case cursor {
+            "" -> article_feed.reset(model.article_kv)
+            _ -> sync.KV(..model.article_kv, state: sync.Connecting)
+          }
+          let effect = ws.send(w, article_feed.watch(cursor))
+          let model =
+            Model(
+              ..model,
+              site_socket: Some(w),
+              article_feed: article_feed.Feed(..model.article_feed, focus: ""),
+            )
           let #(kv_short_url, effect_short_url) =
             sync.kv_ws_open(model.short_url_kv, w)
           let #(sub_time, effect_sub_time) = sync.sub_ws_open(model.sub_time, w)
@@ -1485,12 +1464,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               short_url_kv: kv_short_url,
               sub_time: sub_time,
             )
-          let effect =
-            effect.batch([
-              effect,
-              effect_short_url,
-              effect_sub_time,
-            ])
+          let effect = effect.batch([effect, effect_short_url, effect_sub_time])
           #(model, effect)
         }
       }
@@ -1507,8 +1481,19 @@ fn editing(model: Model, live: Article) -> Article {
 }
 
 fn put_article(model: Model, item: Article) -> Model {
-  let data = dict.insert(model.article_kv.data, item.id, item)
-  Model(..model, article_kv: sync.kv_set_data(model.article_kv, data))
+  case dict.get(model.article_kv.data, item.id) {
+    Ok(live) if live.revision > item.revision -> model
+    _ -> {
+      let data = dict.insert(model.article_kv.data, item.id, item)
+      let loaded =
+        dict.insert(model.article_feed.loaded, item.id, item.revision)
+      Model(
+        ..model,
+        article_kv: sync.kv_set_data(model.article_kv, data),
+        article_feed: article_feed.Feed(..model.article_feed, loaded:),
+      )
+    }
+  }
 }
 
 fn save_article(model: Model, id: String) -> #(Model, Effect(Msg)) {
@@ -1545,7 +1530,7 @@ fn save_article(model: Model, id: String) -> #(Model, Effect(Msg)) {
             put_article(next, submitted),
             effect.batch([
               article.article_update(
-                ArticleDraftSaved(edit, submitted, _),
+                ArticleDraftSaved(model.session_generation, edit, submitted, _),
                 submitted,
                 model.base_uri,
               ),
@@ -1563,30 +1548,36 @@ fn save_article(model: Model, id: String) -> #(Model, Effect(Msg)) {
   }
 }
 
-fn fetch_articles_model(model_effect_touple) -> #(Model, Effect(Msg)) {
-  echo "fetch_articles_model called"
-  let #(model, effect) = model_effect_touple
-
-  let model =
-    Model(..model, article_kv: model.article_kv |> sync.kv_set_data(dict.new()))
-  let effect = effect.batch([effect])
-
-  #(model, effect)
+// Game links use their own socket until the first non-game route.
+fn ensure_site_socket(model: Model) -> #(Model, Effect(Msg)) {
+  case model.site_ws_started, model.route, model.session {
+    True, _, _
+    | _, routes.Games, _
+    | _, routes.Hnefatafl(_), _
+    | _, _, session.Pending
+    -> #(model, effect.none())
+    False, _, _ -> open_site_socket(model)
+  }
 }
 
-// Direct game links use their own socket. Defer the site's article, URL,
-// and clock subscriptions until the first non-game page.
-fn ensure_site_socket(model: Model) -> #(Model, Effect(Msg)) {
-  case model.site_ws_started, model.route {
-    True, _ | _, routes.Games | _, routes.Hnefatafl(_) -> #(
-      model,
-      effect.none(),
-    )
-    False, _ -> #(
-      Model(..model, site_ws_started: True),
-      ws.init("/ws", WebSocketMsg),
-    )
+fn stop_site_socket(socket: Option(ws.WebSocket)) -> Effect(Msg) {
+  case socket {
+    Some(socket) -> effect.from(fn(_) { close_site_socket(socket) })
+    None -> effect.none()
   }
+}
+
+fn open_site_socket(model: Model) -> #(Model, Effect(Msg)) {
+  let generation = model.site_generation + 1
+  #(
+    Model(
+      ..model,
+      site_generation: generation,
+      site_socket: None,
+      site_ws_started: True,
+    ),
+    ws.init("/ws", WebSocketMsg(generation, _)),
+  )
 }
 
 fn game_page(uri: Uri) -> game.Model {
@@ -1805,21 +1796,29 @@ fn page_content(page: page.Page, model: Model) -> List(Element(Msg)) {
     page.PageArticleList(_, _, session) ->
       article_list.view(model.article_kv, session, ArticleCreateClicked)
     page.PageArticle(article, session) ->
-      view_article.view_article_page(
-        article,
-        session,
-        UserMouseDownNavigation,
-        ArticlePublishClicked,
-        ArticleUnpublishClicked,
-        ArticleDeleteClicked,
-        ArticleDeleteConfirmClicked,
-        fn() { ArticleDeleteCancelClicked },
-        model.delete_confirmation,
-      )
+      case article_feed.loaded(model.article_feed, article) {
+        False -> view_loading()
+        True ->
+          view_article.view_article_page(
+            article,
+            session,
+            UserMouseDownNavigation,
+            ArticlePublishClicked,
+            ArticleUnpublishClicked,
+            ArticleDeleteClicked,
+            ArticleDeleteConfirmClicked,
+            fn() { ArticleDeleteCancelClicked },
+            model.delete_confirmation,
+          )
+      }
     page.PageArticleEdit(article, _) ->
-      case article.can_edit(article, model.session) {
-        True -> view_article_edit(model, editing(model, article))
-        False -> [
+      case
+        article.can_edit(article, model.session),
+        article_feed.loaded(model.article_feed, article)
+      {
+        True, False -> view_loading()
+        True, True -> view_article_edit(model, editing(model, article))
+        False, _ -> [
           ui.error_state(
             ui.ErrorPermission,
             "Editing unavailable",
@@ -4413,7 +4412,7 @@ fn view_notification_form(model: Model) -> Element(Msg) {
 
 pub fn main() {
   // let app = lustre.application(init, update, view)
-  let app = lustre.application(init, update_with_localstorage, view)
+  let app = lustre.application(init, update_site, view)
   let assert Ok(_) = lustre.start(app, "#app", Nil)
 
   Nil
@@ -4445,7 +4444,6 @@ fn init(_) -> #(Model, Effect(Msg)) {
       profile_menu_open: False,
       notice: Ready,
       samples: initial_samples(),
-      debug_use_local_storage: False,
       delete_confirmation: None,
       copy_feedback: None,
       expanded_urls: set.new(),
@@ -4483,6 +4481,9 @@ fn init(_) -> #(Model, Effect(Msg)) {
       // article_cache: dict.new(),
       // Sync
       site_ws_started: False,
+      site_generation: 0,
+      site_socket: None,
+      article_feed: article_feed.new(),
       article_edits: dict.new(),
       article_kv: sync.kv_new(
         id: "article_kv",

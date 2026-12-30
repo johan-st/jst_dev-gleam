@@ -14,6 +14,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/nats-io/nats.go"
 
+	art "jst_dev/server/articles"
 	"jst_dev/server/jst_log"
 )
 
@@ -91,7 +92,12 @@ func TestRealtimeSubscriptionsSharedWithGame(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	web, err := New(ctx, nc, "test-only-signing-key", jst_log.NewLogger("web", jst_log.DefaultSubjects()), nil, false, 0, "8080", nil, testGameManagement(t, nc))
+	store, err := art.OpenStore(ctx, nc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.Close)
+	web, err := New(ctx, nc, "test-only-signing-key", jst_log.NewLogger("web", jst_log.DefaultSubjects()), store, false, 0, "8080", nil, testGameManagement(t, nc))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,13 +153,14 @@ func TestRealtimeSubscriptionsSharedWithGame(t *testing.T) {
 			t.Fatalf("missing message: %+v, %v", f, err)
 		}
 	}
-	waitForSubscriptions(t, nc, base+3)
+	waitForSubscriptions(t, nc, base+2)
 	t.Logf("%d site sockets and %d chat sockets: %d baseline subscriptions, %d active", len(tabs), len(chats), base, nc.NumSubscriptions())
-	if _, err := articles.PutString("post", "hello"); err != nil {
+	post := art.Article{Id: uuid.New(), PublishedAt: 1, Title: "hello"}
+	if _, err := articles.Put(post.Id.String(), post.Bytes()); err != nil {
 		t.Fatal(err)
 	}
 	for _, tab := range tabs {
-		if readKV(t, tab, "article", "put", "post").Value != "hello" {
+		if !strings.Contains(readKV(t, tab, "article", "put", post.Id.String()).Value, "hello") {
 			t.Fatal("missing shared update")
 		}
 	}
@@ -192,32 +199,32 @@ func TestFilteredReplayAndUnsubscribe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kv, err := bridge.js.CreateKeyValue(&nats.KeyValueConfig{Bucket: "article", Storage: nats.MemoryStorage})
+	kv, err := bridge.js.CreateKeyValue(&nats.KeyValueConfig{Bucket: "url_short", Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(bridge)
 	t.Cleanup(srv.Close)
 	base := nc.NumSubscriptions()
-	a := siteSocket(t, srv, clientMsg{Op: "sub", Target: "time.seconds"}, clientMsg{Op: "kv_sub", Target: "article"})
-	readKV(t, a, "article", "in_sync", "")
+	a := siteSocket(t, srv, clientMsg{Op: "sub", Target: "time.seconds"}, clientMsg{Op: "kv_sub", Target: "url_short"})
+	readKV(t, a, "url_short", "in_sync", "")
 	for _, key := range []string{"other.one", "my.one", "my.two", "my.one"} {
 		if _, err := kv.PutString(key, "value"); err != nil {
 			t.Fatal(err)
 		}
-		readKV(t, a, "article", "put", key)
+		readKV(t, a, "url_short", "put", key)
 	}
 	if err := kv.Delete("my.two"); err != nil {
 		t.Fatal(err)
 	}
-	readKV(t, a, "article", "delete", "my.two")
+	readKV(t, a, "url_short", "delete", "my.two")
 
 	sub := clientMsg{Op: "sub", Target: "time.seconds"}
 	b := siteSocket(t, srv, sub, sub, clientMsg{Op: "sub", Target: "sync.game.hnefatafl.*"},
-		clientMsg{Op: "kv_sub", Target: "article", Filter: "my.*"})
-	readKV(t, b, "article", "put", "my.one")
-	readKV(t, b, "article", "delete", "my.two")
-	readKV(t, b, "article", "in_sync", "")
+		clientMsg{Op: "kv_sub", Target: "url_short", Filter: "my.*"})
+	readKV(t, b, "url_short", "put", "my.one")
+	readKV(t, b, "url_short", "delete", "my.two")
+	readKV(t, b, "url_short", "in_sync", "")
 	waitForSubscriptions(t, nc, base+2)
 	if err := nc.Publish(sub.Target, []byte("42")); err != nil {
 		t.Fatal(err)
@@ -237,8 +244,8 @@ func TestFilteredReplayAndUnsubscribe(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	readKV(t, b, "article", "put", "my.three")
-	if err := b.WriteJSON(clientMsg{Op: "kv_unsub", Target: "article"}); err != nil {
+	readKV(t, b, "url_short", "put", "my.three")
+	if err := b.WriteJSON(clientMsg{Op: "kv_unsub", Target: "url_short"}); err != nil {
 		t.Fatal(err)
 	}
 	waitForSubscriptions(t, nc, base)

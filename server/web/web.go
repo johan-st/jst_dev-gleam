@@ -14,7 +14,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"jst_dev/server/articles"
-	"jst_dev/server/core"
 	"jst_dev/server/jst_log"
 	tracing "jst_dev/server/phos/api"
 )
@@ -23,7 +22,7 @@ type httpServer struct {
 	nc          *nats.Conn
 	l           *jst_log.Logger
 	ctx         context.Context
-	articleRepo core.Repo[articles.Article]
+	articleRepo *articles.Store
 	mux         *http.ServeMux // For defining routes
 	handler     http.Handler   // Final wrapped handler for serving requests
 	embedFs     fs.FS
@@ -34,7 +33,7 @@ type httpServer struct {
 var embedded embed.FS
 
 // New initializes and returns a new httpServer instance with embedded static files and an article repository.
-func New(ctx context.Context, nc *nats.Conn, jwtSecret string, l *jst_log.Logger, articleRepo core.Repo[articles.Article], dev bool, slow time.Duration, port string, dashboard *url.URL, management Management) (*httpServer, error) {
+func New(ctx context.Context, nc *nats.Conn, jwtSecret string, l *jst_log.Logger, articleRepo *articles.Store, dev bool, slow time.Duration, port string, dashboard *url.URL, management Management) (*httpServer, error) {
 	fs, err := fs.Sub(embedded, "static")
 	if err != nil {
 		return nil, err
@@ -59,6 +58,7 @@ func New(ctx context.Context, nc *nats.Conn, jwtSecret string, l *jst_log.Logger
 	if err != nil {
 		return nil, err
 	}
+	bridge.articles, bridge.check = articleRepo, management.authorize
 	if err := gameRoutes(s.mux, nc, management.authorizeGame); err != nil {
 		return nil, err
 	}

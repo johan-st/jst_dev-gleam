@@ -1,5 +1,9 @@
 import { Ok, Error } from "./gleam.mjs";
 
+export function close_site_socket(socket) {
+    socket.close()
+}
+
 let pressedAnchor
 
 // Return a route only on primary press. Modem still handles keyboard clicks

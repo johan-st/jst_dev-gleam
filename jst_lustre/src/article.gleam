@@ -102,7 +102,7 @@ pub fn to_draft(article: Article) -> Option(Draft) {
 pub fn can_view(article: Article, session: Session) -> Bool {
   case published_at(article), session {
     Some(_), _ -> True
-    _, Authenticated(_) -> True
+    _, Authenticated(_) -> session.permission_any(session, ["articles.edit", "articles.publish"])
     _, _ -> False
   }
 }

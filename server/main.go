@@ -215,10 +215,11 @@ func run(
 
 	// - articles
 	l.Debug("starting articles")
-	articleRepo, err := articles.NewRepo(ctx, nc, lRoot.WithBreadcrumb("articles"))
+	articleRepo, err := articles.OpenStore(ctx, nc)
 	if err != nil {
 		return fmt.Errorf("new articles: %w", err)
 	}
+	defer articleRepo.Close()
 
 	games, err := hnefatafl.New(ctx, nc)
 	if err != nil {

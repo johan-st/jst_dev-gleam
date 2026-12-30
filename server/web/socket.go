@@ -13,6 +13,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	rights "jst_dev/server/access/api"
 	"jst_dev/server/who"
 	whoApi "jst_dev/server/who/api"
 )
@@ -28,17 +29,19 @@ type clientMsg struct {
 }
 
 type serverMsg struct {
-	Op     string          `json:"op"`
-	Target string          `json:"target"`
-	Inbox  string          `json:"inbox,omitempty"`
-	Data   json.RawMessage `json:"data,omitempty"`
+	private bool
+	Op      string          `json:"op"`
+	Target  string          `json:"target"`
+	Inbox   string          `json:"inbox,omitempty"`
+	Data    json.RawMessage `json:"data,omitempty"`
 }
 
 type serverKvMsg struct {
-	Op    string `json:"op"`
-	Rev   uint64 `json:"rev"`
-	Key   string `json:"key"`
-	Value string `json:"value"`
+	Cursor string `json:"cursor,omitempty"`
+	Op     string `json:"op"`
+	Rev    uint64 `json:"rev"`
+	Key    string `json:"key"`
+	Value  string `json:"value"`
 }
 
 // Capabilities (authorization)
@@ -88,6 +91,18 @@ func (b *realtime) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ctx:       ctx,
 		cancel:    cancel,
 	}
+	if b.check.canReadDrafts(r) {
+		c.editorValid = func() bool { return b.check.canReadDrafts(r) }
+		protected, stop := streamContext(r, func(context.Context) error {
+			if !c.editorValid() {
+				return rights.ErrDenied
+			}
+			return nil
+		})
+		defer stop()
+		stopRevoke := context.AfterFunc(protected, c.revoke)
+		defer stopRevoke()
+	}
 	defer c.unsubscribeAll()
 	go c.writeLoop()
 	c.readLoop()
@@ -102,7 +117,7 @@ func userIDFromRequest(r *http.Request) string {
 	return ""
 }
 
-// Only public feeds travel over the generic WebSocket bridge. Never subscribe
+// The article feed is filtered by audience. Never subscribe
 // clients to the identity or Scion buckets, even for an administrator.
 func publicFeeds() capabilities {
 	return capabilities{
@@ -119,15 +134,23 @@ func publicFeeds() capabilities {
 }
 
 type rtClient struct {
-	id   string
-	caps capabilities
-	conn *websocket.Conn
-	srv  *realtime
+	resume, focus string
+	editorValid   func() bool
+	id            string
+	caps          capabilities
+	conn          *websocket.Conn
+	srv           *realtime
 	// Only the socket reader changes this client's subscriptions.
 	listeners map[clientKey]*listener
 	sendCh    chan []serverMsg
 	ctx       context.Context
 	cancel    context.CancelFunc
+}
+
+// Ask Lustre to forget its private model immediately on loss of authority.
+func (c *rtClient) revoke() {
+	_ = c.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "Session changed"), time.Now().Add(time.Second))
+	c.cancel()
 }
 
 func (c *rtClient) writeLoop() {
@@ -137,6 +160,7 @@ func (c *rtClient) writeLoop() {
 		case <-c.ctx.Done():
 			return
 		case batch := <-c.sendCh:
+			checked := false
 			for _, msg := range batch {
 				if c.srv.slow > 0 {
 					select {
@@ -144,6 +168,14 @@ func (c *rtClient) writeLoop() {
 						return
 					case <-time.After(c.srv.slow):
 					}
+				}
+				// Revalidate outside the fanout lock, including queued snapshots.
+				if msg.private && (!checked || c.srv.slow > 0) {
+					if c.editorValid == nil || !c.editorValid() {
+						c.revoke()
+						return
+					}
+					checked = true
 				}
 				_ = c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 				if err := c.conn.WriteJSON(msg); err != nil {
@@ -184,6 +216,8 @@ func (c *rtClient) readLoop() {
 			c.handleSub(m.Target)
 		case "unsub", "kv_unsub", "js_unsub":
 			c.handleUnsub(m.Target)
+		case "article_watch", "article_focus":
+			c.handleIndex(m)
 		case "kv_sub":
 			opts := struct {
 				Pattern string `json:"pattern"`
@@ -283,7 +317,10 @@ func (c *rtClient) handleKVSub(bucket, pattern string) {
 		pattern = ">"
 	}
 	if c.isAllowedKV(bucket, pattern) {
-		c.listen(feedKey{kind: "kv", name: bucket}, pattern, 0, 0)
+		if bucket == "article" && c.srv.articles == nil {
+			return
+		}
+		c.listen(feedKey{kind: "kv", name: bucket, editor: bucket == "article" && c.editorValid != nil}, pattern, 0, 0)
 	}
 }
 

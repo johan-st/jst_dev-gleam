@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -114,23 +115,50 @@ func TestServiceBoundaries(t *testing.T) {
 		t.Fatal("missing article")
 	}
 	article := "/api/article/" + draft.Id.String()
-	request("GET", article, nil, "", 200)
+	request("GET", article, nil, "", 404)
+	oldVersion := article + "/revisions/" + strconv.FormatUint(draft.Rev, 10)
+	if draft.Rev == 0 {
+		t.Fatal("zero create revision")
+	}
+	for _, viewer := range []*http.Cookie{nil, user} {
+		page := request("GET", "/api/article", viewer, "", 200)
+		if strings.Contains(page.Body.String(), draft.Id.String()) || page.Header().Get("Cache-Control") != "private, no-store" {
+			t.Fatal("draft in public catalog or cacheable response")
+		}
+	}
+	request("GET", oldVersion, nil, "", 401)
+	request("GET", oldVersion, user, "", 403)
+	request("GET", article+"/revisions", nil, "", 401)
+	request("GET", article+"/revisions", user, "", 403)
 	request("PUT", article, user, `{"title":"blocked"}`, 403)
 	set("Publisher", rights.Publish)
+	request("GET", article, user, "", 200)
+	request("GET", article+"/revisions", user, "", 200)
 	request("PUT", article, user, `{"title":"changed","published_at":1}`, 403)
-	stale, err := site.articleRepo.Get(draft.Id.String())
+	stale, err := site.articleRepo.Current(t.Context(), draft.Id.String())
 	if err != nil {
 		t.Fatal(err)
 	}
 	request("PUT", article, user, `{"published_at":1}`, 200)
-	stale.Title, stale.Rev = "old draft", 999
-	if err := site.articleRepo.Put(draft.Id.String(), stale); !errors.Is(err, articles.ErrConflict) {
+	request("GET", article, nil, "", 200)
+	if err := site.articleRepo.Remove(ctx, draft.Id.String(), draft.Rev); !errors.Is(err, articles.ErrConflict) {
+		t.Fatal("stale delete", err)
+	}
+	request("GET", article+"/revisions", nil, "", 401)
+	stale.Title = "old draft"
+	if _, err := site.articleRepo.Save(t.Context(), stale); !errors.Is(err, articles.ErrConflict) {
 		t.Fatal("stale draft could overwrite a concurrent publication", err)
 	}
 	set("Draft editor", rights.Edit)
+	var previous articles.Article
+	if err := json.Unmarshal(request("GET", oldVersion, user, "", 200).Body.Bytes(), &previous); err != nil || previous.PublishedAt != 0 || previous.Rev != draft.Rev {
+		t.Fatal("incorrect history", err)
+	}
+	request("GET", article+"/revisions/999999", user, "", 404)
 	request("PUT", article, user, `{"title":"changed"}`, 403)
 	request("DELETE", article, user, "", 403)
 	set("Editor")
+	request("PUT", article, user, string(stale.Bytes()), 409)
 	request("PUT", article, user, `{"title":"changed"}`, 200)
 	request("DELETE", article, user, "", 200)
 

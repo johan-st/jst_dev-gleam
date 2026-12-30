@@ -39,6 +39,10 @@ Hnefatafl uses the existing 128 MiB journal and a shared 64 MiB snapshot bucket.
 
 Short links stay in the existing KV bucket. Check the largest records before deploying. The 1 KiB value limit includes JetStream concurrency headers. Near-limit legacy destinations can still redirect, but edits and access counts can fail until the record is shortened or the bucket limit is raised. Empty or ambiguous aliases cannot redirect. Owners can still repair the records by ID.
 
-See the [chat deployment notes](../../CHAT_REQUEST_FEATURE.md) for private chat migration. The permission directory uses committed-change signals, and article and short-link WebSockets share one KV watcher per bucket per server.
+See the [chat deployment notes](../../CHAT_REQUEST_FEATURE.md) for private chat migration. The permission directory uses committed-change signals. Short-link WebSockets share one KV watcher per server.
 
-Run `go test ./projection ./games/hnefatafl/... ./convo/... ./web` from the server directory with a local broker.
+[Articles](../web/WEBSOCKET_ARTICLES.md) use one warm projection per server on the existing KV bucket. Commits compare the previous per-key sequence. A local read waits for the acknowledged sequence. The catalog budgets 8 MiB for retained bodies and reads overflow by exact sequence. KV history remains bounded by bucket retention.
+
+Who already maintains a username index. A future optimization could project just ID, username and email for directory reads to replace repeated `WatchAll` calls. Keep the authoritative active-account read on the authorization path, and keep credential records out of the directory. The old prototype predates invitation and registration checks.
+
+Run `go test ./projection ./articles ./games/hnefatafl/... ./convo/... ./web` from the server directory with a local broker.
