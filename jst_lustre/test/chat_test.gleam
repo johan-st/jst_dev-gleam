@@ -90,7 +90,10 @@ pub fn room_chat_badges_unread_reconnect_and_revocation_test() {
   unread.unread |> should.equal(1)
   let opened = chat.mark_read(unread)
   opened.unread |> should.equal(0)
+  let empty = initial |> chat_room.game |> element.to_string
+  string.contains(empty, "Players and spectators") |> should.be_true
   let html = opened |> chat_room.game |> element.to_string
+  string.contains(html, "Players and spectators") |> should.be_false
   string.contains(html, "Spectator") |> should.be_true
   string.contains(html, "Guest TEST") |> should.be_true
   string.contains(html, "Report message") |> should.be_false

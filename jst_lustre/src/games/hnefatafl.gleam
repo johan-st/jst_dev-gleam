@@ -129,7 +129,7 @@ pub type Msg {
   ToggleSound
   SelectPanel(Panel)
   ToggleRules
-  ToggleLinks
+  ShowLinks(Bool)
   Rematch(String)
   ChooseRound(Int)
 }
@@ -616,10 +616,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       Model(..model, rules_open: !model.rules_open),
       effect.none(),
     )
-    ToggleLinks -> #(
-      Model(..model, links_open: !model.links_open),
-      effect.none(),
-    )
+    ShowLinks(open) -> #(Model(..model, links_open: open), effect.none())
     ToggleSound -> #(
       Model(..model, sound: !model.sound),
       effect.from(fn(_) { set_sound(!model.sound) }),

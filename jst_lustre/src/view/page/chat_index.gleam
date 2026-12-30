@@ -10,16 +10,17 @@ import view/ui
 
 /// Both the request and message forms use the catalog's native submit controls.
 pub fn composer(m: chat.Model) -> Element(chat.Msg) {
-  let #(label, hint, action, limit) = case m.room {
-    "" -> #("Your name", "How should we address you?", "Request chat", 120)
-    _ -> #("Message", "Write a message", "Send", 4096)
+  let #(label, hint, action, limit) = case m.room, m.typing {
+    "", _ -> #("Your name", "How should we address you?", "Request chat", 120)
+    _, True -> #("Message", "Typing…", "Send", 4096)
+    _, _ -> #("Message", "Write a message", "Send", 4096)
   }
   let state = case m.pending, chat.can_submit(m) {
     "", True -> ui.ButtonStateNormal
     "", False -> ui.ButtonStateDisabled
     _, _ -> ui.ButtonStatePending
   }
-  html.div([attr.class("shrink-0")], [
+  html.div([attr.class("shrink-0 relative")], [
     ui.inline_form(
       label,
       hint,
@@ -30,7 +31,14 @@ pub fn composer(m: chat.Model) -> Element(chat.Msg) {
       chat.Submit,
     ),
     case string.byte_size(string.trim(m.draft)) > limit {
-      True -> ui.help_text("Please shorten your entry.")
+      True ->
+        html.div(
+          [
+            attr.role("alert"),
+            attr.class("absolute bottom-full inset-x-0 bg-zinc-900 p-1"),
+          ],
+          [ui.help_text("Please shorten your entry.")],
+        )
       False -> element.none()
     },
   ])

@@ -124,10 +124,6 @@ select[data-ui="select"]:disabled { @apply cursor-not-allowed text-zinc-400; }
 }
 .hf-possible:hover { @apply bg-teal-950; }
 
-.hf-sound {
-  @apply inline-flex items-center gap-1.5 whitespace-nowrap text-sm text-zinc-400 hover:text-zinc-200 py-2 -my-2 transition-colors;
-}
-.hf-sound[aria-pressed=true] svg { @apply text-teal-300; }
 .hf-slide, .hf-capture, .hf-restore {
   @apply absolute inset-0 grid place-items-center pointer-events-none;
 }
@@ -181,16 +177,17 @@ select[data-ui="select"]:disabled { @apply cursor-not-allowed text-zinc-400; }
 .hf-steps svg { width: 1.25rem; }
 .hf-log {
   @apply overflow-y-auto overscroll-contain text-sm;
+  scrollbar-gutter: stable;
   scrollbar-color: theme(colors.zinc.600) transparent;
 }
 .hf-log button {
   @apply grid items-center w-full text-left p-2 border-l-4 border-transparent hover:bg-zinc-800;
-  grid-template-columns: 2em 1fr auto;
+  grid-template-columns: 2em minmax(7.5rem, 1fr) minmax(0, 1fr);
 }
 .hf-log button[aria-current=step] { @apply text-teal-300 border-teal-500 bg-teal-500/10; }
 .hf-log button > span:first-child { @apply text-zinc-400; }
 .hf-notation { @apply flex gap-2 items-center font-mono; }
-.hf-log .hf-piece { width: 1rem; }
+.hf-log .hf-piece { width: 1rem; flex-shrink: 0; }
 
 @media (min-width: 821px) and (max-height: 860px) {
   /* Include room for the header, title, padding, and controls beside the board. */

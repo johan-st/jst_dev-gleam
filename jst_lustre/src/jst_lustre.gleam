@@ -3,6 +3,7 @@
 import article.{type Article, ArticleV1}
 import article_feed
 import birl
+import games/board
 import games/hnefatafl as game
 import games/lobby
 import gleam/dict.{type Dict}
@@ -94,6 +95,8 @@ pub opaque type Samples {
     global: Bool,
     expanded: Bool,
     plain_expanded: Bool,
+    panel_help: Bool,
+    panel_sound: Bool,
     panel: String,
     preview: chat.Model,
     private_draft: String,
@@ -119,6 +122,8 @@ fn initial_samples() -> Samples {
     global: False,
     expanded: False,
     plain_expanded: False,
+    panel_help: False,
+    panel_sound: True,
     panel: "private",
     private_draft: "",
     private_reply: "Yes, I’m here.",
@@ -3905,7 +3910,7 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
       "Private",
       0,
       html.div([attr.class("flex flex-col flex-1 min-h-0 gap-2")], [
-        ui.chat_log([
+        ui.chat_log("No messages yet.", [
           #(
             "2",
             ui.chat_message(
@@ -3986,8 +3991,10 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
         ui.tabbed_panel(
           "sample",
           "Panel examples",
-          ui.flex_between(
-            ui.help_text("Try sending a sample in Chat."),
+          html.div([attr.class("flex w-full items-center gap-1")], [
+            html.div([attr.class("min-w-0 flex-1")], [
+              ui.participant(board.piece("D"), "You", "You · Defenders", samples.panel == "chat"),
+            ]),
             ui.quiet_action(
               "Reset",
               "Reset example",
@@ -4000,10 +4007,24 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
                   private_draft: "",
                   private_reply: initial.private_reply,
                   copied: False,
+                  panel_help: False,
+                  panel_sound: True,
                 )
               }),
             ),
-          ),
+            ui.disclosure(
+              "Help",
+              ui.Popover("sample-help", "Example help"),
+              samples.panel_help,
+              SampleChanged(fn(s) { Samples(..s, panel_help: !samples.panel_help) }),
+              [ui.help_text("Try sending a sample in Chat. Use the arrow keys to switch tabs.")],
+            ),
+            ui.sound_toggle(
+              "Example sound",
+              samples.panel_sound,
+              SampleChanged(fn(s) { Samples(..s, panel_sound: !s.panel_sound) }),
+            ),
+          ]),
           [
             private,
             ui.Tab(
@@ -4391,7 +4412,7 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
         ),
         ui.compact_select(
           "Game in this room",
-          [#("2", "Game 2 · Current"), #("1", "Game 1 · Replay")],
+          [#("2", "Game 2 · Live"), #("1", "Game 1")],
           samples.round,
           fn(round) { SampleChanged(fn(s) { Samples(..s, round:) }) },
         ),
@@ -4547,6 +4568,13 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
           }),
           [ui.help_text("Used for game instructions and private links.")],
         ),
+      ]),
+      ui.card_with_title("toolbar-actions", "Compact actions", [
+        html.div([attr.class("flex flex-wrap gap-2")], [
+          ui.compact_action("Details", "Show details", ui.ColorTeal, ui.ButtonStateNormal, UiModalToggled),
+          ui.compact_action("Pending", "Pending", ui.ColorTeal, ui.ButtonStatePending, NoOp),
+          ui.compact_action("Disabled", "Disabled", ui.ColorNeutral, ui.ButtonStateDisabled, NoOp),
+        ]),
       ]),
       ui.card_with_title("action-summary", "Action summary", [
         ui.status_badge("article.edit", ui.ColorNeutral),

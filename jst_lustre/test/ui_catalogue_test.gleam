@@ -87,3 +87,12 @@ pub fn tabbed_panel_keeps_the_views_mounted_and_one_tab_in_the_focus_order_test(
   string.split(view, "aria-selected=\"true\"") |> list.length |> should.equal(2)
   string.split(view, "tabindex=\"-1\"") |> list.length |> should.equal(2)
 }
+
+pub fn compact_pickers_stay_one_line_in_the_game_log_test() {
+  let options = [#("2", "Game 2 · Live"), #("1", "Game 1")]
+  let picker =
+    ui.compact_select("Game in this room", options, "2", fn(_) { Nil })
+  let styles = classes(picker, "select") |> string.split(" ")
+  list.contains(styles, "h-9") |> should.be_true
+  list.contains(styles, "truncate") |> should.be_true
+}

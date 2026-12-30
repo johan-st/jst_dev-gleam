@@ -7,8 +7,10 @@ import gleam/option.{None}
 import gleam/result
 import gleam/string
 import gleam/uri
+import lustre/attribute as attr
 import lustre/effect.{type Effect}
 import lustre/element.{type Element}
+import lustre/element/html
 import session
 import utils/http
 import utils/short_url
@@ -304,27 +306,37 @@ pub fn game(
   id: String,
   player: Bool,
 ) -> Element(Msg) {
-  actions(model, "Game controls", [
-    #(
-      player
-        && {
-        auth == session.Unauthenticated
-        || session.permission_any(auth, ["hnefatafl.live"])
-      },
-      "Report game",
-      Game(id, "report"),
-    ),
-    #(
-      session.permission_any(auth, ["hnefatafl.close"]),
-      "Close reported game",
-      Game(id, "close"),
-    ),
-    #(
-      session.permission_any(auth, ["hnefatafl.revoke_links"]),
-      "Revoke invitation and spectator links",
-      Game(id, "revoke_links"),
-    ),
-  ])
+  let report =
+    player
+    && {
+      auth == session.Unauthenticated
+      || session.permission_any(auth, ["hnefatafl.live"])
+    }
+  let close = session.permission_any(auth, ["hnefatafl.close"])
+  let revoke = session.permission_any(auth, ["hnefatafl.revoke_links"])
+  case report, close, revoke {
+    True, False, False ->
+      html.div([attr.class("flex items-center justify-between gap-2 mt-2")], [
+        ui.compact_action(
+          "Report game",
+          "Report game",
+          ui.ColorNeutral,
+          state(model),
+          Submit(Game(id, "report")),
+        ),
+        feedback(model),
+      ])
+    _, _, _ ->
+      actions(model, "Game controls", [
+        #(report, "Report game", Game(id, "report")),
+        #(close, "Close reported game", Game(id, "close")),
+        #(
+          revoke,
+          "Revoke invitation and spectator links",
+          Game(id, "revoke_links"),
+        ),
+      ])
+  }
 }
 
 /// These controls change the shared contact inbox.

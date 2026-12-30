@@ -1,3 +1,4 @@
+import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/int
 import gleam/list
@@ -6,6 +7,7 @@ import gleam/string
 import lustre/attribute as attr
 import lustre/element.{type Element, none as element_none}
 import lustre/element/html
+import lustre/element/svg
 import lustre/event
 import utils/mouse
 
@@ -644,7 +646,7 @@ pub fn compact_form_select(
 ) -> Element(msg) {
   dropdown(options, selected, on_input, [
     attr.class(
-      "w-full min-w-0 text-sm text-zinc-200 bg-zinc-800 border-l-4 border-zinc-600 p-2 focus:border-teal-400",
+      "w-full min-w-0 h-9 truncate text-sm text-zinc-200 bg-zinc-800 border-l-4 border-zinc-600 p-2 focus:border-teal-400",
     ),
     attr.attribute("aria-label", label),
     ..attributes
@@ -667,7 +669,7 @@ fn dropdown(
       let #(value, text) = pair
       html.option(
         [
-          attr.class("bg-zinc-800 text-zinc-100"),
+          attr.class("bg-zinc-800 text-zinc-100 whitespace-normal"),
           attr.value(value),
           attr.selected(value == selected),
         ],
@@ -897,7 +899,23 @@ pub fn choice_table(
   ])
 }
 
+@external(javascript, "../app.ffi.mjs", "focus_leaves")
+fn focus_leaves(event: Dynamic) -> Bool
+
+fn dismiss_on_escape(trigger: String, close: msg) -> attr.Attribute(msg) {
+  use ev <- event.on("keydown")
+  case decode.run(ev, decode.at(["key"], decode.string)) {
+    Ok("Escape") -> {
+      event.prevent_default(ev)
+      focus_element(trigger)
+      Ok(close)
+    }
+    _ -> Error([])
+  }
+}
+
 /// The model owns open. Enter and Space also activate the native summary.
+/// For a popover, send the target value so Escape and focusout close idempotently.
 pub fn disclosure(
   title: String,
   style: Disclosure(msg),
@@ -915,6 +933,46 @@ pub fn disclosure(
       [attr.class(classes)],
       html.summary([click], [html.text(title)]),
       content,
+    )
+    Popover(id, description) -> #(
+      case open {
+        False -> []
+        True -> [
+          dismiss_on_escape(id, toggle),
+          event.on("focusout", fn(ev) {
+            case focus_leaves(ev) {
+              True -> Ok(toggle)
+              False -> Error([])
+            }
+          }),
+        ]
+      },
+      html.summary(
+        [
+          click,
+          attr.id(id),
+          attr.attribute("aria-label", description),
+          attr.title(description),
+          attr.class(
+            "grid place-items-center list-none h-11 w-11 cursor-pointer text-xs font-medium underline underline-offset-2 hover:text-pink-400 focus-visible:text-pink-400 decoration-zinc-600 "
+            <> case open {
+              True -> "text-pink-400"
+              False -> "text-zinc-400"
+            },
+          ),
+        ],
+        [html.text(title)],
+      ),
+      [
+        html.div(
+          [
+            attr.class(
+              "absolute z-20 inset-x-0 top-full bg-zinc-900 ring-1 ring-zinc-700 shadow-lg p-2 grid grid-cols-1 gap-1.5",
+            ),
+          ],
+          content,
+        ),
+      ],
     )
     WithBadge(badge) -> #(
       [],
@@ -936,9 +994,10 @@ pub fn disclosure(
   html.details([attr.open(open), ..attributes], [summary, ..children])
 }
 
-/// Plain keeps the game panel layout. WithBadge pairs a title with a count.
+/// Popover floats below a positioned toolbar without pushing other controls down.
 pub type Disclosure(msg) {
   Plain(String)
+  Popover(id: String, description: String)
   WithBadge(Element(msg))
 }
 
@@ -1188,7 +1247,11 @@ fn inline_field(
               Some(_) -> attr.none()
             },
             attr.class(
-              "shrink-0 min-h-[44px] border-l-4 px-3 text-sm transition-colors "
+              "shrink-0 min-h-[44px] border-l-4 text-sm transition-colors "
+              <> case change {
+                None -> "w-36 px-2 "
+                Some(_) -> "px-3 "
+              }
               <> button_colors(color, state),
             ),
           ],
@@ -1197,6 +1260,97 @@ fn inline_field(
       ],
     ),
   ])
+}
+
+/// A constant-size sound control. Both states share the same focus and hit area.
+pub fn sound_toggle(label: String, enabled: Bool, toggle: msg) -> Element(msg) {
+  let #(pressed, hint, color, icon) = case enabled {
+    True -> #(
+      "true",
+      "Sound on",
+      "text-teal-300",
+      "M15 8a6 6 0 0 1 0 8M18 5a10 10 0 0 1 0 14",
+    )
+    False -> #("false", "Sound off", "text-zinc-400", "M16 9l6 6m0-6-6 6")
+  }
+  html.button(
+    [
+      attr.type_("button"),
+      attr.attribute("aria-label", label),
+      attr.attribute("aria-pressed", pressed),
+      attr.title(hint),
+      attr.class(
+        "grid size-11 shrink-0 place-items-center transition-colors hover:bg-zinc-800 focus-visible:outline-teal-400 "
+        <> color,
+      ),
+      event.on_click(toggle),
+    ],
+    [
+      html.svg(
+        [
+          attr.class("size-5"),
+          attr.attribute("aria-hidden", "true"),
+          attr.attribute("viewBox", "0 0 24 24"),
+          attr.attribute("stroke", "currentColor"),
+          attr.attribute("stroke-width", "1.8"),
+          attr.attribute("stroke-linecap", "round"),
+          attr.attribute("stroke-linejoin", "round"),
+          attr.attribute("fill", "none"),
+        ],
+        [svg.path([attr.attribute("d", "M3 9h4l5-5v16l-5-5H3z" <> icon)])],
+      ),
+    ],
+  )
+}
+
+/// Highlight the active participant without resizing the name or icon.
+pub fn participant(
+  icon: Element(msg),
+  name: String,
+  description: String,
+  active: Bool,
+) -> Element(msg) {
+  html.span(
+    [
+      attr.title(description),
+      attr.attribute("data-ui", "participant"),
+      attr.class(
+        "flex items-center min-w-0 h-8 gap-1 px-1 border-l-2 text-sm font-medium "
+        <> case active {
+          True -> "bg-zinc-700/50 text-zinc-100 border-zinc-200"
+          False -> "border-transparent text-zinc-400"
+        },
+      ),
+    ],
+    [
+      html.span([attr.class("grid place-items-center w-5 shrink-0")], [icon]),
+      html.span([attr.class("truncate")], [html.text(name)]),
+    ],
+  )
+}
+
+/// Short toolbar actions keep the catalog's normal, pending and disabled states.
+pub fn compact_action(
+  label: String,
+  description: String,
+  variant: Color,
+  state: ButtonState,
+  action: msg,
+) -> Element(msg) {
+  html.button(
+    [
+      attr.type_("button"),
+      attr.attribute("aria-label", description),
+      attr.title(description),
+      attr.disabled(state != ButtonStateNormal),
+      attr.class(
+        "h-10 min-w-0 px-2 truncate text-xs font-medium border-l-2 transition-colors "
+        <> button_colors(variant, state),
+      ),
+      event.on_click(action),
+    ],
+    [html.text(label)],
+  )
 }
 
 /// Low-emphasis action alongside a name, timestamp or panel heading.
@@ -1239,31 +1393,29 @@ pub fn chat_message(
       ),
     ],
     [
-      html.div(
-        [attr.class("flex flex-wrap gap-x-2 gap-y-1 items-center text-xs")],
-        [
-          html.strong(
-            [
-              attr.class(
-                "min-w-0 font-semibold "
-                <> case mine {
-                  True -> "text-teal-300"
-                  False -> "text-zinc-200"
-                },
-              ),
-            ],
-            [html.text(author)],
-          ),
-          badge,
-          html.span([attr.class("ml-auto text-zinc-400 tabular-nums")], [
-            html.text(time),
-          ]),
-          case report {
-            Some(action) -> quiet_action("Report", "Report message", action)
-            None -> element_none()
-          },
-        ],
-      ),
+      html.div([attr.class("flex gap-2 items-center text-xs")], [
+        html.strong(
+          [
+            attr.title(author),
+            attr.class(
+              "flex-1 min-w-0 truncate font-semibold "
+              <> case mine {
+                True -> "text-teal-300"
+                False -> "text-zinc-200"
+              },
+            ),
+          ],
+          [html.text(author)],
+        ),
+        badge,
+        html.span([attr.class("shrink-0 text-zinc-400 tabular-nums")], [
+          html.text(time),
+        ]),
+        case report {
+          Some(action) -> quiet_action("Report", "Report message", action)
+          None -> element_none()
+        },
+      ]),
       html.p(
         [attr.class("text-sm leading-5 text-zinc-100 whitespace-pre-wrap")],
         [html.text(body)],
@@ -1273,7 +1425,10 @@ pub fn chat_message(
 }
 
 /// Newest first in the model. Anchor the latest reply beside the composer.
-pub fn chat_log(messages: List(#(String, Element(msg)))) -> Element(msg) {
+pub fn chat_log(
+  empty: String,
+  messages: List(#(String, Element(msg))),
+) -> Element(msg) {
   element.keyed(
     html.div(
       [
@@ -1282,7 +1437,7 @@ pub fn chat_log(messages: List(#(String, Element(msg)))) -> Element(msg) {
         attr.attribute("aria-relevant", "additions"),
         attr.attribute("tabindex", "0"),
         attr.class(
-          "flex flex-col-reverse gap-1 flex-1 min-h-0 overflow-y-auto overscroll-contain focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-teal-400",
+          "flex flex-col-reverse gap-1 flex-1 min-h-0 overflow-y-auto [scrollbar-gutter:stable] overscroll-contain focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-teal-400",
         ),
       ],
       _,
@@ -1291,7 +1446,7 @@ pub fn chat_log(messages: List(#(String, Element(msg)))) -> Element(msg) {
       [] -> [
         #(
           "empty",
-          html.div([attr.class("m-auto")], [help_text("No messages yet.")]),
+          html.div([attr.class("m-auto text-center")], [help_text(empty)]),
         ),
       ]
       _ -> messages
@@ -1304,8 +1459,8 @@ pub type Tab(value, msg) {
   Tab(value: value, label: String, unread: Int, content: Element(msg))
 }
 
-@external(javascript, "../app.ffi.mjs", "focus_tab")
-fn focus_tab(id: String) -> Nil
+@external(javascript, "../app.ffi.mjs", "focus_element")
+fn focus_element(id: String) -> Nil
 
 fn tab_keys(
   prefix: String,
@@ -1329,7 +1484,7 @@ fn tab_keys(
     _ -> {
       let assert [tab, ..] = list.drop(tabs, target)
       event.prevent_default(ev)
-      focus_tab(prefix <> "-tab-" <> int.to_string(target))
+      focus_element(prefix <> "-tab-" <> int.to_string(target))
       Ok(select(tab.value))
     }
   }
@@ -1365,7 +1520,7 @@ pub fn tabbed_panel(
             False -> "-1"
           }),
           attr.class(
-            "flex flex-1 min-h-[44px] justify-center items-center gap-1.5 whitespace-nowrap text-sm font-semibold border-b-2 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-teal-400 "
+            "relative flex flex-1 min-w-0 h-11 justify-center items-center whitespace-nowrap text-sm font-semibold border-b-2 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-teal-400 "
             <> case active {
               True -> "text-pink-400 border-pink-600 bg-pink-500/10"
               False ->
@@ -1377,18 +1532,23 @@ pub fn tabbed_panel(
           tab_keys(id, tabs, i, select),
         ],
         [
-          html.text(tab.label),
+          html.span([], [html.text(tab.label)]),
           case tab.unread {
             0 -> element_none()
             n ->
               html.span(
                 [
                   attr.class(
-                    "bg-orange-500/10 text-orange-300 text-xs px-1.5 py-0.5 tabular-nums",
+                    "absolute right-0.5 top-1 min-w-4 bg-orange-500/10 text-orange-300 text-xs tabular-nums",
                   ),
                   attr.attribute("aria-label", int.to_string(n) <> " unread"),
                 ],
-                [html.text(int.to_string(n))],
+                [
+                  html.text(case n > 99 {
+                    True -> "99+"
+                    False -> int.to_string(n)
+                  }),
+                ],
               )
           },
         ],
@@ -1412,20 +1572,13 @@ pub fn tabbed_panel(
         [tab.content],
       )
     })
-  card_frame(id, "flex flex-col min-h-0 h-full gap-3 p-4", [
-    html.div(
-      [
-        attr.class(
-          "shrink-0 max-h-[56%] overflow-y-auto overscroll-contain p-1 -m-1",
-        ),
-      ],
-      [header],
-    ),
+  card_frame(id, "flex flex-col min-h-0 h-full px-4 pt-1.5 pb-4", [
+    html.div([attr.class("relative h-11 shrink-0 flex items-center")], [header]),
     html.div(
       [
         attr.role("tablist"),
         attr.attribute("aria-label", label),
-        attr.class("flex shrink-0"),
+        attr.class("flex shrink-0 mb-2"),
       ],
       buttons,
     ),

@@ -4,8 +4,12 @@ export function close_site_socket(socket) {
     socket.close()
 }
 
-// Arrow-key navigation moves focus. Lustre owns the selected tab.
-export function focus_tab(id) {
+// The DOM handles focus only. Lustre owns selection and disclosure state.
+export function focus_leaves(event) {
+    return !event.currentTarget.contains(event.relatedTarget)
+}
+
+export function focus_element(id) {
     document.getElementById(id)?.focus({ preventScroll: true })
 }
 

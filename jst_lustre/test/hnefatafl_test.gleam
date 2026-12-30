@@ -2,12 +2,14 @@ import games/board
 import games/hnefatafl as game
 import gleam/int
 import gleam/json
+import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
 import gleeunit/should
 import lustre/element
 import routes
 import session
+import view/page/hnefatafl as room_view
 
 pub fn signed_in_players_use_their_own_actions_test() {
   let assert Ok(auth) =
@@ -243,11 +245,15 @@ pub fn panels_are_independent_and_private_links_follow_the_room_test() {
     game.init("ABCD2345", None)
     |> send(game.Snapshot(host))
     |> send(game.ToggleRules)
-    |> send(game.ToggleLinks)
+    |> send(game.ShowLinks(True))
     |> send(game.Snapshot(host))
   room.id |> should.equal("ABCD2345")
   room.rules_open |> should.be_true
   room.links_open |> should.be_true
+  // Escape can be followed by focus leaving the toolbar before the next render.
+  let dismissed =
+    room |> send(game.ShowLinks(False)) |> send(game.ShowLinks(False))
+  dismissed.links_open |> should.be_false
   let changed = send(room, snapshot(start))
   changed.rules_open |> should.be_true
   changed.links_open |> should.be_false
@@ -355,4 +361,29 @@ pub fn room_tabs_do_not_change_the_board_or_open_a_new_session_test() {
   log.cursor |> should.equal(Some(0))
   log.room |> should.equal(board.room)
   game.clear_session(chat).panel |> should.equal(game.GameLog)
+}
+
+fn render_room(model: game.Model) -> String {
+  room_view.view(model, fn(msg) { msg }, Some(element.text("Chat")), 0)
+  |> element.to_string
+}
+
+pub fn turn_and_receipt_updates_keep_the_same_player_slots_test() {
+  let opening = game.init("ABCD2345", None) |> send(snapshot(start))
+  let next = send(opening, snapshot(start <> "," <> moved))
+  let before = render_room(opening)
+  let after = render_room(game.Model(..next, delivery: game.Delivered))
+  let assert Ok(#(toolbar, _)) = string.split_once(after, "role=\"tablist\"")
+  string.contains(before, "You · Defenders to move") |> should.be_true
+  string.contains(after, "Opponent · Attackers to move") |> should.be_true
+  string.contains(before, "Review move") |> should.be_false
+  string.contains(after, "Review move") |> should.be_true
+  string.contains(toolbar, "Delivered to opponent") |> should.be_false
+  string.contains(after, "Delivered to opponent") |> should.be_true
+  string.split(before, "data-ui=\"participant\"")
+  |> list.length
+  |> should.equal(3)
+  string.split(after, "data-ui=\"participant\"")
+  |> list.length
+  |> should.equal(3)
 }

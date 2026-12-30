@@ -1,6 +1,7 @@
 import chat
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/string
 import lustre/attribute as attr
 import lustre/element.{type Element}
 import lustre/element/html
@@ -30,17 +31,24 @@ fn message(p: chat.Post) -> Element(chat.Msg) {
 
 /// One compact log and composer, with the parent controlling the available height.
 pub fn thread(m: chat.Model) -> Element(chat.Msg) {
+  let empty = case string.starts_with(m.room, "game-") {
+    True ->
+      "Players and spectators share the last 50 messages from the past seven days."
+    False -> "No messages yet."
+  }
   html.div(
     [
       attr.class("flex flex-col flex-1 min-w-0 min-h-0 gap-2"),
       attr.attribute("data-ui", "chat-thread"),
     ],
     [
-      ui.chat_log(list.map(m.posts, fn(p) { #(p.seq, message(p)) })),
-      case m.typing {
-        True -> ui.help_text("Typing…")
-        False -> element.none()
-      },
+      ui.chat_log(empty, list.map(m.posts, fn(p) { #(p.seq, message(p)) })),
+      html.span([attr.class("sr-only"), attr.role("status")], [
+        html.text(case m.typing {
+          True -> "Typing…"
+          False -> ""
+        }),
+      ]),
       case m.can_send {
         True -> chat_index.composer(m)
         False -> element.none()
@@ -51,19 +59,14 @@ pub fn thread(m: chat.Model) -> Element(chat.Msg) {
 
 /// The game controls access. Players and authorized spectators share one room.
 pub fn game(m: chat.Model) -> Element(chat.Msg) {
-  html.div([attr.class("flex flex-col flex-1 min-h-[10rem] gap-2")], [
-    chat_index.feedback(m),
-    case m.rooms {
-      [] -> element.none()
-      _ ->
-        html.p([attr.class("text-xs text-zinc-400")], [
-          html.text("Players and spectators · Last 50 messages over 7 days"),
-        ])
-    },
+  html.div([attr.class("relative flex flex-col flex-1 min-h-[10rem]")], [
     case m.rooms {
       [] -> element.none()
       _ -> thread(m)
     },
+    html.div([attr.class("absolute inset-x-0 top-0 bg-zinc-900")], [
+      chat_index.feedback(m),
+    ]),
   ])
 }
 
@@ -135,10 +138,9 @@ fn conversation(m: chat.Model, r: chat.Room) -> Element(chat.Msg) {
               ])
             False -> element.none()
           },
-          html.div(
-            [attr.class("flex flex-col max-h-[clamp(16rem,54dvh,34rem)]")],
-            [thread(m)],
-          ),
+          html.div([attr.class("flex flex-col h-[clamp(15rem,42dvh,23rem)]")], [
+            thread(m),
+          ]),
           html.div(
             [attr.class("flex flex-wrap items-center justify-between gap-2")],
             [

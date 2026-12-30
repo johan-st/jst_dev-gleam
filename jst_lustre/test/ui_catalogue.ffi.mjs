@@ -16,7 +16,7 @@ export function missing_examples() {
 const legacy = new Map([
     ["games/board.gleam", 1],
     ["jst_lustre.gleam", 23],
-    ["view/page/hnefatafl.gleam", 5],
+    ["view/page/hnefatafl.gleam", 4],
     ["view/page/url_list.gleam", 2],
 ])
 

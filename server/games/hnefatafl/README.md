@@ -10,9 +10,9 @@ Only one player can hold a reservation. The player link pauses until the invitat
 
 ## Game panel
 
-The panel sits beside the board on desktop and below it on mobile. Your side, opponent, turn and pending decisions stay above the tabs. Hosts can use **Share** to copy private links. Use the arrow keys, Home or End to switch tabs when the tab strip has focus.
+The panel sits beside the board on desktop and below it on mobile. The highlighted player moves next. Each player keeps the same spot in the top row when the turn changes. Rematch decisions appear in that row. Hosts can open **Share** to copy private links and press Escape to close it. Use the arrow keys, Home or End to switch tabs when the tab strip has focus.
 
-**Game log** opens first. Select a move to review it or use the game picker to revisit an earlier round. **Rules** explains the pieces and win conditions. Switching tabs keeps the replay position and chat draft. Live moves and replies leave your chosen tab open.
+**Game log** opens first. While waiting for a player, use this tab to invite a member or withdraw an invitation. Replay controls appear after the first move. Select a move to review it or use the game picker to revisit an earlier round. **Rules** explains the pieces and win conditions. Switching tabs keeps the replay position and chat draft. Live moves and replies leave your chosen tab open.
 
 **Chat** counts new replies while you are on another tab. Players and authorized spectators share the last 50 messages from the past seven days, including earlier rounds. Each message shows the sender’s username or a guest name specific to that room. The **Spectator**, **Defenders** and **Attackers** badges reflect the role when the message was sent.
 
@@ -20,9 +20,9 @@ Opening a spectator link records the current account or guest as a viewer. The U
 
 ## Move delivery
 
-The piece slides immediately when you choose a legal destination. Orange squares and **Sending move…** mark the preview. The server confirms captures, escape routes, the outcome and the move history. A rejected or interrupted move returns to the last confirmed board while the game reconnects.
+The piece slides immediately when you choose a legal destination. Orange squares mark the preview while the move is in flight. The server confirms captures, escape routes, the outcome and the move history. A rejected or interrupted move returns to the last confirmed board while the game reconnects.
 
-**✓ Saved** means the server stored the move. **✓✓ Delivered to opponent** means the other player's browser also received the position. It can acknowledge a move while the player is reviewing history. Spectators cannot confirm delivery. Receipts are live indicators and aren't stored in the replay.
+In **Game log**, **✓** beside your latest move means the server stored it. **✓✓** means the other player's browser also received the position. It can acknowledge a move while the player is reviewing history. Spectators cannot confirm delivery. Receipts are live indicators and aren't stored in the replay.
 
 ## Turn notifications
 
