@@ -1417,7 +1417,7 @@ pub fn participant(
       attr.title(description),
       attr.attribute("data-ui", "participant"),
       attr.class(
-        "flex items-center min-w-0 h-8 gap-1 px-1 border-l-2 text-sm font-medium "
+        "flex items-center min-w-0 h-8 gap-1 px-1 max-[360px]:gap-0.5 max-[360px]:px-0.5 border-l-2 text-sm font-medium "
         <> case active {
           True -> "bg-zinc-700/50 text-zinc-100 border-zinc-200"
           False -> "border-transparent text-zinc-400"
@@ -1674,7 +1674,7 @@ pub fn tabbed_panel(
         [tab.content],
       )
     })
-  card_frame(id, "flex flex-col min-h-0 h-full px-4 pt-1.5 pb-4", [
+  card_frame(id, "flex flex-col min-h-0 h-full " <> panel_padding, [
     html.div([attr.class("relative h-11 shrink-0 flex items-center")], [header]),
     html.div(
       [
@@ -1750,6 +1750,13 @@ pub fn status_action(
     ],
     [status_badge(text, variant)],
   )
+}
+
+const panel_padding = "px-4 pt-1.5 pb-4"
+
+/// Align a standalone toolbar with the header of a tabbed panel.
+pub fn panel_card(key: String, content: List(Element(msg))) -> Element(msg) {
+  card_frame(key, panel_padding, content)
 }
 
 /// Card component with consistent styling

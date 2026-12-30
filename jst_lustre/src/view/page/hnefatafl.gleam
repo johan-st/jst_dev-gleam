@@ -322,9 +322,13 @@ fn create_game(model: game.Model) -> Element(game.Msg) {
           False -> ui.ButtonStateNormal
         },
       ),
-      ui.help_text(
-        "Choose a member to reserve their seat, or share a player link after creating the game.",
-      ),
+      case model.members {
+        game.Available([]) | game.Unavailable -> element.none()
+        _ ->
+          ui.help_text(
+            "Choose a member to reserve their seat, or share a player link after creating the game.",
+          )
+      },
     ]),
   ])
 }
@@ -340,7 +344,7 @@ fn invite_member(model: game.Model, room: game.Room) -> Element(game.Msg) {
       h.div([a.class("grid gap-2")], [
         member_field(model),
         case model.username {
-          "" -> share(model, "join", token, "Copy player invite", ui.ColorTeal)
+          "" -> share(model, "join", token, "Copy player link", ui.ColorTeal)
           _ ->
             ui.button_on_click(
               "Invite member",
@@ -351,18 +355,22 @@ fn invite_member(model: game.Model, room: game.Room) -> Element(game.Msg) {
         },
       ])
     False, "", token if token != "" ->
-      share(model, "join", token, "Copy player invite", ui.ColorTeal)
-    True, name, _ if name != "" ->
+      share(model, "join", token, "Copy player link", ui.ColorTeal)
+    can_invite, name, _ if name != "" ->
       h.div([a.class("grid gap-3")], [
         ui.help_text(
           "Seat reserved for " <> name <> ". They can accept on Games.",
         ),
-        ui.button_on_click(
-          "Withdraw invitation",
-          ui.ColorNeutral,
-          state,
-          game.Withdraw,
-        ),
+        case can_invite {
+          True ->
+            ui.button_on_click(
+              "Withdraw invitation",
+              ui.ColorNeutral,
+              state,
+              game.Withdraw,
+            )
+          False -> element.none()
+        },
       ])
     _, _, _ -> element.none()
   }
@@ -382,15 +390,15 @@ fn sign_in(model: game.Model) -> Element(game.Msg) {
 }
 
 fn setup(model: game.Model) -> Element(game.Msg) {
-  ui.card("setup", [
+  ui.panel_card("setup", [
     h.section([a.class("grid gap-4")], case model.id, model.invited {
       "", _ -> [
         ui.flex_between(
           heading("Choose your side"),
           ui.sound_toggle("Game sound", model.sound, game.ToggleSound),
         ),
-        h.div([a.class("grid gap-2")], [
-          side_button("defenders", "Protect the king · Move first", model),
+        h.div([a.class("grid auto-rows-fr gap-2")], [
+          side_button("defenders", "Guard the king · Go first", model),
           side_button("attackers", "Surround the king", model),
         ]),
         create_game(model),
@@ -481,8 +489,10 @@ fn players(room: game.Room, frame: game.Frame) -> Element(msg) {
   let second = case spectator, room.ready, room.opponent {
     True, _, _ -> "Attackers"
     _, False, _ if room.invited_member != "" -> room.invited_member
+    _, False, _ if room.invite_version > 0 -> "Reserved"
+    _, False, _ if room.invite == "" -> "Closed"
     _, False, _ -> "Open seat"
-    _, _, "" -> "Opponent"
+    _, _, "" -> "Guest"
     _, _, name -> name
   }
   let seat = fn(role, name) {
@@ -503,7 +513,8 @@ fn players(room: game.Room, frame: game.Frame) -> Element(msg) {
         "grid min-w-0 items-center gap-1 "
         <> case spectator {
           True -> "grid-cols-2"
-          False -> "grid-cols-[3.875rem_minmax(0,1fr)]"
+          False ->
+            "grid-cols-[3.875rem_minmax(0,1fr)] max-[360px]:grid-cols-[3.5rem_minmax(0,1fr)]"
         },
       ),
     ],
@@ -600,7 +611,7 @@ fn status(
 ) -> Element(game.Msg) {
   let description = turn_description(model, room, frame)
   let summary = case model.notice, game.archived(room), model.cursor {
-    reason, _, _ if reason != "" ->
+    reason, _, _ if reason != "" && { room.ready || reason == "offline" } ->
       h.span(
         [
           a.class(
@@ -612,11 +623,15 @@ fn status(
     _, True, _ | _, _, Some(_) ->
       ui.quiet_action(
         case game.archived(room) {
-          True -> "Replay " <> int.to_string(room.round) <> " · Go live"
+          True ->
+            "Replay "
+            <> int.to_string(room.round)
+            <> " · Back to "
+            <> int.to_string(room.current_round)
           False -> "Reviewing · Go to latest"
         },
         case game.archived(room) {
-          True -> "Go to live game"
+          True -> "Back to current game"
           False -> "Go to latest"
         },
         game.Live,
@@ -642,7 +657,7 @@ fn status(
             [
               case room.invite {
                 "" -> element.none()
-                invite -> link_field(model, "Player invite", "join", invite)
+                invite -> link_field(model, "Player link", "join", invite)
               },
               link_field(model, "Spectator link", "watch", token),
             ],
@@ -656,7 +671,11 @@ fn status(
 // The log has no moves until the second seat is filled.
 fn waiting(model: game.Model, room: game.Room) -> Element(game.Msg) {
   h.section([a.class("grid grid-cols-1 gap-3 [overflow-wrap:anywhere]")], [
-    heading("Waiting for opponent"),
+    heading(case room.role, room.invite, room.invite_version {
+      "spectator", _, _ -> "Waiting for opponent"
+      _, "", 0 -> "Invitations closed"
+      _, _, _ -> "Waiting for opponent"
+    }),
     case room.invite, room.invited_member {
       _, _ if room.role == "spectator" ->
         note("Play begins when the second player joins.")
@@ -666,6 +685,10 @@ fn waiting(model: game.Model, room: game.Room) -> Element(game.Msg) {
         )
       "", "" -> ui.help_text("Player invitations have been revoked.")
       _, _ -> invite_member(model, room)
+    },
+    case model.notice {
+      "" | "offline" -> element.none()
+      _ -> notice(model)
     },
   ])
 }
@@ -796,12 +819,12 @@ fn round_picker(model: game.Model, room: game.Room) -> Element(game.Msg) {
       let options =
         list.range(room.current_round, 1)
         |> list.map(fn(number) {
-          let suffix = case number == room.current_round {
-            True -> " · Live"
-            False -> ""
-          }
           let value = int.to_string(number)
-          #(value, "Game " <> value <> suffix)
+          let label = case number == room.current_round {
+            True -> "Current · " <> value
+            False -> "Game " <> value
+          }
+          #(value, label)
         })
       ui.compact_select(
         "Game in this room",
@@ -819,6 +842,7 @@ fn timeline(model: game.Model, room: game.Room) -> Element(game.Msg) {
   let cursor = game.position(model, room)
   let latest = game.latest(room)
   case room.ready {
+    False if model.links_open -> element.none()
     False -> waiting(model, room)
     True ->
       h.section([a.class("flex flex-col gap-2 min-h-0 flex-1")], [
@@ -840,7 +864,14 @@ fn timeline(model: game.Model, room: game.Room) -> Element(game.Msg) {
             ui.help_text(case room.role, game.frame_at(room, 0).turn {
               "spectator", _ -> "Defenders move first."
               side, turn if side == turn ->
-                "Select a piece to see its legal moves."
+                case game.can_play(model, room) {
+                  True ->
+                    case model.selected {
+                      "" -> "Select a piece to see its legal moves."
+                      _ -> "Choose a highlighted destination."
+                    }
+                  False -> "Defenders move first."
+                }
               _, _ -> "Waiting for the defenders’ first move."
             }),
           ]
@@ -1016,7 +1047,7 @@ fn room_view(
           element.map(setup(model), map),
           ui.disclosure(
             "How to play",
-            ui.Plain("hf-rules"),
+            ui.Plain("hf-rules mt-4"),
             model.rules_open,
             map(game.ToggleRules),
             [instructions()],

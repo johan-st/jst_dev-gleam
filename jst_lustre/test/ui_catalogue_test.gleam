@@ -89,7 +89,7 @@ pub fn tabbed_panel_keeps_the_views_mounted_and_one_tab_in_the_focus_order_test(
 }
 
 pub fn compact_pickers_stay_one_line_in_the_game_log_test() {
-  let options = [#("2", "Game 2 · Live"), #("1", "Game 1")]
+  let options = [#("2", "Current · 2"), #("1", "Game 1")]
   let picker =
     ui.compact_select("Game in this room", options, "2", fn(_) { Nil })
   let styles = classes(picker, "select") |> string.split(" ")

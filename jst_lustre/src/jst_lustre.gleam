@@ -90,6 +90,7 @@ pub opaque type Samples {
     search: String,
     public_account: Bool,
     choice: Bool,
+    choice_sound: Bool,
     act: Bool,
     can_delegate: Bool,
     scope_open: Bool,
@@ -119,6 +120,7 @@ fn initial_samples() -> Samples {
     search: "",
     public_account: True,
     choice: True,
+    choice_sound: True,
     act: False,
     can_delegate: False,
     scope_open: True,
@@ -4390,22 +4392,32 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
         ),
       ]),
     ]),
-    html.section([], [
+    html.section([attr.class("my-6")], [
       ui.context_heading(
         "Games", "/games", "Hnefatafl", "sample-context-title",
         ui.status_badge("Room ABCD2345", ui.ColorNeutral),
       ),
-      html.div([attr.class("grid gap-2 max-w-sm")], [
-        ui.icon_choice(
-          board.piece("D"), "Defenders", "Protect the king · Move first",
-          samples.choice, False, ui.ColorTeal,
-          SampleChanged(fn(s) { Samples(..s, choice: True) }),
-        ),
-        ui.icon_choice(
-          board.piece("A"), "Attackers", "Surround the king",
-          !samples.choice, False, ui.ColorPink,
-          SampleChanged(fn(s) { Samples(..s, choice: False) }),
-        ),
+      html.div([attr.class("max-w-sm")], [
+        ui.panel_card("sample-choices", [
+          ui.flex_between(
+            html.h2([attr.class("text-lg font-semibold")], [html.text("Choose your side")]),
+            ui.sound_toggle("Sample game sound", samples.choice_sound, SampleChanged(fn(s) {
+              Samples(..s, choice_sound: !s.choice_sound)
+            })),
+          ),
+          html.div([attr.class("mt-4 grid auto-rows-fr gap-2")], [
+            ui.icon_choice(
+              board.piece("D"), "Defenders", "Guard the king · Go first",
+              samples.choice, False, ui.ColorTeal,
+              SampleChanged(fn(s) { Samples(..s, choice: True) }),
+            ),
+            ui.icon_choice(
+              board.piece("A"), "Attackers", "Surround the king",
+              !samples.choice, False, ui.ColorPink,
+              SampleChanged(fn(s) { Samples(..s, choice: False) }),
+            ),
+          ]),
+        ]),
       ]),
     ]),
     sample_panel,
@@ -4472,7 +4484,7 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
         ),
         ui.compact_select(
           "Game in this room",
-          [#("2", "Game 2 · Live"), #("1", "Game 1")],
+          [#("2", "Current · 2"), #("1", "Game 1")],
           samples.round,
           fn(round) { SampleChanged(fn(s) { Samples(..s, round:) }) },
         ),

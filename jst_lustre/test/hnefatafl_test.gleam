@@ -60,6 +60,24 @@ pub fn signed_in_players_use_their_own_actions_test() {
   let read_only = game.Model(..opening, auth:)
   game.can_open(read_only) |> should.be_true
   game.can_play(read_only, room) |> should.be_false
+  string.contains(
+    render_room(read_only),
+    "Select a piece to see its legal moves.",
+  )
+  |> should.be_false
+  string.contains(
+    render_room(opening),
+    "Select a piece to see its legal moves.",
+  )
+  |> should.be_true
+  string.contains(
+    render_room(game.Model(..opening, online: False)),
+    "Select a piece to see its legal moves.",
+  )
+  |> should.be_false
+  let selected = send(opening, game.Square("E3"))
+  string.contains(render_room(selected), "Choose a highlighted destination.")
+  |> should.be_true
   game.allowed(read_only, "join") |> should.be_false
   game.allowed(read_only, "create") |> should.be_false
   game.allowed(read_only, "rematch") |> should.be_false
@@ -423,7 +441,7 @@ pub fn turn_and_receipt_updates_keep_the_same_player_slots_test() {
   let after = render_room(game.Model(..next, delivery: game.Delivered))
   let assert Ok(#(toolbar, _)) = string.split_once(after, "role=\"tablist\"")
   string.contains(before, "You · Defenders to move") |> should.be_true
-  string.contains(after, "Opponent · Attackers to move") |> should.be_true
+  string.contains(after, "Guest · Attackers to move") |> should.be_true
   string.contains(before, "Review move") |> should.be_false
   string.contains(after, "Review move") |> should.be_true
   string.contains(toolbar, "Delivered to opponent") |> should.be_false
@@ -434,4 +452,49 @@ pub fn turn_and_receipt_updates_keep_the_same_player_slots_test() {
   string.split(after, "data-ui=\"participant\"")
   |> list.length
   |> should.equal(3)
+}
+
+pub fn waiting_seats_distinguish_reservations_from_revocation_test() {
+  let model = game.init("ABCD2345", None) |> send(snapshot(start))
+  let assert Some(room) = model.room
+  let seat = fn(version, member) {
+    render_room(
+      game.Model(
+        ..model,
+        room: Some(
+          game.Room(
+            ..room,
+            ready: False,
+            legal: [],
+            invite_version: version,
+            invited_member: member,
+          ),
+        ),
+      ),
+    )
+  }
+  let revoked = seat(0, "")
+  string.contains(revoked, "Closed · Attackers") |> should.be_true
+  string.contains(revoked, "Open seat") |> should.be_false
+  let reserved = seat(1, "")
+  string.contains(reserved, "Reserved · Attackers") |> should.be_true
+  string.contains(reserved, "Open seat") |> should.be_false
+  let named = seat(1, "Alice")
+  string.contains(named, "Seat reserved for Alice") |> should.be_true
+  string.contains(named, "Withdraw invitation") |> should.be_false
+}
+
+pub fn replay_points_to_the_current_game_even_when_finished_test() {
+  let history =
+    start <> "," <> string.replace(moved, "\"end\":\"\"", "\"end\":\"escape\"")
+  let model = game.init("ABCD2345", None)
+  let ended = send(model, round_snapshot(history, 2, 2, "", 0))
+  string.contains(render_room(ended), "Current · 2") |> should.be_true
+  string.contains(render_room(ended), " · Live") |> should.be_false
+  let replay =
+    ended
+    |> send(game.ChooseRound(1))
+    |> send(round_snapshot(history, 1, 2, "", 0))
+  string.contains(render_room(replay), "Back to current game") |> should.be_true
+  string.contains(render_room(replay), "Offer rematch") |> should.be_false
 }
