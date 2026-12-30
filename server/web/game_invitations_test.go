@@ -33,7 +33,7 @@ func (b browser) games(t *testing.T) (*websocket.Conn, []hnefatafl.Summary) {
 
 func TestMemberGameInvitations(t *testing.T) {
 	site, m, _ := accessSite(t)
-	_, login := testBrowser(t, site)
+	request, login := testBrowser(t, site)
 	admin, actor := login("johan-st")
 	srv := httptest.NewServer(site.handler)
 	t.Cleanup(srv.Close)
@@ -61,6 +61,23 @@ func TestMemberGameInvitations(t *testing.T) {
 	}
 	alice, bob := user("alice", 1), user("bob", 2)
 	host, other, outsider := signedIn(alice), signedIn(bob), signedIn(admin)
+	request("GET", gamePath+"members", nil, "", 401)
+	getChoices := func() []gameMember {
+		t.Helper()
+		w := request("GET", gamePath+"members", alice, "", 200)
+		var choices []gameMember
+		decoder := json.NewDecoder(w.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&choices); err != nil || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+			t.Fatal("expected private username and selection key only", err)
+		}
+		return choices
+	}
+	choices := getChoices()
+	if len(choices) != 2 || choices[0].Username != "bob" || choices[1].Username != "johan-st" || choices[0].Key == "" {
+		t.Fatal("wrong invite choices")
+	}
+	host.post(t, "create", `{"side":"attackers","username":"bob","member_key":"`+choices[1].Key+`"}`, 409)
 	visitor := guest(t, srv)
 	visitor.post(t, "create", `{"side":"attackers","username":"bob"}`, 403)
 	host.post(t, "create", `{"side":"attackers","username":"alice"}`, 409)
@@ -96,7 +113,7 @@ func TestMemberGameInvitations(t *testing.T) {
 		t.Fatal("no share link")
 	}
 	link := `{"token":"` + open.Invite + `"}`
-	const target = `{"username":"bob"}`
+	target := `{"username":"bob","member_key":"` + choices[0].Key + `"}`
 	const first = `{"invite_version":1}`
 	const second = `{"invite_version":2}`
 	outsider.post(t, id+"/invite", target, 403)
@@ -167,11 +184,26 @@ func TestMemberGameInvitations(t *testing.T) {
 		t.Fatal("recovery", replayed, err)
 	}
 
-	// A live account losing its role must not receive the next directory row.
+	// A live account losing its role must not receive another chat or game row.
+	playerChat := other.chatSocket(t, "game-"+id)
+	chatRead(t, playerChat, "ready")
+	hostChat := host.chatSocket(t, "game-"+id)
+	chatRead(t, hostChat, "ready")
 	if err = m.Grants.Assign(ctx, actor, 3, u, ""); err != nil {
 		t.Fatal(err)
 	}
-	host.post(t, "create", `{"side":"attackers","username":"bob"}`, 200)
+	if remaining := getChoices(); len(remaining) != 1 || remaining[0].Username != "johan-st" {
+		t.Fatal("revoked player still eligible")
+	}
+	host.post(t, "create", `{"side":"attackers","username":"bob","member_key":"`+choices[0].Key+`"}`, 409)
+	other.post(t, "create", `{"side":"attackers"}`, 403)
+	request("GET", gamePath+"members", bob, "", 403)
+	if got := chatSend(t, hostChat, "still here", "attackers"); got.Name != "alice" {
+		t.Fatal(got)
+	}
+	chatRead(t, playerChat, "denied")
+	chatRead(t, other.chatSocket(t, "game-"+id), "denied")
+	host.post(t, id+"/move", `{"round":1,"expected_move":1,"command_id":"next","from":"E2","to":"E3"}`, 200)
 	_ = inbox.SetReadDeadline(time.Now().Add(4 * time.Second))
 	if _, _, err = inbox.ReadMessage(); !websocket.IsCloseError(err, websocket.ClosePolicyViolation) {
 		t.Fatalf("revoked game feed stayed open: %v", err)

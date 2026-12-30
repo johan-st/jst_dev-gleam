@@ -1,3 +1,5 @@
+import { ensureVisitor } from "./visitor.ffi.mjs";
+
 // Transport only. Lustre owns rendering and the room model.
 const api = "/api/chat/";
 let current;
@@ -37,7 +39,7 @@ export function connect(id, receive, created) {
   async function open() {
     if (view !== current) return;
     try {
-      await post("session", {});
+      await ensureVisitor(post);
       if (view !== current) return;
       const url = new URL(api + "live", location.href);
       url.protocol = location.protocol === "https:" ? "wss:" : "ws:";

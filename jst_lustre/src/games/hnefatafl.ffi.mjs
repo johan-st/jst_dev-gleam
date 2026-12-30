@@ -1,3 +1,5 @@
+import { ensureVisitor } from "../visitor.ffi.mjs";
+
 // The browser owns one room connection. Changing pages invalidates callbacks
 // from the previous socket, including any reconnect timer or pending request.
 const api = "/api/games/hnefatafl/";
@@ -26,16 +28,26 @@ export function leave() {
   clearTimeout(previous?.copyTimer);
 }
 
-export function create(side, username, created, failed) {
+export async function members(receive) {
+  try {
+    const response = await fetch(api + "members", { signal: AbortSignal.timeout(9000) });
+    if (!response.ok) throw response;
+    receive(await response.text());
+  } catch {
+    receive("");
+  }
+}
+
+export function create(side, username, member_key, created, failed) {
   const request = {};
   current = request;
   ensureSession().then(async () => {
     if (request !== current) return;
-    const {id} = await post("create", { side, username });
+    const {id} = await post("create", { side, username, member_key });
     if (request === current) created(id);
   }).catch(error => {
     if (request !== current) return;
-    if (error.message === "invalid invitation") return failed(invalidMember);
+    if (error.message === "invalid invitation") return failed(error.message);
     failed(error.message === "access denied"
       ? "Your role cannot create games."
       : "Could not start a game. Check your connection and try again.");
@@ -125,7 +137,7 @@ export function acknowledge(id, round, ply) {
 // Starting the directory and a room at once must issue only one guest cookie.
 let opening;
 function ensureSession() {
-  return opening ??= post("session").finally(() => { opening = undefined; });
+  return opening ??= ensureVisitor(post).finally(() => { opening = undefined; });
 }
 
 let directory;
@@ -168,15 +180,13 @@ export function mine(receive, offline, changed) {
   open();
 }
 
-const invalidMember = "Enter another member’s exact username. Check the spelling and try again.";
-
 async function reservation(path, data, done) {
   try {
     await post(path, data);
     done("");
   } catch (e) {
     done({
-      "invalid invitation": invalidMember,
+      "invalid invitation": e.message,
       "access denied": "Your role does not allow this action.",
       "invitation unavailable": "This invitation is no longer available.",
       "private game": "This invitation is no longer available.",
@@ -186,10 +196,10 @@ async function reservation(path, data, done) {
   }
 }
 
-export function invite(id, username, invite_version, done) {
+export function invite(id, username, member_key, invite_version, done) {
   const room = current;
   if (room?.id !== id) return;
-  reservation(id + (invite_version ? "/withdraw" : "/invite"), { username, invite_version },
+  reservation(id + (invite_version ? "/withdraw" : "/invite"), { username, member_key, invite_version },
     error => { if (room === current) done(error); });
 }
 

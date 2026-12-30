@@ -18,7 +18,14 @@ pub type Room {
 }
 
 pub type Post {
-  Post(seq: String, text: String, mine: Bool, at: Int)
+  Post(
+    seq: String,
+    text: String,
+    mine: Bool,
+    at: Int,
+    name: String,
+    role: String,
+  )
 }
 
 pub type Model {
@@ -35,10 +42,14 @@ pub type Model {
     typing: Bool,
     error: String,
     confirming: Bool,
+    expanded: Bool,
+    unread: Int,
+    initialized: Bool,
   )
 }
 
 pub type Msg {
+  Toggle
   Frame(String)
   Changed(String)
   Submit
@@ -69,7 +80,23 @@ pub fn clock(ms: Int) -> String
 
 /// Initialize a fresh directory or a room with no data from the previous identity.
 pub fn init(room: String) -> Model {
-  Model(room, Loading, [], [], False, False, False, "", "", False, "", False)
+  Model(
+    room,
+    Loading,
+    [],
+    [],
+    False,
+    False,
+    False,
+    "",
+    "",
+    False,
+    "",
+    False,
+    False,
+    0,
+    False,
+  )
 }
 
 /// Open exactly one chat socket, only while a chat view is mounted.
@@ -98,7 +125,9 @@ fn post_decoder() -> Decoder(Post) {
   use text <- decode.field("text", decode.string)
   use mine <- decode.field("mine", decode.bool)
   use at <- decode.field("at", decode.int)
-  decode.success(Post(seq, text, mine, at))
+  use name <- decode.optional_field("name", "", decode.string)
+  use role <- decode.optional_field("role", "", decode.string)
+  decode.success(Post(seq, text, mine, at, name, role))
 }
 
 fn reduce(m: Model) -> Decoder(Model) {
@@ -147,6 +176,19 @@ fn reduce(m: Model) -> Decoder(Model) {
             False -> [p, ..acc]
           }
         })
+      // Count only new replies, never history, our own sends or repeated frames.
+      let unread = case
+        m.expanded || !m.initialized || !string.starts_with(m.room, "game-")
+      {
+        True -> 0
+        False ->
+          list.fold(posts, m.unread, fn(n, p) {
+            case p.mine || list.any(m.posts, fn(old) { old.seq == p.seq }) {
+              True -> n
+              False -> n + 1
+            }
+          })
+      }
       let typing =
         m.typing
         && !list.any(posts, fn(p) { !p.mine })
@@ -155,6 +197,8 @@ fn reduce(m: Model) -> Decoder(Model) {
         Model(
           ..m,
           status: Online,
+          initialized: True,
+          unread:,
           rooms:,
           posts: list.take(messages, 50),
           can_request:,
@@ -223,10 +267,14 @@ fn send(kind: String, text: String) -> Effect(Msg) {
 /// Keep the draft until the server confirms the commit.
 pub fn update(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
   case msg {
+    Toggle -> #(Model(..m, expanded: !m.expanded, unread: 0), effect.none())
     Frame(raw) -> #(receive(m, raw), effect.none())
     Changed(text) -> {
       let pulse = case
-        m.can_send && m.status == Online && string.trim(text) != ""
+        m.can_send
+        && m.status == Online
+        && string.trim(text) != ""
+        && !string.starts_with(m.room, "game-")
       {
         True -> send("typing", "")
         False -> effect.none()

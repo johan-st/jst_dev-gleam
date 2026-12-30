@@ -368,8 +368,15 @@ fn update_site(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       changed,
       model.session != next.session,
     )
-  let next = Model(..next, lobby: games)
+  let #(room, members) = case next.route {
+    routes.Hnefatafl(_) -> game.load_members(next.game)
+    _ -> #(next.game, effect.none())
+  }
+  let next = Model(..next, lobby: games, game: room)
   let effects = effect.batch([
+    effect.map(members, fn(msg) {
+      SessionBound(next.session_generation, GameMsg(msg))
+    }),
     effects,
     effect.map(listen, fn(msg) {
       SessionBound(next.session_generation, LobbyMsg(msg))
@@ -449,7 +456,8 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     )
     GameMsg(action) -> {
       let #(next, effects) = game.update(model.game, action)
-      #(Model(..model, game: next), effect.map(effects, GameMsg))
+      let #(next, socket) = game_chat(Model(..model, game: next))
+      #(next, effect.batch([effect.map(effects, GameMsg), socket]))
     }
     // LOGIN FORM HANDLERS
     LoginFormToggled -> {
@@ -660,6 +668,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       session_changed(
         Model(
           ..model,
+          game: game.clear_session(model.game),
           login_form_open: False,
           login_loading: False,
           login_failed: False,
@@ -1781,6 +1790,30 @@ fn clear_user_forms(model: Model) -> Model {
   )
 }
 
+// Join chat only after an authorized board snapshot. The watch link may
+// still be in flight when the game route first opens.
+fn game_chat(model: Model) -> #(Model, Effect(Msg)) {
+  let room = "game-" <> model.game.id
+  let allowed = case model.session {
+    session.Unauthenticated -> True
+    session.Authenticated(_) -> session.permission_any(model.session, ["chat.read"])
+    session.Pending -> False
+  }
+  case model.route, model.game.room, allowed, model.chat.room == room {
+    routes.Hnefatafl(_), Some(_), True, False -> #(
+      Model(..model, chat: chat.init(room)),
+      effect.map(chat.start(room), fn(msg) {
+        SessionBound(model.session_generation, ChatMsg(msg))
+      }),
+    )
+    routes.Hnefatafl(_), None, _, True -> #(
+      Model(..model, chat: chat.init("")),
+      effect.map(chat.stop(), ChatMsg),
+    )
+    _, _, _, _ -> #(model, effect.none())
+  }
+}
+
 fn navigate_chat(model: Model, changed_identity: Bool) -> #(Model, Effect(Msg)) {
   let target = case model.route {
     routes.Chat -> Some("")
@@ -1940,7 +1973,10 @@ fn page_content(page: page.Page, model: Model) -> List(Element(Msg)) {
       case model.session {
         session.Pending -> view_loading()
         _ -> [
-          element.map(hnefatafl.view(model.game), GameMsg),
+          hnefatafl.view(model.game, GameMsg, case model.chat.room == "game-" <> id {
+            True -> element.map(chat_room.game(model.chat), ChatMsg)
+            False -> element.none()
+          }),
           element.map(
             tools.game(model.tools, model.session, id, case model.game.room {
               Some(r) -> r.role != "spectator"

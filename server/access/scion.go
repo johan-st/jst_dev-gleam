@@ -279,3 +279,19 @@ func (s *Store) Hints(ctx context.Context, id string) ([]string, []string, error
 	}
 	return t.actions(ctx, id), t.wide(ctx, id), ctx.Err()
 }
+
+// EligiblePlayers checks the acting grants needed to join, read and play.
+// Use one Scion snapshot for an entire list. A role label alone is insufficient.
+func (s *Store) EligiblePlayers(ctx context.Context, ids []string) (map[string]bool, error) {
+	t, err := s.read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool)
+	for _, id := range ids {
+		if id != "" && t.can(ctx, id, api.GameJoin) && t.can(ctx, id, api.GameLive) && t.can(ctx, id, api.GameMove) {
+			out[id] = true
+		}
+	}
+	return out, ctx.Err()
+}

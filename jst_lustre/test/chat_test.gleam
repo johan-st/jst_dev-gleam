@@ -74,3 +74,38 @@ pub fn moderation_replaces_room_messages_test() {
     )
   m.posts |> should.equal([])
 }
+
+pub fn room_chat_badges_unread_reconnect_and_revocation_test() {
+  let room = "game-ABCD2345"
+  let history = string.replace(ready, "\"a\"", "\"" <> room <> "\"")
+  let post =
+    reply
+    |> string.replace("\"a\"", "\"" <> room <> "\"")
+    |> string.replace(
+      "\"at\":1",
+      "\"at\":1,\"role\":\"spectator\",\"name\":\"Guest TEST\"",
+    )
+  let initial = chat.init(room) |> chat.receive(history)
+  let unread = initial |> chat.receive(post) |> chat.receive(post)
+  unread.unread |> should.equal(1)
+  let #(opened, _) = chat.update(unread, chat.Toggle)
+  opened.expanded |> should.be_true
+  opened.unread |> should.equal(0)
+  let html = opened |> chat_room.game |> element.to_string
+  string.contains(html, "Spectator") |> should.be_true
+  string.contains(html, "Guest TEST") |> should.be_true
+  string.contains(html, "Report message") |> should.be_false
+  let #(draft, _) = chat.update(opened, chat.Changed("next"))
+  let #(closed, _) = chat.update(draft, chat.Toggle)
+  let reconnect =
+    closed
+    |> chat.receive("{\"kind\":\"offline\"}")
+    |> chat.receive(string.replace(post, "update", "ready"))
+  reconnect.draft |> should.equal("next")
+  reconnect.unread |> should.equal(0)
+  reconnect.posts |> should.equal(opened.posts)
+  let denied = chat.receive(reconnect, "{\"kind\":\"denied\"}")
+  denied.posts |> should.equal([])
+  denied.draft |> should.equal("")
+  denied.can_send |> should.be_false
+}

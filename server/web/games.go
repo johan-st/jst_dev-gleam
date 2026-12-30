@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -11,9 +12,11 @@ import (
 	"errors"
 	"mime"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -27,7 +30,6 @@ import (
 )
 
 const gamePath = "/api/games/hnefatafl/"
-const gameCookie = "jst_hnefatafl"
 
 // Raw link credentials stay off NATS. Guest hosts derive them from their
 // HttpOnly cookie and members from a server-side key specific to the account.
@@ -45,20 +47,8 @@ func digest(value string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-func sessionValue(r *http.Request, name string) string {
-	cookie, err := r.Cookie(name)
-	if err != nil || len(cookie.Value) != 43 {
-		return ""
-	}
-	return cookie.Value
-}
-
-func setGameCookie(w http.ResponseWriter, r *http.Request, name, value, path string) {
-	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: path, HttpOnly: true, SameSite: http.SameSiteLaxMode,
-		Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https", MaxAge: 365 * 24 * 60 * 60})
-}
-
 type gameCommand struct {
+	MemberKey      string     `json:"member_key"`
 	Username       string     `json:"username"`
 	InviteVersion  int        `json:"invite_version"`
 	Side           rules.Side `json:"side"`
@@ -79,8 +69,9 @@ type gameUpdates struct {
 }
 
 type gameListener struct {
-	positions chan api.Update
-	receipts  chan api.Update
+	accessOnly bool
+	positions  chan api.Update
+	receipts   chan api.Update
 }
 
 func (u *gameUpdates) notify(msg *nats.Msg) {
@@ -91,6 +82,10 @@ func (u *gameUpdates) notify(msg *nats.Msg) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	for listener := range u.listeners[msg.Subject] {
+		// A move or receipt must never displace a queued access change.
+		if listener.accessOnly && (update.Frame != nil || update.Delivered) {
+			continue
+		}
 		queue := listener.positions
 		if update.Delivered {
 			queue = listener.receipts
@@ -104,9 +99,9 @@ func (u *gameUpdates) notify(msg *nats.Msg) {
 	}
 }
 
-func (u *gameUpdates) listen(id string) (*gameListener, func()) {
+func (u *gameUpdates) listen(id string, accessOnly bool) (*gameListener, func()) {
 	subject := api.Updates(id)
-	listener := &gameListener{positions: make(chan api.Update, 1), receipts: make(chan api.Update, 1)}
+	listener := &gameListener{accessOnly: accessOnly, positions: make(chan api.Update, 1), receipts: make(chan api.Update, 1)}
 	u.mu.Lock()
 	if u.listeners[subject] == nil {
 		u.listeners[subject] = make(map[*gameListener]struct{})
@@ -126,10 +121,11 @@ func (u *gameUpdates) listen(id string) (*gameListener, func()) {
 // A signed-in account must use its own grants. For guests, the command binds
 // the server-derived game session hash. The game still owns seats and rules.
 func (m Management) authorizeGame(r *http.Request, id []string, data []byte, actions ...string) error {
-	if sessionValue(r, gameCookie) == "" && !managementGameAction(actions) {
+	v := resolveVisitor(r)
+	if v.invalid || v.account == "" && v.guest == "" && !managementGameAction(actions) {
 		return rights.ErrDenied
 	}
-	if userIDFromRequest(r) != "" {
+	if v.account != "" {
 		return m.authorize(r, id, data, actions...)
 	}
 	return m.authorizeGuest(r, access.GameGuest, id, data, actions...)
@@ -145,14 +141,18 @@ type gameBoundary struct {
 	secret string
 }
 
-func (b gameBoundary) routes(ctx context.Context, mux *http.ServeMux) error {
-	updates := &gameUpdates{listeners: make(map[string]map[*gameListener]struct{})}
+func newGameUpdates() *gameUpdates {
+	return &gameUpdates{listeners: make(map[string]map[*gameListener]struct{})}
+}
+
+func (b gameBoundary) routes(ctx context.Context, mux *http.ServeMux, updates *gameUpdates) error {
 	if _, err := b.nc.Subscribe(api.Updates("*"), updates.notify); err != nil {
 		return err
 	}
+	mux.HandleFunc("GET "+gamePath+"members", b.members)
 	mux.HandleFunc("POST "+gamePath+"session", b.post("session"))
 	mux.HandleFunc("POST "+gamePath+"create", b.post(api.Create))
-	for _, op := range []string{api.Close, api.Report, api.RevokeLinks, api.Join, "watch", api.Move, api.Rematch,
+	for _, op := range []string{api.Close, api.Report, api.RevokeLinks, api.Join, api.Watch, api.Move, api.Rematch,
 		api.Invite, api.Withdraw, api.Accept, api.Decline} {
 		mux.HandleFunc("POST "+gamePath+"{id}/"+op, b.post(op))
 	}
@@ -174,11 +174,19 @@ func (b gameBoundary) routes(ctx context.Context, mux *http.ServeMux) error {
 // The signed-in seat survives changing browsers. The original cookie remains
 // proof of a guest or pre-account seat, never of another account's seat.
 func gameRequest(r *http.Request) api.Request {
-	browser := digest(sessionValue(r, gameCookie))
-	id := userIDFromRequest(r)
-	req := api.Request{ID: r.PathValue("id"), Principal: browser, Browser: browser, UserID: id}
-	if id != "" {
-		req.Principal = api.Member(id)
+	v := resolveVisitor(r)
+	req := api.Request{ID: r.PathValue("id")}
+	if !v.invalid {
+		// Browser proofs establish seat ownership only. The account must
+		// independently pass Scion for every requested action.
+		req.Legacy = digest(v.oldGame)
+		if v.account != "" {
+			req.Browser = digest(v.guest)
+			req.UserID = v.account
+			req.Principal = api.Member(v.account)
+		} else {
+			req.Principal = digest(v.guest)
+		}
 	}
 	return req
 }
@@ -187,6 +195,50 @@ func gameRequest(r *http.Request) api.Request {
 // link secret or JWT signing key on NATS.
 func (b gameBoundary) memberKey(id string) string {
 	return linkToken(b.secret, id, "hnefatafl/member")
+}
+
+type gameMember struct {
+	Username string `json:"username"`
+	Key      string `json:"key"`
+}
+
+// The picker never needs an account ID, email or role. The opaque key also
+// protects a stale selection if a username moves to a different account.
+func (b gameBoundary) memberChoice(id, username string) string {
+	return linkToken(b.secret, id, "game-choice/"+username)
+}
+
+func (b gameBoundary) members(w http.ResponseWriter, r *http.Request) {
+	privateAccess(w)
+	if !authorize(b.authorize).require(w, r, []string{"game", "hnefatafl", "members"}, []byte("invite"), rights.GameCreate, rights.GameLive) {
+		return
+	}
+	accounts, err := b.Users.Accounts(r.Context())
+	if err != nil {
+		accessError(w, err)
+		return
+	}
+	ids := make([]string, 0, len(accounts))
+	for _, user := range accounts {
+		if user.ID != userIDFromRequest(r) {
+			ids = append(ids, user.ID)
+		}
+	}
+	allowed, err := b.Grants.EligiblePlayers(r.Context(), ids)
+	if err != nil {
+		accessError(w, err)
+		return
+	}
+	options := []gameMember{}
+	for _, user := range accounts {
+		if allowed[user.ID] {
+			options = append(options, gameMember{user.Username, b.memberChoice(user.ID, user.Username)})
+		}
+	}
+	slices.SortFunc(options, func(a, b gameMember) int {
+		return cmp.Compare(strings.ToLower(a.Username), strings.ToLower(b.Username))
+	})
+	respJson(w, options, http.StatusOK)
 }
 
 func (b gameBoundary) post(op string) http.HandlerFunc {
@@ -198,20 +250,17 @@ func (b gameBoundary) post(op string) http.HandlerFunc {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		session := sessionValue(r, gameCookie)
 		if op == "session" {
-			if session == "" {
-				token := make([]byte, 32)
-				if _, err := rand.Read(token); err != nil {
-					w.WriteHeader(http.StatusInternalServerError)
-					return
-				}
-				setGameCookie(w, r, gameCookie, base64.RawURLEncoding.EncodeToString(token), gamePath)
-			}
-			w.WriteHeader(http.StatusNoContent)
+			ensureVisitor(w, r)
 			return
 		}
-		if session == "" && op != api.Close && op != api.RevokeLinks {
+		v := resolveVisitor(r)
+		session := v.guest
+		if v.invalid {
+			accessError(w, rights.ErrDenied)
+			return
+		}
+		if session == "" && v.account == "" && op != api.Close && op != api.RevokeLinks {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -253,15 +302,11 @@ func (b gameBoundary) post(op string) http.HandlerFunc {
 			_ = json.NewEncoder(w).Encode(result)
 			return
 		}
-		if op == "watch" && result.View != nil && result.View.Role == "spectator" {
-			setGameCookie(w, r, "jst_watch", input.Token, gamePath+req.ID+"/")
-		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"id": req.ID})
 	}
 }
 
-// Check the seat and watch token separately. A player invitation can never be
-// used to watch an occupied game, even if somebody saved the original link.
+// Keep player links, watch admissions and member reservations distinct.
 func (b gameBoundary) call(r *http.Request, op, session string, req *api.Request, input gameCommand) (api.Response, error) {
 	memberOnly := op == api.Invite || op == api.Accept || op == api.Decline || op == api.Withdraw
 	username := strings.TrimSpace(input.Username)
@@ -295,14 +340,21 @@ func (b gameBoundary) call(r *http.Request, op, session string, req *api.Request
 		path := []string{"game", "hnefatafl", req.ID}
 		if req.Action == api.Invite || op == api.Create && username != "" {
 			// Protect the exact-name lookup as well as the resolved command.
-			if err := b.authorizeGame(r, path, []byte(username), rights.GameCreate); err != nil {
+			if err := b.authorizeGame(r, path, []byte(username), rights.GameCreate, rights.GameLive); err != nil {
 				return api.Response{}, err
 			}
 			id, err := b.Users.MemberID(r.Context(), username)
 			if err != nil {
 				return api.Response{}, err
 			}
-			if id == "" || id == req.UserID {
+			if id == "" || id == req.UserID || input.MemberKey != "" && input.MemberKey != b.memberChoice(id, username) {
+				return api.Response{Error: "invalid invitation"}, nil
+			}
+			eligible, err := b.Grants.EligiblePlayers(r.Context(), []string{id})
+			if err != nil {
+				return api.Response{}, err
+			}
+			if !eligible[id] {
 				return api.Response{Error: "invalid invitation"}, nil
 			}
 			req.Invitation = &api.Invitation{ID: id, Name: username, From: req.Name, SenderID: req.UserID}
@@ -347,8 +399,8 @@ func (b gameBoundary) call(r *http.Request, op, session string, req *api.Request
 			req.InviteHash = digest(input.Token)
 		}
 		return dispatch(rights.GameJoin)
-	case "watch":
-		op = api.Get
+	case api.Watch:
+		op, req.Action = api.Join, api.Watch
 		req.WatchHash = digest(input.Token)
 		return dispatch(rights.GameWatch)
 	case api.Move:
@@ -404,7 +456,10 @@ type gameFeed struct {
 	req       api.Request
 	session   string
 	memberKey string
+	oldKey    string
 	snapshot  gameSnapshot
+	watching  *atomic.Bool
+	watch     func(context.Context) error
 }
 
 func (f *gameFeed) write(data any) error {
@@ -426,10 +481,22 @@ func (f *gameFeed) refresh(ctx context.Context) bool {
 		_ = f.write(map[string]string{"error": result.Error})
 		return false
 	}
+	if result.View.Role == "spectator" {
+		if err := f.watch(ctx); err != nil {
+			if errors.Is(err, rights.ErrDenied) {
+				_ = f.write(map[string]string{"error": "private game"})
+			}
+			return false
+		}
+	}
+	f.watching.Store(result.View.Role == "spectator")
 	f.req.KnownSequence = result.Sequence
 	f.snapshot = gameSnapshot{View: result.View}
 	if f.snapshot.Host && !f.snapshot.LinksRevoked {
 		key := f.session
+		if f.snapshot.LegacyHost {
+			key = f.oldKey
+		}
 		if f.snapshot.MemberHost {
 			key = f.memberKey
 		}
@@ -455,27 +522,46 @@ func (b gameBoundary) socket(w http.ResponseWriter, r *http.Request, updates *ga
 		}
 		round = n
 	}
-	session := sessionValue(r, gameCookie)
-	if !api.ValidID(id) || session == "" {
+	v := resolveVisitor(r)
+	session := v.guest
+	if !api.ValidID(id) || v.invalid || session == "" && v.account == "" {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
 	req := gameRequest(r)
 	req.Round = round
-	req.WatchHash = digest(sessionValue(r, "jst_watch"))
+
 	data, err := json.Marshal(req)
 	if err != nil {
 		accessError(w, err)
 		return
 	}
+	path := []string{"game", "hnefatafl", id}
+	var watching atomic.Bool
+	watch := func(ctx context.Context) error { return check(r.WithContext(ctx), path, data, rights.GameWatch) }
 	operation := func(ctx context.Context) error {
-		return check(r.WithContext(ctx), []string{"game", "hnefatafl", id}, data, rights.GameLive)
+		if watching.Load() {
+			return check(r.WithContext(ctx), path, data, rights.GameLive, rights.GameWatch)
+		}
+		return check(r.WithContext(ctx), path, data, rights.GameLive)
 	}
 	if err := operation(r.Context()); err != nil {
 		accessError(w, err)
 		return
 	}
-	conn, err := upgrader.Upgrade(w, r, nil)
+	// A legacy watch cookie is scoped to this room. Redeem it once only
+	// on a same-origin WebSocket request, then retire it on the upgrade.
+	header := http.Header{}
+	if token := cookieValue(r, oldWatchCookie); token != "" && websocket.IsWebSocketUpgrade(r) && upgrader.CheckOrigin(r) {
+		timeout, stop := context.WithTimeout(r.Context(), 5*time.Second)
+		legacy := req
+		result, err := b.call(r.WithContext(timeout), api.Watch, session, &legacy, gameCommand{Token: token})
+		stop()
+		if err == nil && (result.Error == "" || result.Error == "private game") {
+			header.Add("Set-Cookie", visitorCookie(r, oldWatchCookie, "", gamePath+id+"/", -1).String())
+		}
+	}
+	conn, err := upgrader.Upgrade(w, r, header)
 	if err != nil {
 		return
 	}
@@ -499,10 +585,11 @@ func (b gameBoundary) socket(w http.ResponseWriter, r *http.Request, updates *ga
 		}
 	}()
 	feed := gameFeed{
-		conn: conn, nc: b.nc, session: session, memberKey: b.memberKey(req.UserID),
+		watching: &watching, watch: watch,
+		conn: conn, nc: b.nc, session: session, memberKey: b.memberKey(req.UserID), oldKey: v.oldGame,
 		req: req,
 	}
-	listener, unlisten := updates.listen(id)
+	listener, unlisten := updates.listen(id, false)
 	defer unlisten()
 	verifyReceipt := func(receipt gameReceipt) error {
 		command, err := json.Marshal(struct {

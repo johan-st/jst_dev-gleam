@@ -107,7 +107,7 @@ func testGameManagement(t *testing.T, nc *nats.Conn) Management {
 func testGameGateway(t *testing.T, nc *nats.Conn) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
-	if err := (gameBoundary{testGameManagement(t, nc), nc, "test-secret"}).routes(t.Context(), mux); err != nil {
+	if err := (gameBoundary{testGameManagement(t, nc), nc, "test-secret"}).routes(t.Context(), mux, newGameUpdates()); err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(mux)

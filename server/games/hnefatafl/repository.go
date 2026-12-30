@@ -18,6 +18,7 @@ const (
 	terminated   = "GameTerminated"
 	linksRevoked = "LinksRevoked"
 	created      = "GameCreated"
+	watched      = "SpectatorAdmitted"
 	invited      = "MemberInvited"
 	dismissed    = "InvitationDismissed"
 	joined       = "PlayerJoined"
@@ -79,9 +80,10 @@ func (s seats) player(req api.Request) string {
 	if s.Invitation != nil && s.Invitation.ID == req.UserID {
 		return req.Principal
 	}
-	if req.Principal != s.Creation.Player && req.Principal != s.Opponent &&
-		req.Browser != "" && (req.Browser == s.Creation.Player || req.Browser == s.Opponent) {
-		return req.Browser
+	for _, player := range []string{req.Principal, req.Browser, req.Legacy} {
+		if player != "" && (player == s.Creation.Player || player == s.Opponent) {
+			return player
+		}
 	}
 	return req.Principal
 }
@@ -98,6 +100,7 @@ func (s seats) opponent(player string) string {
 type room struct {
 	Reported, Terminated bool
 	NotifyUsers          map[string]string
+	Spectators           map[string]bool
 	seats
 	History                []rules.Frame
 	Commands               map[string]int
@@ -109,7 +112,7 @@ type room struct {
 func (r room) round() int { return len(r.Finished) + 1 }
 
 func roomBytes(r room) int {
-	return 1024 + len(r.History)*640 + len(r.Finished)*8
+	return 1024 + len(r.Spectators)*96 + len(r.History)*640 + len(r.Finished)*8
 }
 
 func apply(item projection.Item[room], e event) (room, error) {
@@ -125,7 +128,18 @@ func apply(item projection.Item[room], e event) (room, error) {
 		r.Reported = true
 	case terminated:
 		r.Terminated = true
-	case linksRevoked, invited, dismissed:
+	case watched:
+		if e.Player == "" || r.Creation.WatchHash == "" {
+			return room{}, errors.New("bad spectator admission")
+		}
+		r.Spectators = maps.Clone(r.Spectators)
+		if r.Spectators == nil {
+			r.Spectators = map[string]bool{}
+		}
+		r.Spectators[e.Player] = true
+	case linksRevoked:
+		r.Spectators = nil
+	case invited, dismissed:
 		// Applied with the other seat changes below.
 	case joined:
 		if item.Version == 0 || r.Opponent != "" {

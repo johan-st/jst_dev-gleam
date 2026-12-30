@@ -68,7 +68,7 @@ func TestRoomRecoveryAtEveryCut(t *testing.T) {
 		if v := got.State.view(api.Request{Principal: "stranger"}); v.View != nil {
 			t.Fatal("private view disclosed")
 		}
-		if v := got.State.view(api.Request{Principal: "stranger", WatchHash: "watch"}); v.View == nil || v.View.Role != "spectator" {
+		if ev, reason := got.State.decide(api.Join, api.Request{Principal: "stranger", Action: api.Watch, WatchHash: "watch"}); reason != "" || ev.Kind != watched {
 			t.Fatal("lost spectator proof")
 		}
 	}

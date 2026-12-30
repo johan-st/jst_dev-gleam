@@ -290,26 +290,41 @@ pub fn member_form_survives_live_snapshots_and_clears_on_logout_test() {
     )
   let assert game.Snapshot(raw) = snapshot(start)
   let open =
-    game.Snapshot(string.replace(
-      raw,
-      "\"invite\":\"\"",
-      "\"invite\":\"player-link\"",
-    ))
+    raw
+    |> string.replace("\"invite\":\"\"", "\"invite\":\"player-link\"")
+    |> string.replace("\"ready\":true", "\"ready\":false")
+    |> game.Snapshot
+  let setup = game.Model(..game.init("", None), auth:)
+  let #(loading, _) = game.load_members(setup)
+  loading.members |> should.equal(game.Loading)
+  let stale = game.Members("OTHER123", "[]")
+  send(loading, stale) |> should.equal(loading)
+  let waiting = game.Model(..game.init("ABCD2345", None), auth:) |> send(open)
+  let #(waiting, _) = game.load_members(waiting)
+  let options = "[{\"username\":\"Ola\",\"key\":\"choice\"}]"
   let host =
-    game.Model(..game.init("ABCD2345", None), auth:)
-    |> send(open)
-    |> send(game.Username("Ol"))
+    waiting
+    |> send(game.Members("ABCD2345", options))
     |> send(game.ToggleRules)
     |> send(open)
     |> send(game.Username("Ola"))
   host.username |> should.equal("Ola")
+  host.members |> should.equal(game.Available([game.Member("Ola", "choice")]))
+  let #(same, _) = game.load_members(host)
+  same |> should.equal(host)
   let pending = send(host, game.Invite)
   pending.inviting |> should.be_true
   send(pending, game.Invite) |> should.equal(pending)
   send(pending, game.InvitationResult("Try again")).username
   |> should.equal("Ola")
   send(pending, game.InvitationResult("")).username |> should.equal("")
+  let invalid = send(pending, game.InvitationResult("invalid invitation"))
+  invalid.members |> should.equal(game.Unloaded)
+  invalid.username |> should.equal("")
+  invalid.inviting |> should.be_false
   let reset = game.clear_session(pending)
+  reset.members |> should.equal(game.Unloaded)
+  send(reset, game.Members("ABCD2345", options)) |> should.equal(reset)
   reset.username |> should.equal("")
   reset.inviting |> should.be_false
   game.can_invite(reset) |> should.be_false

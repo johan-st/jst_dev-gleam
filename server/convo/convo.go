@@ -31,7 +31,8 @@ type directory struct {
 
 func (d *directory) apply(m jetstream.Msg, seq uint64) error {
 	id, meta := strings.CutSuffix(strings.TrimPrefix(m.Subject(), prefix), ".meta")
-	if !validID(id) {
+	game := !meta && api.GameID(id) != ""
+	if !game && !validID(id) {
 		return api.ErrInvalid
 	}
 	s := d.rooms[id]
@@ -43,7 +44,15 @@ func (d *directory) apply(m jetstream.Msg, seq uint64) error {
 		s.ID, s.Version, s.Room = id, seq, r
 	} else {
 		var p api.Message
-		if s.Version == 0 || json.Unmarshal(m.Data(), &p) != nil || !validID(p.ID) || p.Sender == "" || p.Text == "" {
+		if json.Unmarshal(m.Data(), &p) != nil || !validID(p.ID) || p.Sender == "" || p.Text == "" {
+			return api.ErrInvalid
+		}
+		if game {
+			if !validPlayer(p) {
+				return api.ErrInvalid
+			}
+			s.ID = id
+		} else if s.Version == 0 || p.Name != "" || p.Role != "" {
 			return api.ErrInvalid
 		}
 		info, err := m.Metadata()
@@ -136,10 +145,16 @@ func (s *Store) Watch(ctx context.Context, id string) ([]api.State, <-chan api.S
 			if r, ok := d.rooms[id]; ok {
 				return []api.State{r}
 			}
+			if api.GameID(id) != "" {
+				return []api.State{{ID: id}}
+			}
 			return nil
 		}
 		rows := make([]api.State, 0, len(d.rooms))
 		for _, r := range d.rooms {
+			if r.Version == 0 {
+				continue
+			}
 			r.Posts = nil
 			rows = append(rows, r)
 		}
@@ -303,8 +318,7 @@ func (s *Store) committed(ctx context.Context, ack *jetstream.PubAck, err error)
 
 // Post commits against the specific membership revision used to admit the sender.
 func (s *Store) Post(ctx context.Context, id string, p api.Message) error {
-	p.Text = strings.TrimSpace(p.Text)
-	if !validID(p.ID) || p.Text == "" || len(p.Text) > 4096 {
+	if p.Role != "" || p.Name != "" {
 		return api.ErrInvalid
 	}
 	r, err := s.Read(ctx, id)
@@ -317,7 +331,24 @@ func (s *Store) Post(ctx context.Context, id string, p api.Message) error {
 	return s.appendPost(ctx, r, p)
 }
 
+func validPlayer(p api.Message) bool {
+	return p.Name != "" && p.Sender != "" && (p.Role == "spectator" || p.Role == "attackers" || p.Role == "defenders")
+}
+
+// PostGame records a message after the gateway has resolved the current seat.
+// A zero expected revision ensures game rooms never have private-chat metadata.
+func (s *Store) PostGame(ctx context.Context, id string, p api.Message) error {
+	if api.GameID(id) == "" || !validPlayer(p) {
+		return api.ErrInvalid
+	}
+	return s.appendPost(ctx, api.State{ID: id}, p)
+}
+
 func (s *Store) appendPost(ctx context.Context, r api.State, p api.Message) error {
+	p.Text = strings.TrimSpace(p.Text)
+	if !validID(p.ID) || p.Text == "" || len(p.Text) > 4096 {
+		return api.ErrInvalid
+	}
 	m := nats.NewMsg(prefix + r.ID)
 	data, err := json.Marshal(p)
 	if err != nil {

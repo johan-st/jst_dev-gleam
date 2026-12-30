@@ -157,7 +157,7 @@ fn directory(model: game.Model, games: lobby.Model) -> Element(lobby.Msg) {
     session.Authenticated(_), _, Some([]) ->
       ui.help_text(case game.allowed(model, "create") {
         True ->
-          "No games or invitations yet. Start a game and invite a member by username or share a private link."
+          "No games or invitations yet. Start a game and choose a member or share a private link."
         False -> "No games or invitations yet."
       })
     _, _, Some(rows) -> {
@@ -307,26 +307,42 @@ fn sound_button(enabled: Bool) -> Element(game.Msg) {
   )
 }
 
-fn member_field(model: game.Model, required: Bool) -> Element(game.Msg) {
-  ui.form_field(
-    case required {
-      True -> "Member username"
-      False -> "Member username (optional)"
+fn member_field(model: game.Model) -> Element(game.Msg) {
+  let options = case model.members {
+    game.Available(members) ->
+      list.map(members, fn(m) { #(m.username, m.username) })
+    _ -> []
+  }
+  h.div([a.class("grid gap-2 min-w-0")], [
+    ui.form_select(
+      "Opponent",
+      "game-member",
+      "username",
+      [#("", "Share a player link"), ..options],
+      model.username,
+      game.Username,
+      [a.disabled(model.pending || model.inviting || options == [])],
+    ),
+    case model.members {
+      game.Available([]) ->
+        ui.help_text(
+          "No other members can play yet. You can still invite a friend by link.",
+        )
+      game.Unavailable ->
+        h.div([a.class("grid gap-2")], [
+          ui.help_text(
+            "Couldn’t load members. You can still share a player link.",
+          ),
+          ui.button_on_click(
+            "Retry members",
+            ui.ColorNeutral,
+            ui.ButtonStateNormal,
+            game.RetryMembers,
+          ),
+        ])
+      _ -> element.none()
     },
-    "game-member",
-    "username",
-    "text",
-    required,
-    model.username,
-    Some(game.Username),
-    [
-      a.attribute("autocomplete", "off"),
-      a.attribute("autocapitalize", "none"),
-      a.attribute("spellcheck", "false"),
-      a.attribute("maxlength", "40"),
-      a.disabled(model.pending || model.inviting),
-    ],
-  )
+  ])
 }
 
 fn create_game(model: game.Model) -> Element(game.Msg) {
@@ -334,7 +350,7 @@ fn create_game(model: game.Model) -> Element(game.Msg) {
   ui.action_form(game.Create, [
     h.div([a.class("grid gap-3")], [
       case game.can_invite(model) {
-        True -> member_field(model, False)
+        True -> member_field(model)
         False -> element.none()
       },
       ui.submit(
@@ -353,7 +369,7 @@ fn create_game(model: game.Model) -> Element(game.Msg) {
       ui.help_text(case can_create, game.can_invite(model) {
         False, _ -> "Your role cannot create games."
         _, True ->
-          "A username reserves the seat. Leave it blank to share a player link."
+          "Choose a member to reserve their seat, or share a player link after creating the game."
         _, False ->
           "Share the player link with a friend. Your seat stays in this browser."
       }),
@@ -371,7 +387,7 @@ fn invite_member(model: game.Model, room: game.Room) -> Element(game.Msg) {
     True, "", token if token != "" ->
       ui.action_form(game.Invite, [
         h.div([a.class("grid gap-3")], [
-          member_field(model, True),
+          member_field(model),
           ui.submit(
             "Invite member",
             ui.ColorTeal,
@@ -381,7 +397,7 @@ fn invite_member(model: game.Model, room: game.Room) -> Element(game.Msg) {
             },
           ),
           ui.help_text(
-            "Or share a one-use link. A member invitation pauses the player link.",
+            "Inviting a member pauses the player link until you withdraw the invitation.",
           ),
         ]),
       ])
@@ -868,9 +884,13 @@ fn instructions(model: game.Model) -> Element(game.Msg) {
 }
 
 /// Render the creation screen, invitation or private room.
-pub fn view(model: game.Model) -> Element(game.Msg) {
+pub fn view(
+  model: game.Model,
+  map: fn(game.Msg) -> msg,
+  chat: Element(msg),
+) -> Element(msg) {
   case game.can_open(model) {
-    True -> room_view(model)
+    True -> room_view(model, map, chat)
     False ->
       ui.error_state(
         ui.ErrorPermission,
@@ -881,20 +901,25 @@ pub fn view(model: game.Model) -> Element(game.Msg) {
   }
 }
 
-fn room_view(model: game.Model) -> Element(game.Msg) {
+fn room_view(
+  model: game.Model,
+  map: fn(game.Msg) -> msg,
+  chat: Element(msg),
+) -> Element(msg) {
   let setup_first = case model.room {
     None -> True
     Some(room) -> !room.ready && room.role != "spectator"
   }
   let #(surface, panel) = case model.room {
-    None -> #(board.preview(), [setup(model)])
+    None -> #(board.preview(), [element.map(setup(model), map)])
     Some(room) -> {
       let frame = game.frame_at(room, game.position(model, room))
       #(board.view(model, frame), [
-        status(model, room, frame),
+        element.map(status(model, room, frame), map),
+        chat,
         case room.current_round == 1 && game.latest(room) == 0 {
           True -> element.none()
-          False -> timeline(model, room)
+          False -> element.map(timeline(model, room), map)
         },
       ])
     }
@@ -920,7 +945,7 @@ fn room_view(model: game.Model) -> Element(game.Msg) {
       },
     ),
     h.div([a.class("hf-play")], [
-      surface,
+      element.map(surface, map),
       h.aside(
         [
           a.classes([
@@ -928,7 +953,7 @@ fn room_view(model: game.Model) -> Element(game.Msg) {
             #("max-[821px]:order-first", setup_first),
           ]),
         ],
-        list.append(panel, [instructions(model)]),
+        list.append(panel, [element.map(instructions(model), map)]),
       ),
     ]),
   ])

@@ -106,8 +106,14 @@ func (r room) view(req api.Request) api.Response {
 	}
 	req.Principal = r.player(req)
 	role := r.role(req.Principal, round)
-	if role == "" && !matches(r.Creation.WatchHash, req.WatchHash) {
+	if role == "" && !r.Spectators[req.Principal] {
 		return api.Response{Error: "private game"}
+	}
+	if req.RoleOnly {
+		if role == "" {
+			return api.Response{View: &api.View{Role: "spectator"}}
+		}
+		return api.Response{View: &api.View{Role: string(role)}}
 	}
 	if round < 1 || round > r.round() {
 		return api.Response{Error: "invalid round"}
@@ -128,6 +134,7 @@ func (r room) view(req api.Request) api.Response {
 		view.Opponent = r.opponent(req.Principal)
 		if view.Host {
 			view.MemberHost = req.Principal == api.Member(req.UserID)
+			view.LegacyHost = req.Principal == req.Legacy
 			if r.Invitation != nil {
 				view.InviteVersion = r.InviteVersion
 				if r.Invitation.SenderID == req.UserID {
@@ -200,6 +207,14 @@ func (r room) rematch(req api.Request) (event, string) {
 // An empty action is the original one-use player link.
 func (r room) seat(req api.Request) (event, string) {
 	switch req.Action {
+	case api.Watch:
+		if !matches(r.Creation.WatchHash, req.WatchHash) {
+			return event{}, "private game"
+		}
+		if r.Spectators[req.Principal] || r.role(req.Principal, r.round()) != "" {
+			return event{}, ""
+		}
+		return event{Kind: watched, Player: req.Principal}, ""
 	case api.Invite:
 		if req.Principal != r.Creation.Player || r.Creation.InviteHash == "" {
 			return event{}, "private game"
@@ -414,6 +429,10 @@ func (s *Service) execute(ctx context.Context, op string, req api.Request) (api.
 				}
 			}
 			return api.Response{Error: reason}, nil
+		}
+		// Admission only affects the newly connected viewer.
+		if e.Kind == watched {
+			return api.Response{}, nil
 		}
 		// Only the writer sends the public notification, after PubAck. The
 		// gateway still reauthorizes seats for joins and rematches.

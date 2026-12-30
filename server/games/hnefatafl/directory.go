@@ -93,6 +93,12 @@ func (d *directory) apply(m jetstream.Msg, seq uint64) error {
 		return projection.ErrGap
 	}
 	d.changed, d.before = id, l
+	if e.Kind == watched {
+		l.sequence = seq
+		d.rooms[id] = l
+		d.changed = ""
+		return nil
+	}
 	l.seats.change(e)
 	l.sequence = seq
 	// Keep only the turn and result. The room runner owns move history.
@@ -145,6 +151,9 @@ func (d *Directory) Subscribe(ctx context.Context, req api.Request) ([]Summary, 
 		return out
 	}, func(state directory) (Summary, bool) {
 		id := state.changed
+		if id == "" {
+			return Summary{}, false
+		}
 		if row, ok := state.rooms[id].summary(id, req); ok {
 			return row, true
 		}

@@ -3,7 +3,9 @@ package api
 
 import (
 	"errors"
+	"regexp"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -39,8 +41,21 @@ func (r Room) Waiting() bool { return !r.Public && !r.Closed && len(r.Members) =
 // Readable allows members to read retained history after closing a room.
 func (r Room) Readable(id string) bool { return r.Member(id) || r.Public && id != "" }
 
-// Message stores only the immutable user content. JetStream supplies sequence and time.
+// GameID recognizes the reserved, metadata-free game subjects on CHAT.
+// A game has no chat roster. The gateway checks live game access instead.
+func GameID(room string) string {
+	if !gameRoom.MatchString(room) {
+		return ""
+	}
+	return strings.TrimPrefix(room, "game-")
+}
+
+var gameRoom = regexp.MustCompile("^game-[A-Z2-7]{8}$")
+
+// Message keeps the display identity and seat at send time for game replay.
 type Message struct {
+	Name   string    `json:"name,omitempty"`
+	Role   string    `json:"role,omitempty"`
 	ID     string    `json:"id"`
 	Sender string    `json:"sender"`
 	Text   string    `json:"text"`

@@ -2,14 +2,13 @@ package web
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"mime"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,25 +20,26 @@ import (
 	rights "jst_dev/server/access/api"
 	"jst_dev/server/convo"
 	"jst_dev/server/convo/api"
+	gameapi "jst_dev/server/games/hnefatafl/api"
 	"jst_dev/server/ntfy"
 	tracing "jst_dev/server/phos/api"
 )
 
-const chatCookie = "jst_chat"
 const chatPath = "/api/chat/"
 
 type chatBoundary struct {
 	Management
-	store *convo.Store
-	nc    *nats.Conn
+	store   *convo.Store
+	nc      *nats.Conn
+	updates *gameUpdates
 }
 
-func (m Management) chatRoutes(ctx context.Context, mux *http.ServeMux, nc *nats.Conn) error {
+func (m Management) chatRoutes(ctx context.Context, mux *http.ServeMux, nc *nats.Conn, updates *gameUpdates) error {
 	store, err := convo.Open(ctx, nc)
 	if err != nil {
 		return err
 	}
-	b := chatBoundary{m, store, nc}
+	b := chatBoundary{m, store, nc, updates}
 	mux.HandleFunc("POST "+chatPath+"session", b.post)
 	mux.HandleFunc("POST "+chatPath+"request", b.post)
 	mux.HandleFunc("GET "+chatPath+"live", b.live)
@@ -50,20 +50,7 @@ func (m Management) chatRoutes(ctx context.Context, mux *http.ServeMux, nc *nats
 	return nil
 }
 
-// Signed-in accounts never fall back to guest rights. A guest cookie is not
-// a username. Only its digest becomes a room member or enters a Scion command.
-func chatIdentity(r *http.Request) string {
-	if id := userIDFromRequest(r); id != "" {
-		return id
-	}
-	if c, err := r.Cookie(cookieAuth); err == nil && c.Value != "" {
-		return ""
-	}
-	if session := sessionValue(r, chatCookie); session != "" {
-		return "guest-" + digest(session)
-	}
-	return ""
-}
+func chatIdentity(r *http.Request) string { return resolveVisitor(r).chatID() }
 
 type chatCommand struct {
 	Kind string `json:"kind"`
@@ -119,15 +106,7 @@ func (b chatBoundary) post(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == chatPath+"session" {
-		if sessionValue(r, chatCookie) == "" {
-			var token [32]byte
-			if _, err := rand.Read(token[:]); err != nil {
-				http.Error(w, "Session unavailable", 503)
-				return
-			}
-			setGameCookie(w, r, chatCookie, base64.RawURLEncoding.EncodeToString(token[:]), chatPath)
-		}
-		w.WriteHeader(http.StatusNoContent)
+		ensureVisitor(w, r)
 		return
 	}
 	var req struct {
@@ -209,7 +188,13 @@ func (b chatBoundary) control(op string) http.HandlerFunc {
 		if op == "report" {
 			err = b.check(r, room, chatCommand{Kind: op, ID: post}, rights.ChatRead)
 			if err == nil {
-				err = b.store.Report(r.Context(), room, chatIdentity(r), seq)
+				user := chatIdentity(r)
+				if old := resolveVisitor(r).oldChatID(); old != "" {
+					if state, e := b.store.Read(r.Context(), room); e == nil && state.Member(old) {
+						user = old
+					}
+				}
+				err = b.store.Report(r.Context(), room, user, seq)
 			}
 		} else {
 			if (op == "hide") != (seq != 0) {
@@ -248,6 +233,8 @@ type chatRoom struct {
 }
 
 type chatPost struct {
+	Name string `json:"name,omitempty"`
+	Role string `json:"role,omitempty"`
 	Seq  string `json:"seq"`
 	Text string `json:"text"`
 	Mine bool   `json:"mine"`
@@ -269,12 +256,13 @@ type chatFrame struct {
 
 type chatSession struct {
 	chatBoundary
-	r          *http.Request
-	conn       *websocket.Conn
-	user, room string
-	actions    []string
-	after      uint64
-	visible    map[string]uint64
+	r                *http.Request
+	conn             *websocket.Conn
+	user, room, game string
+	legacy           string
+	actions          []string
+	after            uint64
+	visible          map[string]uint64
 }
 
 func (s *chatSession) can(action string) bool { return slices.Contains(s.actions, action) }
@@ -284,10 +272,19 @@ func (s *chatSession) write(f chatFrame) bool {
 	return s.conn.WriteJSON(f) == nil
 }
 
+func (s *chatSession) participant(r api.State) string {
+	if r.Member(s.legacy) && !r.Member(s.user) {
+		return s.legacy
+	}
+	return s.user
+}
+
 func (s *chatSession) roomView(r api.State) (chatRoom, bool) {
 	v := chatRoom{ID: r.ID, Name: r.Name, Status: "open"}
 	switch {
-	case !r.Readable(s.user):
+	case s.game != "":
+		return v, r.ID == s.room
+	case !r.Readable(s.participant(r)):
 		if !r.Waiting() || !s.can(rights.ChatRespond) {
 			return v, false
 		}
@@ -300,10 +297,64 @@ func (s *chatSession) roomView(r api.State) (chatRoom, bool) {
 	return v, true
 }
 
+// Read the current seat through the game service, including on reconnect.
+// A chat subscription is never proof of a player's or spectator's access.
+func (b chatBoundary) gameRole(r *http.Request, id string) (string, error) {
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	req := gameRequest(r)
+	req.ID, req.RoleOnly = id, true
+	path := []string{"game", "hnefatafl", id}
+	data, err := json.Marshal(req)
+	if err != nil {
+		return "", err
+	}
+	if err = b.authorizeGame(r.WithContext(ctx), path, data, rights.GameLive); err != nil {
+		return "", err
+	}
+	result, err := gameapi.Call(ctx, b.nc, gameapi.Get, req)
+	if err != nil {
+		return "", err
+	}
+	if result.Error != "" || result.View == nil || result.View.Role == "" {
+		return "", rights.ErrDenied
+	}
+	if result.View.Role == "spectator" {
+		if err = b.authorizeGame(r.WithContext(ctx), path, data, rights.GameWatch); err != nil {
+			return "", err
+		}
+	}
+	return result.View.Role, nil
+}
+
+func (s *chatSession) sendGame(ctx context.Context, c chatCommand) error {
+	name := "Guest " + strings.ToUpper(digest(s.room + "/" + s.user)[:5])
+	if id := userIDFromRequest(s.r); id != "" {
+		username, err := s.Users.Username(ctx, id)
+		if err != nil {
+			return err
+		}
+		name = username
+	}
+	role, err := s.gameRole(s.r.WithContext(ctx), s.game)
+	if err != nil {
+		return err
+	}
+	return s.store.PostGame(ctx, s.room, api.Message{ID: c.ID, Sender: s.user, Name: name, Role: role, Text: c.Text})
+}
+
 // Send only the selected room's suffix. A responder sees request metadata
 // before joining, never the requester's history or typing.
 func (s *chatSession) update(rows []api.State, initial bool) bool {
-	f := chatFrame{Kind: "ready", CanRequest: s.can(rights.ChatRequest)}
+	if s.game != "" {
+		if !initial && s.check(s.r, s.room, chatCommand{Kind: "watch"}, rights.ChatRead) != nil {
+			return s.denied()
+		}
+		if _, err := s.gameRole(s.r, s.game); err != nil {
+			return s.denied()
+		}
+	}
+	f := chatFrame{Kind: "ready", CanRequest: s.game == "" && s.can(rights.ChatRequest)}
 	if !initial {
 		f.Kind = "update"
 	}
@@ -331,6 +382,7 @@ func (s *chatSession) update(rows []api.State, initial bool) bool {
 		if s.room == "" || v.Status == "request" {
 			continue
 		}
+		s.user = s.participant(r)
 		f.CanSend = !r.Closed && s.can(rights.ChatSend)
 		f.CanClose = !r.Closed && r.Member(s.user) && s.can(rights.ChatClose)
 		now := time.Now()
@@ -339,7 +391,7 @@ func (s *chatSession) update(rows []api.State, initial bool) bool {
 		f.Reset = reset
 		for _, p := range posts {
 			s.after = p.Seq
-			f.Messages = append(f.Messages, chatPost{strconv.FormatUint(p.Seq, 10), p.Text, p.Sender == s.user, p.At.UnixMilli()})
+			f.Messages = append(f.Messages, chatPost{Seq: strconv.FormatUint(p.Seq, 10), Text: p.Text, Mine: p.Sender == s.user, At: p.At.UnixMilli(), Name: p.Name, Role: p.Role})
 		}
 	}
 	// Hidden metadata changes should generate no traffic for an unrelated directory.
@@ -358,7 +410,7 @@ func (s *chatSession) command(c chatCommand) bool {
 	ctx, cancel := context.WithTimeout(s.r.Context(), 5*time.Second)
 	defer cancel()
 	action := map[string]string{"respond": rights.ChatRespond, "close": rights.ChatClose, "send": rights.ChatSend, "typing": rights.ChatSend}[c.Kind]
-	if s.room == "" || action == "" {
+	if s.room == "" || action == "" || s.game != "" && c.Kind != "send" {
 		return s.denied()
 	}
 	if err := s.check(s.r.WithContext(ctx), s.room, c, rights.ChatRead, action); err != nil {
@@ -371,12 +423,16 @@ func (s *chatSession) command(c chatCommand) bool {
 	case "close":
 		err = s.store.Close(ctx, s.room, s.user)
 	case "send":
-		err = s.store.Post(ctx, s.room, api.Message{ID: c.ID, Sender: s.user, Text: c.Text})
+		if s.game != "" {
+			err = s.sendGame(ctx, c)
+		} else {
+			err = s.store.Post(ctx, s.room, api.Message{ID: c.ID, Sender: s.user, Text: c.Text})
+		}
 	case "typing":
 		return s.store.Typing(ctx, s.room, s.user) == nil
 	}
 	if err != nil {
-		if errors.Is(err, api.ErrDenied) {
+		if errors.Is(err, api.ErrDenied) || errors.Is(err, rights.ErrDenied) {
 			return s.denied()
 		}
 		return s.write(chatFrame{Kind: "error", ID: c.ID, Error: "Unable to save. Check the conversation and retry."})
@@ -392,7 +448,7 @@ func (b chatBoundary) live(w http.ResponseWriter, r *http.Request) {
 	defer conn.Close()
 	id := r.URL.Query().Get("room")
 	after, _ := strconv.ParseUint(r.URL.Query().Get("after"), 10, 64)
-	s := chatSession{chatBoundary: b, r: r, conn: conn, user: chatIdentity(r), room: id, after: after}
+	s := chatSession{chatBoundary: b, r: r, conn: conn, user: chatIdentity(r), legacy: resolveVisitor(r).oldChatID(), room: id, game: api.GameID(id), after: after}
 	s.visible = map[string]uint64{}
 	subject := userIDFromRequest(r)
 	if subject == "" {
@@ -403,14 +459,28 @@ func (b chatBoundary) live(w http.ResponseWriter, r *http.Request) {
 		s.denied()
 		return
 	}
+	var positions <-chan gameapi.Update
+	if s.game != "" {
+		listener, stop := b.updates.listen(s.game, true)
+		defer stop()
+		positions = listener.positions
+	}
 	actions := []string{rights.ChatRead}
-	if s.can(rights.ChatRespond) {
+	if s.game == "" && s.can(rights.ChatRespond) {
 		actions = append(actions, rights.ChatRespond)
 	}
 	check := func(ctx context.Context) error {
-		return b.check(r.WithContext(ctx), id, chatCommand{Kind: "watch"}, actions...)
+		if err := b.check(r.WithContext(ctx), id, chatCommand{Kind: "watch"}, actions...); err != nil {
+			return err
+		}
+		if s.game != "" {
+			_, err := b.gameRole(r.WithContext(ctx), s.game)
+			return err
+		}
+		return nil
 	}
-	if check(r.Context()) != nil {
+	// update checks the game seat immediately before delivering the initial window.
+	if b.check(r, id, chatCommand{Kind: "watch"}, actions...) != nil {
 		s.denied()
 		return
 	}
@@ -422,7 +492,7 @@ func (b chatBoundary) live(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var pulses <-chan string
-	if id != "" {
+	if id != "" && s.game == "" {
 		pulses = b.store.ListenTyping(ctx, id)
 	}
 	commands := make(chan chatCommand)
@@ -450,6 +520,11 @@ func (b chatBoundary) live(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-ticker.C:
 			if !s.write(chatFrame{Kind: "ping", Cutoff: time.Now().Add(-api.Retention).UnixMilli()}) {
+				return
+			}
+		case <-positions:
+			if _, err := b.gameRole(s.r, s.game); err != nil {
+				s.denied()
 				return
 			}
 		case state, ok := <-changes:

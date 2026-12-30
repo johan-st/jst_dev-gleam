@@ -19,6 +19,7 @@ const (
 	Close       = "close"
 	RevokeLinks = "revoke_links"
 	Join        = "join"
+	Watch       = "watch"
 	Invite      = "invite"
 	Withdraw    = "withdraw"
 	Accept      = "accept"
@@ -70,6 +71,7 @@ type Request struct {
 	ID            string
 	Principal     string
 	Browser       string
+	Legacy        string `json:",omitempty"`
 	Name          string
 	Invitation    *Invitation `json:",omitempty"`
 	InviteVersion int
@@ -77,6 +79,7 @@ type Request struct {
 	Side          rules.Side
 	InviteHash    string
 	WatchHash     string
+	RoleOnly      bool
 	CommandID     string
 	ExpectedMove  *int
 	// Get uses zero for the live game. Commands address one specific round.
@@ -96,6 +99,7 @@ type View struct {
 	RematchVersion int           `json:"rematch_version"`
 	Role           string        `json:"role"`
 	LinksRevoked   bool          `json:"links_revoked,omitempty"`
+	LegacyHost     bool          `json:"legacy_host,omitempty"`
 	MemberHost     bool          `json:"member_host,omitempty"`
 	Invited        string        `json:"invited,omitempty"`
 	InviteVersion  int           `json:"invite_version,omitempty"`

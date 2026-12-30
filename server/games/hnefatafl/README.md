@@ -4,9 +4,15 @@ Open [Games](http://127.0.0.1:8081/games) to see your invitations and rooms. Gam
 
 ## Invite a player
 
-Choose a side and enter the member’s exact username. **Create and invite** reserves the other seat in one operation. You can also create a room first and use **Invite member** while waiting. The recipient can **Accept** or **Decline** on Games. Accepting opens the board.
+Choose a side and select a member under **Opponent**. **Create and invite** reserves the other seat in one operation. You can also create a room first and use **Invite member** while waiting. The recipient can **Accept** or **Decline** on Games. Accepting opens the board.
 
-Only one player can hold a reservation. The player link pauses until the invitation is withdrawn or declined. Accepting fills the seat. The separate spectator link remains read-only. To invite a guest, leave the username blank and copy the player link. Use a second browser profile for local guest play.
+Only one player can hold a reservation. The player link pauses until the invitation is withdrawn or declined. Accepting fills the seat. Spectators can chat and watch the board. Only players can move. To invite a guest, choose **Share a player link** and copy the link after creating the room. Use a second browser profile for local guest play.
+
+## Room chat
+
+Expand **Room chat** next to the board. The closed panel counts new replies while you are in the room. Players and authorized spectators share the last 50 messages from the past seven days, including earlier rounds. Each message shows the sender’s username or a guest name specific to that room. The **Spectator**, **Defenders** and **Attackers** badges reflect the role when the message was sent.
+
+Opening a spectator link records the current account or guest as a viewer. The URL fragment is removed after admission. Signing out leaves account access behind. Revoking links removes all spectator admissions and pending invitations, including access through previously opened links. Existing players keep their seats and chat access.
 
 ## Move delivery
 
@@ -55,7 +61,7 @@ The existing config loader expects the NATS variables even in local mode. The lo
 ## Data flow
 
 - HTTP commands go to `svc.game.hnefatafl.*` via the Go gateway. Member invitations share the existing `join` command so board reads and moves keep their own subscriptions. Guest cookies and raw links stay off NATS. Member links depend on the configured web signing secret. Rotating that secret changes the links a host can reproduce, while account seats remain valid.
-- The gateway resolves the exact username through Who. Reservations bind to an account ID. The names shown are the handles at the time of the event. The service checks the host or recipient and the invitation version on each reply. A moderator revoking links also clears a pending invitation.
+- The invitation picker returns an alphabetical list of eligible usernames and opaque selection keys. The gateway rechecks the exact username, the selected identity and the required Scion grants before reserving an account seat. The names shown are the handles at the time of the event. The service checks the host or recipient and the invitation version on each reply. A moderator revoking links also clears a pending invitation.
 - A shared warm projection follows the same journal. The private WebSocket at `/api/games/hnefatafl/mine` sends an initial list and then one changed or removed row at a time. Spectators receive no listing. A reconnect replaces the list. The board and its links use a separate authorized feed.
 - The service appends one event at a time to `game.hnefatafl.<id>` in `GAMES_HNEFATAFL`. Each append checks the previous sequence on that subject. The 128 MiB stream rejects writes at capacity to preserve replay. Monitor capacity before hosting public matches.
 - The game service and gateway use the application's NATS connection. One subscription per gateway to `sync.game.hnefatafl.*` carries committed frames, refresh signals and delivery receipts. No game subjects are granted through the general WebSocket bridge.
@@ -64,6 +70,14 @@ The existing config loader expects the NATS variables even in local mode. The lo
 - Moves carry the round number. Rematch commands carry both the round and the offer version. A single accepted rematch event starts the next game with fresh move counters, command IDs and repetition tracking.
 - The starting position is move 0. Joining leaves the counter unchanged. A viewer can review earlier frames while the server advances. The live move number and command ID guard against stale and duplicate moves.
 
+## Shared sessions and replay
+
+- Chat and games share the HttpOnly guest cookie `jst_guest`. Login uses `jst_dev_who`. A signed-in player can prove an existing guest seat in that browser. Every protected operation still requires the account’s own grants.
+- The browser migrates `jst_chat` and `jst_hnefatafl` on first use of their respective paths. If the two secrets differ, the shared cookie retains the second proof for existing seats or conversations. An old `jst_watch` cookie is redeemed and expired when its room opens.
+- Spectator admission is a `SpectatorAdmitted` event in the existing game journal. A revocation drops all admissions in the same room transition. The gateway rechecks the live seat or admission before sending chat history, delivering an update and accepting a message.
+- The existing `CHAT` projection follows one subject per game room, `chat.game-<id>`. Game chat has no independent membership record. The private chat directory excludes these subjects and retains its two-person rule.
+- **Rollout**. Upgrade all readers before allowing new writes, or stop older instances during cutover. Older readers cannot replay the new spectator event and game chat subject. Keep a compatible reader available for rollback. No stream configuration change or Scion realm upgrade is needed for these additions.
+
 ## Checks
 
-From `server`, run `go test ./games/... ./web`. Integration tests use temporary storage, in-process NATS, and loopback HTTP. From `jst_lustre`, run `gleam check` and `gleam test`.
+From `server`, run `go test ./games/... ./convo/... ./web`. Integration tests use temporary storage, in-process NATS, and loopback HTTP. From `jst_lustre`, run `gleam check` and `gleam test`.

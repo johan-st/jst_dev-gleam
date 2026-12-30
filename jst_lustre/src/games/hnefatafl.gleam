@@ -61,6 +61,17 @@ pub type Delivery {
   Delivered
 }
 
+pub type Member {
+  Member(username: String, key: String)
+}
+
+pub type Picker {
+  Unloaded
+  Loading
+  Unavailable
+  Available(List(Member))
+}
+
 pub type Model {
   Model(
     auth: session.Session,
@@ -80,6 +91,7 @@ pub type Model {
     motion: Motion,
     sound: Bool,
     username: String,
+    members: Picker,
     inviting: Bool,
     rules_open: Bool,
     links_open: Bool,
@@ -90,6 +102,8 @@ pub type Msg {
   SignIn
   PickSide(String)
   Username(String)
+  Members(String, String)
+  RetryMembers
   Invite
   Withdraw
   InvitationResult(String)
@@ -146,6 +160,7 @@ fn leave() -> Nil
 fn create(
   side: String,
   username: String,
+  member_key: String,
   created: fn(String) -> Nil,
   failed: fn(String) -> Nil,
 ) -> Nil
@@ -180,6 +195,7 @@ pub fn link(kind: String, token: String) -> String
 fn invite(
   id: String,
   username: String,
+  member_key: String,
   version: Int,
   done: fn(String) -> Nil,
 ) -> Nil
@@ -211,6 +227,7 @@ pub fn init(id: String, fragment: Option(String)) -> Model {
     motion: Still,
     sound: sound_enabled(),
     username: "",
+    members: Unloaded,
     inviting: False,
     rules_open: False,
     links_open: False,
@@ -242,6 +259,48 @@ pub fn allowed(model: Model, action: String) -> Bool {
 /// Only members can address another account. Guests can still share a link.
 pub fn can_invite(model: Model) -> Bool {
   session.subject(model.auth) != None && allowed(model, "create")
+}
+
+@external(javascript, "./hnefatafl.ffi.mjs", "members")
+fn members(receive: fn(String) -> Nil) -> Nil
+
+fn member_decoder() -> decode.Decoder(Member) {
+  use username <- decode.field("username", decode.string)
+  use key <- decode.field("key", decode.string)
+  decode.success(Member(username, key))
+}
+
+/// Fetch once for setup or a waiting host. Board updates never reset a choice.
+pub fn load_members(model: Model) -> #(Model, Effect(Msg)) {
+  let choosing = case model.room {
+    None -> model.id == ""
+    Some(room) -> room.invite != "" && !room.ready
+  }
+  case
+    choosing
+    && can_invite(model)
+    && can_open(model)
+    && model.members == Unloaded
+  {
+    False -> #(model, effect.none())
+    True -> #(
+      Model(..model, members: Loading),
+      effect.from(fn(dispatch) {
+        members(fn(raw) { dispatch(Members(model.id, raw)) })
+      }),
+    )
+  }
+}
+
+fn member_key(model: Model, name: String) -> String {
+  case model.members {
+    Available(options) ->
+      case list.find(options, fn(m) { m.username == name }) {
+        Ok(member) -> member.key
+        Error(_) -> ""
+      }
+    _ -> ""
+  }
 }
 
 /// Opening a room requires live access in addition to the invitation action.
@@ -507,7 +566,7 @@ fn send_invitation(
   #(
     Model(..model, inviting: True, notice: ""),
     effect.from(fn(dispatch) {
-      invite(model.id, name, version, fn(reason) {
+      invite(model.id, name, member_key(model, name), version, fn(reason) {
         dispatch(InvitationResult(reason))
       })
     }),
@@ -555,6 +614,29 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       effect.from(fn(_) { set_sound(!model.sound) }),
     )
     PickSide(side) -> #(Model(..model, side:), sound(model, "select"))
+    RetryMembers -> #(
+      Model(..model, members: Unloaded, username: ""),
+      effect.none(),
+    )
+    Status("invalid invitation") | InvitationResult("invalid invitation") -> #(
+      Model(
+        ..model,
+        username: "",
+        members: Unloaded,
+        pending: False,
+        inviting: False,
+        notice: "That member is no longer available. Choose another player.",
+      ),
+      effect.none(),
+    )
+    Members(id, raw) if model.id == id && model.members == Loading -> {
+      let members = case json.parse(raw, decode.list(member_decoder())) {
+        Ok(options) -> Available(options)
+        Error(_) -> Unavailable
+      }
+      #(Model(..model, members:), effect.none())
+    }
+    Members(_, _) -> #(model, effect.none())
     Username(value) -> #(
       Model(..model, username: value, notice: ""),
       effect.none(),
@@ -589,6 +671,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           create(
             model.side,
             string.trim(model.username),
+            member_key(model, model.username),
             fn(id) { dispatch(Created(id)) },
             fn(reason) { dispatch(Status(reason)) },
           )
