@@ -80,7 +80,7 @@ func (s *Store) Authorize(ctx context.Context, caller opgrant.Principal, resourc
 	op := opgrant.Operation{Resource: resource, Command: command}
 	tokens := make([]string, len(actions))
 	for i, action := range actions {
-		if _, known := choices[action]; !known {
+		if _, known := choices[action]; !known || !guestActionAllowed(caller.SubjectID, action) {
 			return api.ErrDenied
 		}
 		op.Permission = action

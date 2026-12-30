@@ -31,6 +31,24 @@ func (b browser) games(t *testing.T) (*websocket.Conn, []hnefatafl.Summary) {
 	return socket, rows
 }
 
+func (b browser) expectGamesDenied(t *testing.T, status int) {
+	t.Helper()
+	dialer := websocket.Dialer{Jar: b.client.Jar, HandshakeTimeout: 4 * time.Second}
+	target := "ws" + strings.TrimPrefix(b.server.URL, "http") + gamePath + "mine"
+	conn, resp, err := dialer.Dial(target, http.Header{"Origin": {b.server.URL}})
+	if conn != nil {
+		conn.Close()
+		t.Fatal("unauthorized game directory upgrade")
+	}
+	if resp == nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != status {
+		t.Fatalf("game directory: got %d, want %d", resp.StatusCode, status)
+	}
+}
+
 func TestMemberGameInvitations(t *testing.T) {
 	site, m, _ := accessSite(t)
 	request, login := testBrowser(t, site)
@@ -39,9 +57,7 @@ func TestMemberGameInvitations(t *testing.T) {
 	t.Cleanup(srv.Close)
 	base, _ := url.Parse(srv.URL)
 	signedIn := func(cookie *http.Cookie) browser {
-		b := guest(t, srv)
-		b.client.Jar.SetCookies(base, []*http.Cookie{{Name: cookie.Name, Value: cookie.Value, Path: "/"}})
-		return b
+		return signedInGameBrowser(t, srv, cookie)
 	}
 	user := func(name string, revision uint64) *http.Cookie {
 		t.Helper()
@@ -62,6 +78,7 @@ func TestMemberGameInvitations(t *testing.T) {
 	alice, bob := user("alice", 1), user("bob", 2)
 	host, other, outsider := signedIn(alice), signedIn(bob), signedIn(admin)
 	request("GET", gamePath+"members", nil, "", 401)
+	request("GET", gamePath+"mine", nil, "", 401)
 	getChoices := func() []gameMember {
 		t.Helper()
 		w := request("GET", gamePath+"members", alice, "", 200)
@@ -163,9 +180,7 @@ func TestMemberGameInvitations(t *testing.T) {
 	next(mine, "turn")
 	next(inbox, "playing")
 	device.client.Jar.SetCookies(base, []*http.Cookie{{Name: cookieAuth, Path: "/", MaxAge: -1}})
-	if _, rows := device.games(t); len(rows) != 0 {
-		t.Fatal("logout retained private game")
-	}
+	device.expectGamesDenied(t, http.StatusUnauthorized)
 	if err := device.connect(t, id).ReadJSON(&denied); err != nil || denied.Error != "private game" {
 		t.Fatal("guest inherited member seat")
 	}
@@ -179,12 +194,14 @@ func TestMemberGameInvitations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	replayed, _, err := dir.Subscribe(ctx, api.Request{UserID: u, Principal: api.Member(u)})
+	replayed, _, err := dir.Subscribe(ctx, u)
 	if err != nil || len(replayed) != 1 || replayed[0].Status != "playing" {
 		t.Fatal("recovery", replayed, err)
 	}
 
 	// A live account losing its role must not receive another chat or game row.
+	playerBoard := other.connect(t, id)
+	readGame(t, playerBoard)
 	playerChat := other.chatSocket(t, "game-"+id)
 	chatRead(t, playerChat, "ready")
 	hostChat := host.chatSocket(t, "game-"+id)
@@ -198,15 +215,18 @@ func TestMemberGameInvitations(t *testing.T) {
 	host.post(t, "create", `{"side":"attackers","username":"bob","member_key":"`+choices[0].Key+`"}`, 409)
 	other.post(t, "create", `{"side":"attackers"}`, 403)
 	request("GET", gamePath+"members", bob, "", 403)
+	other.expectGamesDenied(t, http.StatusForbidden)
 	if got := chatSend(t, hostChat, "still here", "attackers"); got.Name != "alice" {
 		t.Fatal(got)
 	}
 	chatRead(t, playerChat, "denied")
 	chatRead(t, other.chatSocket(t, "game-"+id), "denied")
 	host.post(t, id+"/move", `{"round":1,"expected_move":1,"command_id":"next","from":"E2","to":"E3"}`, 200)
-	_ = inbox.SetReadDeadline(time.Now().Add(4 * time.Second))
-	if _, _, err = inbox.ReadMessage(); !websocket.IsCloseError(err, websocket.ClosePolicyViolation) {
-		t.Fatalf("revoked game feed stayed open: %v", err)
+	for name, socket := range map[string]*websocket.Conn{"directory": inbox, "board": playerBoard} {
+		_ = socket.SetReadDeadline(time.Now().Add(4 * time.Second))
+		if _, _, err = socket.ReadMessage(); !websocket.IsCloseError(err, websocket.ClosePolicyViolation) {
+			t.Fatalf("revoked %s stayed open: %v", name, err)
+		}
 	}
 }
 

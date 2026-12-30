@@ -146,21 +146,19 @@ fn group(
 
 fn directory(model: game.Model, games: lobby.Model) -> Element(lobby.Msg) {
   let can_join = game.allowed(model, "join")
-  case model.auth, game.allowed(model, "live"), games.rows {
-    session.Pending, _, _ -> element.none()
-    _, False, _ -> ui.help_text("Your role does not allow access to games.")
-    _, True, None ->
+  case games.rows {
+    None ->
       case games.error {
         "" -> ui.loading("Loading your games…", ui.ColorTeal)
         _ -> element.none()
       }
-    session.Authenticated(_), _, Some([]) ->
+    Some([]) ->
       ui.help_text(case game.allowed(model, "create") {
         True ->
           "No games or invitations yet. Start a game and choose a member or share a private link."
         False -> "No games or invitations yet."
       })
-    _, _, Some(rows) -> {
+    Some(rows) -> {
       let #(invites, joined) =
         list.partition(rows, fn(row) { row.status == "invitation" })
       let #(now, later) =
@@ -168,11 +166,6 @@ fn directory(model: game.Model, games: lobby.Model) -> Element(lobby.Msg) {
           row.status == "turn" || row.status == "rematch"
         })
       h.div([], [
-        case rows, game.allowed(model, "create") {
-          [_, _, _, ..], True ->
-            ui.button_link("New game", "/games/hnefatafl", ui.ColorTeal, False)
-          _, _ -> element.none()
-        },
         group("Invitations", invites, games, can_join),
         group("Your games", list.append(now, later), games, can_join),
       ])
@@ -189,11 +182,12 @@ pub fn games(
 ) -> Element(msg) {
   h.div([], [
     ui.page_header("Games", None),
-    case model.auth {
-      session.Unauthenticated ->
+    case model.auth, lobby.can_list(model.auth) {
+      session.Pending, _ -> element.none()
+      session.Unauthenticated, _ ->
         h.div([a.class("flex flex-wrap gap-3 justify-between items-center")], [
           ui.help_text(
-            "Play by link as a guest. Sign in to invite members and play across devices.",
+            "Sign in to create a game or see your invitations. Guests can join or watch with a private link.",
           ),
           ui.button_on_click(
             "Sign In",
@@ -202,13 +196,16 @@ pub fn games(
             sign_in,
           ),
         ])
-      _ -> element.none()
+      _, False -> ui.help_text("Your role does not allow access to games.")
+      _, True ->
+        element.fragment([
+          case games.error {
+            "" -> element.none()
+            reason -> ui.notice(reason, ui.ColorOrange, False, None)
+          },
+          element.map(directory(model, games), wrap),
+        ])
     },
-    case games.error {
-      "" -> element.none()
-      reason -> ui.notice(reason, ui.ColorOrange, False, None)
-    },
-    element.map(directory(model, games), wrap),
   ])
 }
 
@@ -329,13 +326,9 @@ fn member_field(model: game.Model) -> Element(game.Msg) {
 }
 
 fn create_game(model: game.Model) -> Element(game.Msg) {
-  let can_create = game.allowed(model, "create")
   ui.action_form(game.Create, [
     h.div([a.class("grid gap-3")], [
-      case game.can_invite(model) {
-        True -> member_field(model)
-        False -> element.none()
-      },
+      member_field(model),
       ui.submit(
         case model.pending, string.trim(model.username) {
           True, _ -> "Creating…"
@@ -343,19 +336,14 @@ fn create_game(model: game.Model) -> Element(game.Msg) {
           False, _ -> "Create and invite"
         },
         ui.ColorTeal,
-        case model.pending, can_create {
-          True, _ -> ui.ButtonStatePending
-          _, False -> ui.ButtonStateDisabled
-          _, True -> ui.ButtonStateNormal
+        case model.pending {
+          True -> ui.ButtonStatePending
+          False -> ui.ButtonStateNormal
         },
       ),
-      ui.help_text(case can_create, game.can_invite(model) {
-        False, _ -> "Your role cannot create games."
-        _, True ->
-          "Choose a member to reserve their seat, or share a player link after creating the game."
-        _, False ->
-          "Share the player link with a friend. Your seat stays in this browser."
-      }),
+      ui.help_text(
+        "Choose a member to reserve their seat, or share a player link after creating the game.",
+      ),
     ]),
   ])
 }
@@ -425,7 +413,6 @@ fn setup(model: game.Model) -> Element(game.Msg) {
           side_button("attackers", "Surround the king", model),
         ]),
         create_game(model),
-        sign_in(model),
         notice(model),
       ]
       _, True -> [
@@ -1000,15 +987,24 @@ pub fn view(
   chat: Option(Element(msg)),
   unread: Int,
 ) -> Element(msg) {
-  case game.can_open(model) {
-    True -> room_view(model, map, chat, unread)
-    False ->
+  case model.id, model.auth, game.can_open(model), game.can_invite(model) {
+    "", session.Unauthenticated, _, _ ->
+      ui.sign_in_required("create a Hnefatafl game", map(game.SignIn))
+    _, _, False, _ ->
       ui.error_state(
         ui.ErrorPermission,
         "Game access unavailable",
         "Your role does not allow this game view.",
         None,
       )
+    "", _, _, False ->
+      ui.error_state(
+        ui.ErrorPermission,
+        "Game creation unavailable",
+        "Your role cannot create games.",
+        None,
+      )
+    _, _, _, _ -> room_view(model, map, chat, unread)
   }
 }
 
@@ -1068,9 +1064,13 @@ fn room_view(
         id ->
           h.div([a.class("flex flex-col items-end gap-2")], [
             ui.status_badge("Room " <> id, ui.ColorNeutral),
-            h.a([a.href("/games/hnefatafl"), a.class("hf-link text-sm")], [
-              text("New game"),
-            ]),
+            case game.can_invite(model) {
+              True ->
+                h.a([a.href("/games/hnefatafl"), a.class("hf-link text-sm")], [
+                  text("New game"),
+                ])
+              False -> element.none()
+            },
           ])
       },
     ),

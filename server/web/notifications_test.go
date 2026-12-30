@@ -240,26 +240,26 @@ func TestHnefataflTurnNotifications(t *testing.T) {
 
 func TestHnefataflGuestSeatNotifications(t *testing.T) {
 	srv, sent, alice, bob, signIn := notificationSite(t)
-	_ = bob
 	host, other, account := guest(t, srv), guest(t, srv), guest(t, srv)
+	signIn(host, bob)
 	signIn(account, alice)
 	account.notifications(t, alice, "PUT", `{"topic":"alice-topic","enabled":true}`, 200)
 	host.post(t, "create", `{"side":"defenders","user_id":"alice"}`, 400)
 	var room struct{ ID string }
-	if err := json.Unmarshal([]byte(host.post(t, "create", `{"side":"defenders"}`, 200)), &room); err != nil {
+	if err := json.Unmarshal([]byte(host.post(t, "create", `{"side":"attackers"}`, 200)), &room); err != nil {
 		t.Fatal(err)
 	}
 	id := room.ID
 	start := readGame(t, host.connect(t, id))
 	other.post(t, id+"/join", `{"token":"`+start.Invite+`"}`, 200)
-	signIn(host, alice)
+	signIn(other, alice)
 	// A signed-in move can link an old guest seat, but a second browser
 	// signed into the same account still has no right to move.
 	move := `{"from":"E3","to":"D3","command_id":"1","expected_move":0}`
 	account.post(t, id+"/move", move, 403)
-	host.post(t, id+"/move", move, 200)
+	other.post(t, id+"/move", move, 200)
 	account.notifications(t, alice, "POST", "{}", 204)
 	nextPublication(t, sent, "alice-topic", "jst.dev")
-	other.post(t, id+"/move", `{"from":"E2","to":"C2","command_id":"2","expected_move":1}`, 200)
+	host.post(t, id+"/move", `{"from":"E2","to":"C2","command_id":"2","expected_move":1}`, 200)
 	nextPublication(t, sent, "alice-topic", "Hnefatafl")
 }

@@ -191,12 +191,17 @@ func TestReportedGameControls(t *testing.T) {
 	moderator, login := testBrowser(t, site)
 	admin, _ := login("johan-st")
 	player("POST", gamePath+"session", nil, "{}", 204)
-	w := player("POST", gamePath+"create", nil, `{"side":"defenders"}`, 200)
+	w := moderator("POST", gamePath+"create", admin, `{"side":"defenders"}`, 200)
 	var room struct{ ID string }
 	if json.Unmarshal(w.Body.Bytes(), &room) != nil || room.ID == "" {
 		t.Fatal("no room")
 	}
 	path := gamePath + room.ID + "/"
+	srv := httptest.NewServer(site.handler)
+	defer srv.Close()
+	host := signedInGameBrowser(t, srv, admin)
+	invite := readGame(t, host.connect(t, room.ID)).Invite
+	player("POST", path+"join", nil, `{"token":"`+invite+`"}`, 200)
 	player("POST", path+"close", nil, "{}", 403)
 	player("POST", path+"revoke_links", nil, "{}", 403)
 	moderator("POST", path+"close", admin, "{}", 409)

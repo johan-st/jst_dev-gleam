@@ -1,6 +1,28 @@
 # Hnefatafl
 
-Open [Games](http://127.0.0.1:8081/games) to see your invitations and rooms. Games that need your move or a rematch reply appear first. Sign in before creating or joining to resume on another device. Guest seats and older rooms still require the original browser cookie. A previous notification address never grants a seat.
+Sign in and open [Games](http://127.0.0.1:8081/games) to create a room or see your account’s invitations and rooms. Games that need your move or a rematch reply appear first.
+
+Guests can join or spectate through a private link. After admission, save the room URL and open it in the original browser to resume. Guest seats never appear in the account list. To resume an older game you hosted as a guest, sign in using the original browser. A previous notification address never grants a seat.
+
+## Endpoint access
+
+Paths are relative to `/api/games/hnefatafl/`. Permission names below omit the `hnefatafl.` prefix. Signed-in accounts always use their own grants.
+
+| Method and path | Required access |
+| --- | --- |
+| POST `session` | Establishes or migrates a browser cookie. Grants no room access. |
+| GET `mine` | Account with `live`. Only its own seats and incoming invitations. |
+| GET `members` | Account with `create` and `live`. Only eligible opponents. |
+| POST `create` | Account with `create`. Addressing a member also requires `live`. |
+| POST `{id}/invite`, `{id}/withdraw` | Signed-in host with `create`. Sending requires `live`. Withdrawal requires the sender and current invitation version. |
+| POST `{id}/accept`, `{id}/decline` | Addressed account with `join` and the current invitation version. |
+| POST `{id}/join` | `join` and a valid player link. A reservation blocks link claims. |
+| POST `{id}/watch` | `watch` and a valid spectator link. |
+| GET `{id}/live` including replay | `live` and a player seat, or `live` and `watch` with spectator admission. |
+| POST `{id}/move`, `{id}/rematch`, `{id}/report` | Player seat and respectively `move`, `rematch` or `live`. |
+| POST `{id}/close`, `{id}/revoke_links` | Account with `close` or `revoke_links` respectively. Closing requires a report. |
+
+Game chat checks the same room access as the live board, plus `chat.read` and, for posting, `chat.send`.
 
 ## Invite a player
 
@@ -85,3 +107,15 @@ The existing config loader expects the NATS variables even in local mode. The lo
 ## Checks
 
 From `server`, run `go test ./games/... ./convo/... ./web`. Integration tests use temporary storage, in-process NATS, and loopback HTTP. From `jst_lustre`, run `gleam check` and `gleam test`.
+
+For browser verification with Chrome installed, run the following from the repository root in PowerShell. The test starts an isolated server, creates two accounts through the invitation API and checks private links, play, chat, cross-tab logout, account switching and live revocation. No production credentials or network mocks are used.
+
+```powershell
+Set-Location jst_lustre
+gleam run -m lustre/dev build --minify --tailwind-entry=./src/styles.css --outdir=./priv/static
+npm install --prefix build/browser-check --ignore-scripts playwright-core@1.66.1
+$env:NODE_PATH = (Resolve-Path build/browser-check/node_modules).Path
+$env:JST_GAME_E2E = (Resolve-Path priv/static).Path
+Set-Location ../server
+go test -count=1 -v ./web -run '^TestGameBrowser$'
+```

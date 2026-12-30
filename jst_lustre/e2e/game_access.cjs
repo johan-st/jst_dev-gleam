@@ -1,0 +1,210 @@
+// Run through TestGameBrowser. Only disposable accounts on the test server.
+const assert = require("node:assert/strict");
+const { chromium } = require("playwright-core");
+const baseURL = process.argv[2];
+assert.match(baseURL, /^http:\/\/127\.0\.0\.1:\d+$/);
+const api = "/api/games/hnefatafl/";
+const setup = "/games/hnefatafl";
+const password = "local-sample-only";
+const button = (p, name) => p.getByRole("button", { name, exact: true });
+const visible = (p, text) => p.getByText(text).first().waitFor();
+const absent = async (p, text) => assert.equal(await p.getByText(text).count(), 0, text);
+
+async function call(ctx, path, options = {}, expected = 200) {
+  const response = await ctx.request.fetch(path, options);
+  assert.equal(response.status(), expected, path);
+  return response;
+}
+
+async function post(ctx, path, data, expected = 200) {
+  return call(ctx, api + path, { method: "POST", data }, expected);
+}
+
+async function adminChange(admin, fields) {
+  const path = "/admin/users/data";
+  const { Revision } = await (await call(admin, path)).json();
+  return (await call(admin, path, {
+    method: "POST", form: { revision: Revision, ...fields },
+  })).json();
+}
+
+async function register(admin, username) {
+  const email = username + "@example.test";
+  const { Link } = await adminChange(admin, { op: "invite", role: "User", email });
+  await call(admin, "/join/accept", {
+    method: "POST", form: { username, password, email, token: Link.split("#")[1] },
+  });
+}
+
+async function login(p, username) {
+  await button(p, "Sign In").first().click();
+  await p.locator("input[type=text]:visible").first().fill(username);
+  await p.locator("input[type=password]").fill(password);
+  const response = p.waitForResponse(r => r.url() === baseURL + "/api/auth" && r.request().method() === "POST");
+  await p.keyboard.press("Enter");
+  const result = await response;
+  assert.equal(result.status(), 200);
+  const { subject } = await result.json();
+  assert.ok(subject);
+  assert.equal((await (await call(p, "/api/auth")).json()).subject, subject);
+  return subject;
+}
+
+async function logout(p) {
+  await p.locator("nav button").first().click();
+  await button(p, "Logout").click();
+  await visible(p, "Guests can join");
+  await call(p, "/api/auth", {}, 401);
+  await call(p, api + "mine", {}, 401);
+  await absent(p, "Your games");
+}
+
+async function create(p) {
+  await p.goto(setup);
+  await button(p, "Create private game").click();
+  await visible(p, "Waiting for opponent");
+  const room = p.url();
+  const id = new URL(room).pathname.split("/").pop();
+  assert.match(id, /^[A-Z2-7]{8}$/);
+  await p.getByText("Share", { exact: true }).click();
+  const join = await p.getByLabel("Player invite", { exact: true }).inputValue();
+  const watch = await p.getByLabel("Spectator link", { exact: true }).inputValue();
+  assert.ok(join.startsWith(room + "#join=") && watch.startsWith(room + "#watch="));
+  await p.keyboard.press("Escape");
+  return { room, id, join, watch };
+}
+
+async function play(p, id, from, to) {
+  await p.locator('button[aria-label^="' + from + ' "]').click();
+  const result = p.waitForResponse(r => r.url().endsWith(id + "/move"));
+  await button(p, to + " move here").click();
+  assert.equal((await result).status(), 200);
+}
+
+async function run(browser) {
+  const admin = await browser.newContext({ baseURL });
+  await call(admin, "/api/auth", { method: "POST", data: { username: "johan-st", password } });
+  await register(admin, "alice");
+  await register(admin, "bob");
+  const shared = await browser.newContext({ baseURL });
+  const lobby = await shared.newPage();
+  const board = await shared.newPage();
+  const guest = await browser.newPage({ baseURL, viewport: { width: 390, height: 844 } });
+  const viewer = await browser.newPage({ baseURL });
+  const errors = [];
+  let revoked = false;
+  let boardUpdates = 0;
+  board.on("websocket", socket => {
+    if (!socket.url().endsWith("/live") || !socket.url().includes(api)) return;
+    socket.on("framereceived", ({ payload }) => {
+      if (!JSON.parse(payload).history) return;
+      boardUpdates++;
+      if (revoked) errors.push("Board position delivered after role revocation");
+    });
+  });
+  for (const p of [lobby, board, guest, viewer]) {
+    p.setDefaultTimeout(7500);
+    p.on("pageerror", e => errors.push(e.message));
+  }
+  await lobby.goto("/games");
+  await visible(lobby, "Guests can join");
+  await absent(lobby, "Start a game");
+  await guest.goto(setup);
+  await visible(guest, "Sign in required");
+  await absent(guest, "Create private game");
+  await post(guest, "session", {}, 204);
+  await post(guest, "create", { side: "defenders" }, 403);
+  for (const path of ["mine", "members"]) await call(guest, api + path, {}, 401);
+  console.log("PASS guest setup, creation and private directories denied");
+
+  const alice = await login(lobby, "alice");
+  await visible(lobby, "No games or invitations");
+  const { room, id, join, watch } = await create(board);
+  await visible(lobby, id);
+  await guest.goto(room);
+  await visible(guest, "This game is private");
+  await post(guest, id + "/join", { token: watch.split("=")[1] }, 403);
+  await guest.goto(join);
+  await button(guest, "Join game").click();
+  await visible(guest, "Game log");
+  assert.equal(guest.url(), room);
+  await viewer.goto(watch);
+  await visible(viewer, "Game log");
+  assert.equal(viewer.url(), room);
+  await absent(viewer, "New game");
+  assert.equal(await guest.getByText("Share", { exact: true }).count(), 0);
+  const move = { from: "E3", to: "D3", round: 1, expected_move: 0, command_id: "denied" };
+  await post(viewer, id + "/move", move, 403);
+  await post(viewer, id + "/report", {}, 403);
+  await post(guest, "create", { side: "attackers" }, 403);
+  await play(board, id, "E3", "D3");
+  await guest.reload();
+  await play(guest, id, "E2", "C2");
+  await board.getByRole("tab", { name: /Chat/ }).click();
+  await board.getByLabel("Message", { exact: true }).fill("alice-private-chat");
+  await button(board, "Send").click();
+  await visible(board, "alice-private-chat");
+  await viewer.getByRole("tab", { name: /Chat/ }).click();
+  await visible(viewer, "alice-private-chat");
+  console.log("PASS private links, spectator restrictions, real moves, refresh and room chat");
+
+  await logout(lobby);
+  await absent(lobby, id);
+  await visible(board, "This game is private");
+  await absent(board, "alice-private-chat");
+  await post(board, id + "/move", move, 403);
+  const bob = await login(lobby, "bob");
+  assert.notEqual(bob, alice);
+  await visible(lobby, "No games or invitations");
+  await absent(lobby, id);
+  await board.reload();
+  await visible(board, "This game is private");
+  await absent(board, "alice-private-chat");
+  await post(board, id + "/move", move, 403);
+  const second = await create(board);
+  await visible(lobby, second.id);
+  await absent(lobby, id);
+  await logout(lobby);
+  await visible(board, "This game is private");
+  assert.equal(await login(lobby, "alice"), alice);
+  await visible(lobby, id);
+  await absent(lobby, second.id);
+  await board.goto(room);
+  await visible(board, "Game log");
+  console.log("PASS cross-tab logout and Alice → Bob → Alice in one browser profile");
+
+  await post(admin, id + "/revoke_links", {});
+  await visible(viewer, "This game is private");
+  await absent(viewer, "alice-private-chat");
+  await post(viewer, id + "/watch", { token: watch.split("=")[1] }, 403);
+  await play(board, id, "D3", "E3");
+  console.log("PASS live spectator and link revocation, players retained");
+
+  await board.getByRole("tab", { name: /Chat/ }).click();
+  await visible(board, "alice-private-chat");
+  assert.ok(boardUpdates > 0);
+  await adminChange(admin, { op: "assign", id: alice, role: "" });
+  revoked = true;
+  await play(guest, id, "C2", "B2");
+  await visible(board, "Game access unavailable");
+  await visible(lobby, "Your role does not allow access to games");
+  await absent(board, "alice-private-chat");
+  await absent(lobby, id);
+  await call(board, api + "mine", {}, 403);
+  await call(board, api + id + "/live", {}, 403);
+  await post(board, id + "/move", { ...move, expected_move: 4 }, 403);
+  await post(board, "create", { side: "attackers" }, 403);
+  await board.reload();
+  await visible(board, "Game access unavailable");
+  assert.deepEqual(errors, []);
+  console.log("PASS live role revocation, cached game/chat cleared, reads and writes denied after refresh");
+}
+
+(async () => {
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    await run(browser);
+  } finally {
+    await browser.close();
+  }
+})().catch(err => { console.error(err); process.exitCode = 1; });

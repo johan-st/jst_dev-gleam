@@ -97,7 +97,7 @@ func TestRealtimeSubscriptionsSharedWithGame(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(store.Close)
-	web, err := New(ctx, nc, "test-only-signing-key", jst_log.NewLogger("web", jst_log.DefaultSubjects()), store, false, 0, "8080", nil, testGameManagement(t, nc))
+	web, err := New(ctx, nc, dashboardTestSecret, jst_log.NewLogger("web", jst_log.DefaultSubjects()), store, false, 0, "8080", nil, testGameManagement(t, nc))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestRealtimeSubscriptionsSharedWithGame(t *testing.T) {
 			t.Fatal("missing shared clock update")
 		}
 	}
-	host, other := guest(t, srv), guest(t, srv)
+	host, other := gameHost(t, srv), guest(t, srv)
 	var room struct{ ID string }
 	if err := json.Unmarshal([]byte(host.post(t, "create", `{"side":"defenders"}`, 200)), &room); err != nil {
 		t.Fatal(err)

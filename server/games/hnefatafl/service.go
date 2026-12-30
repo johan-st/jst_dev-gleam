@@ -97,17 +97,17 @@ func matches(hash, other string) bool {
 }
 
 func (r room) view(req api.Request) api.Response {
-	if r.Terminated {
-		return api.Response{Error: "room closed"}
-	}
 	round := req.Round
 	if round == 0 {
 		round = r.round()
 	}
 	req.Principal = r.player(req)
 	role := r.role(req.Principal, round)
-	if role == "" && !r.Spectators[req.Principal] {
+	if req.UserID == "" && req.Principal == r.Creation.Player || role == "" && !r.Spectators[req.Principal] {
 		return api.Response{Error: "private game"}
+	}
+	if r.Terminated {
+		return api.Response{Error: "room closed"}
 	}
 	if req.RoleOnly {
 		if role == "" {
@@ -258,6 +258,12 @@ func (r room) seat(req api.Request) (event, string) {
 }
 
 func (r room) decide(op string, req api.Request) (event, string) {
+	if op == api.Create && (req.UserID == "" || req.Principal != api.Member(req.UserID)) {
+		return event{}, "private game"
+	}
+	if req.UserID == "" && (op == api.Close || op == api.RevokeLinks) {
+		return event{}, "private game"
+	}
 	if op == api.Join && req.Action == api.Invite || op == api.Create && req.Invitation != nil {
 		if req.UserID == "" || req.Invitation == nil || req.Invitation.ID == "" ||
 			req.Invitation.ID == req.UserID || req.Invitation.SenderID != req.UserID || req.Invitation.Name == "" {
@@ -280,10 +286,14 @@ func (r room) decide(op string, req api.Request) (event, string) {
 			WatchHash:  req.WatchHash,
 		}, ""
 	}
+	req.Principal = r.player(req)
+	// Legacy browser hosts must sign in before resuming their rooms.
+	if req.UserID == "" && req.Principal == r.Creation.Player {
+		return event{}, "private game"
+	}
 	if r.Terminated {
 		return event{}, "room closed"
 	}
-	req.Principal = r.player(req)
 	switch op {
 	case api.Join:
 		return r.seat(req)
