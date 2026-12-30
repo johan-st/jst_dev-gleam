@@ -130,7 +130,8 @@ only in the response that created it. The public redemption form submits to
 - Signed-out [Hnefatafl](../web/games.go) sessions use a root-issued guest grant containing only the six game actions. Each command binds the game session hash. The Actions tab lists guest access separately. Signed-in accounts always use their own grants. Removing an account's game rights does not ban that person from playing signed out.
 - The public link API still accepts anonymous creation, always with an empty owner. Only the server can set an account owner. Ownerless links cannot be edited or deleted via an account. List, get and redirect stay public.
 - Signed-out [chat sessions](../web/chat.go) get a separate Scion guest grant for requesting, reading, sending and closing their conversations. The browser's random session identifies its membership. Only a person with `chat.respond` can answer a request.
-- Article and revision reads and notifications allow guests. The [WebSocket bridge](../web/socket.go) carries public article, link and clock updates. Chat uses a separate socket. Drafts remain public. Who and Scion storage stay private.
+- Published articles and the public contact form allow guests. Drafts and article history require `articles.edit` or `articles.publish`. The [WebSocket bridge](../web/socket.go) filters article updates by that same audience. Chat uses a separate socket.
+- Personal notification settings and tests require both `profile.read` and `profile.edit` on your own account. Who keeps the topic private.
 
 Invitations are bearer links bound to an email string. Share them privately through a
 trusted channel. The app does not send mail or independently verify mailbox ownership.

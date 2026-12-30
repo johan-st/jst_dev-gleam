@@ -18,9 +18,10 @@ import (
 
 type UserRepoValue struct {
 	api.User
-	PasswordHash string `json:"passwordHash"`
-	Revision     uint64 `json:"revision"`
-	kvRevision   uint64
+	PasswordHash  string                       `json:"passwordHash"`
+	Revision      uint64                       `json:"revision"`
+	Notifications *api.NotificationPreferences `json:"notifications,omitempty"`
+	kvRevision    uint64
 }
 
 func (u UserRepoValue) Bytes() []byte {
@@ -77,7 +78,11 @@ func (ur *userRepo) Keys() (<-chan string, error) {
 }
 
 func (ur *userRepo) Get(key string) (UserRepoValue, error) {
-	entry, err := ur.kv.Get(ur.ctx, key)
+	return ur.get(ur.ctx, key)
+}
+
+func (ur *userRepo) get(ctx context.Context, key string) (UserRepoValue, error) {
+	entry, err := ur.kv.Get(ctx, key)
 	if err != nil {
 		return UserRepoValue{}, fmt.Errorf("get user: %w", err)
 	}
@@ -93,13 +98,17 @@ func (ur *userRepo) History(key string) ([]UserRepoValue, error) {
 	return ur.Repo.History(key)
 }
 func (ur *userRepo) Put(key string, value UserRepoValue) error {
+	return ur.put(ur.ctx, key, value)
+}
+
+func (ur *userRepo) put(ctx context.Context, key string, value UserRepoValue) error {
 	// A stale login, profile edit or permission update must never undo a
 	// password change made by another worker on the shared NATS account.
 	var err error
 	if value.kvRevision == 0 {
-		_, err = ur.kv.Create(ur.ctx, key, value.Bytes())
+		_, err = ur.kv.Create(ctx, key, value.Bytes())
 	} else {
-		_, err = ur.kv.Update(ur.ctx, key, value.Bytes(), value.kvRevision)
+		_, err = ur.kv.Update(ctx, key, value.Bytes(), value.kvRevision)
 	}
 	if err != nil {
 		return fmt.Errorf("save user: %w", err)

@@ -12,22 +12,24 @@ import (
 // the NATS subject used by this package
 var Subj = struct {
 	// users
-	UserGroup  string
-	UserCreate string
-	UserGet    string
-	UserUpdate string
-	UserDelete string
+	UserGroup         string
+	UserCreate        string
+	UserGet           string
+	UserUpdate        string
+	UserDelete        string
+	UserNotifications string
 	// auth
 	AuthGroup   string
 	AuthLogin   string
 	AuthRefresh string
 }{
 	// users
-	UserGroup:  "svc.who.users",
-	UserCreate: "create",
-	UserGet:    "get",
-	UserUpdate: "update",
-	UserDelete: "delete",
+	UserGroup:         "svc.who.users",
+	UserCreate:        "create",
+	UserGet:           "get",
+	UserUpdate:        "update",
+	UserDelete:        "delete",
+	UserNotifications: "notifications",
 	// auth
 	AuthGroup:   "svc.who.auth",
 	AuthLogin:   "login",
@@ -42,6 +44,22 @@ type User struct {
 	Username    string
 	Email       string
 	Permissions Permissions
+}
+
+// NotificationPreferences is private to the account and notification delivery.
+// Its revision advances independently of unrelated profile changes.
+type NotificationPreferences struct {
+	Revision uint64 `json:"revision"`
+	Topic    string `json:"topic"`
+	Enabled  bool   `json:"enabled"`
+}
+
+// NotificationRequest reads or replaces preferences. LookupOnly forbids
+// creating defaults on delivery or during migration checks.
+type NotificationRequest struct {
+	UserID     string                   `json:"user_id"`
+	Set        *NotificationPreferences `json:"set,omitempty"`
+	LookupOnly bool                     `json:"lookup_only,omitempty"`
 }
 
 type UserFullResponse struct {

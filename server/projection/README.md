@@ -35,7 +35,7 @@ The server works with hosted or embedded JetStream. Check stream and consumer qu
 | [Short links](../urlShort/projection.go) | KV_url_short | Latest value per ID | ID and short-code indexes |
 | [Chat](../convo/convo.go) | CHAT | Complete room metadata and expiring posts | Latest 50 posts per room |
 
-Hnefatafl uses the existing 128 MiB journal and a shared 64 MiB snapshot bucket. The bucket requires an additional stream. Check storage and subscription quotas before deployment. Notification destinations remain in the private ntfy bucket. Only account IDs are recorded for seat notifications. Replaying a game never sends a notification.
+Hnefatafl uses the existing 128 MiB journal and a shared 64 MiB snapshot bucket. The bucket requires an additional stream. Check storage and subscription quotas before deployment. Who stores private notification preferences on each account. Only account IDs are recorded for seat notifications. Replaying a game never sends a notification.
 
 Short links stay in the existing KV bucket. Check the largest records before deploying. The 1 KiB value limit includes JetStream concurrency headers. Near-limit legacy destinations can still redirect, but edits and access counts can fail until the record is shortened or the bucket limit is raised. Empty or ambiguous aliases cannot redirect. Owners can still repair the records by ID.
 

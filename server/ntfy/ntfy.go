@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nats.go/micro"
 
 	"jst_dev/server/jst_log"
@@ -19,11 +18,10 @@ import (
 	tracing "jst_dev/server/phos/api"
 )
 
-// Ntfy stores per-account preferences and publishes notifications to ntfy.sh.
+// Ntfy publishes notifications to ntfy.sh.
 type Ntfy struct {
-	nc     *nats.Conn
-	l      *jst_log.Logger
-	topics jetstream.KeyValue
+	nc *nats.Conn
+	l  *jst_log.Logger
 
 	// ntfy.sh configuration
 	ntfyServer string
@@ -53,26 +51,11 @@ func New(ctx context.Context, nc *nats.Conn, l *jst_log.Logger) (Ntfy, error) {
 	return NewWithConfig(ctx, nc, l, DefaultNtfyServer, "")
 }
 
-// NewWithConfig opens the shared preference store and configures the publisher.
+// NewWithConfig configures the publisher.
 func NewWithConfig(ctx context.Context, nc *nats.Conn, l *jst_log.Logger, ntfyServer, ntfyToken string) (Ntfy, error) {
 	if l == nil {
 		return Ntfy{}, fmt.Errorf("logger is required")
 	}
-	js, err := jetstream.New(nc)
-	if err != nil {
-		return Ntfy{}, fmt.Errorf("notification jetstream: %w", err)
-	}
-	topics, err := js.CreateOrUpdateKeyValue(ctx, jetstream.KeyValueConfig{
-		Bucket:      "ntfy",
-		MaxBytes:    8 << 20,
-		Description: "Private notification preferences by user ID",
-		Storage:     jetstream.FileStorage,
-		History:     1,
-	})
-	if err != nil {
-		return Ntfy{}, fmt.Errorf("notification preferences: %w", err)
-	}
-
 	// Create HTTP client with timeout
 	httpClient := &http.Client{
 		Timeout:       2 * time.Second,
@@ -85,7 +68,6 @@ func NewWithConfig(ctx context.Context, nc *nats.Conn, l *jst_log.Logger, ntfySe
 	return Ntfy{
 		nc:         nc,
 		l:          l,
-		topics:     topics,
 		ntfyServer: ntfyServer,
 		ntfyToken:  ntfyToken,
 		httpClient: httpClient,
@@ -114,9 +96,6 @@ func (n *Ntfy) Run(ctx context.Context) error {
 			n.l.Error("failed to stop ntfy service: %v", err)
 		}
 	}()
-	if err = ntfySvc.AddEndpoint("preferences", tracing.Handler(ctx, micro.ContextHandler(ctx, n.handlePreferences)), micro.WithEndpointSubject(api.SubjectPreferences)); err != nil {
-		return fmt.Errorf("add notification preferences endpoint: %w", err)
-	}
 	if err = ntfySvc.AddEndpoint("notify_user", tracing.Handler(ctx, micro.ContextHandler(ctx, n.handleNotification)), micro.WithEndpointSubject(api.SubjectUserNotification)); err != nil {
 		return fmt.Errorf("add personal notification endpoint: %w", err)
 	}
@@ -161,7 +140,7 @@ func (n *Ntfy) handleNotification(ctx context.Context, req micro.Request) {
 	topic := notification.NtfyTopic
 	if topic == "" {
 		prefs, err := n.lookup(ctx, notification.UserID)
-		if errors.Is(err, jetstream.ErrKeyNotFound) || (err == nil && !prefs.Enabled) {
+		if err == nil && !prefs.Enabled {
 			fail("409", "notifications are disabled")
 			return
 		}
@@ -172,7 +151,7 @@ func (n *Ntfy) handleNotification(ctx context.Context, req micro.Request) {
 		}
 		topic = prefs.Topic
 	}
-	if !validTopic(topic) {
+	if !api.ValidTopic(topic) {
 		fail("400", "invalid ntfy topic")
 		return
 	}

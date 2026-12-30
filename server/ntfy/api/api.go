@@ -5,24 +5,10 @@ import "time"
 
 const (
 	SubjectNotification = "ntfy.notification"
-	SubjectPreferences  = "ntfy.user.preferences"
 	// Older workers on ntfy.notification guess a public topic from the user ID.
 	// Keep personal sends away from them during a rolling update.
 	SubjectUserNotification = "ntfy.user.notification"
 )
-
-// Preferences holds one account's ntfy.sh destination and opt-in.
-type Preferences struct {
-	Revision uint64 `json:"revision"`
-	Topic    string `json:"topic"`
-	Enabled  bool   `json:"enabled"`
-}
-
-// PreferencesRequest reads the account's preferences unless Set is supplied.
-type PreferencesRequest struct {
-	UserID string       `json:"user_id"`
-	Set    *Preferences `json:"set,omitempty"`
-}
 
 // Notification targets a user by ID. Only site-owned destinations specify
 // NtfyTopic explicitly. Clients must never supply a destination for a send.

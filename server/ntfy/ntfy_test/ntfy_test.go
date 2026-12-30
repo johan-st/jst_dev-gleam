@@ -3,6 +3,7 @@ package ntfy_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,18 +20,14 @@ import (
 	"jst_dev/server/ntfy/api"
 )
 
-func TestPreferencesStorageLimit(t *testing.T) {
+func TestPublisherDoesNotCreatePreferenceStorage(t *testing.T) {
 	nc := setup(t, "http://localhost")
 	js, err := nc.JetStream()
 	if err != nil {
 		t.Fatal(err)
 	}
-	info, err := js.StreamInfo("KV_ntfy")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Config.MaxBytes != 8<<20 {
-		t.Fatalf("notification storage limit = %d, want 8 MiB", info.Config.MaxBytes)
+	if _, err := js.StreamInfo("KV_ntfy"); !errors.Is(err, nats.ErrStreamNotFound) {
+		t.Fatalf("unexpected notification bucket: %v", err)
 	}
 }
 
@@ -62,7 +59,8 @@ func TestNtfy(t *testing.T) {
 		CreatedAt: time.Now(),
 	}
 
-	for topic, want := range map[string]string{"jst_dev-test": "", "": "409", "../invalid": "400"} {
+	// This publisher has no Who responder. Fail closed on personal sends.
+	for topic, want := range map[string]string{"jst_dev-test": "", "": "500", "../invalid": "400"} {
 		notification.NtfyTopic = topic
 		req, err := json.Marshal(notification)
 		if err != nil {

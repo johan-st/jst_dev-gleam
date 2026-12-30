@@ -13,8 +13,9 @@ import (
 	"github.com/nats-io/nats.go/micro"
 
 	rights "jst_dev/server/access/api"
-	"jst_dev/server/ntfy/api"
+	ntfy "jst_dev/server/ntfy/api"
 	tracing "jst_dev/server/phos/api"
+	"jst_dev/server/who/api"
 )
 
 // Keep personal destinations separate from the public contact form. The
@@ -39,9 +40,9 @@ func handleProfileNotifications(nc *nats.Conn, check authorize) http.HandlerFunc
 			}
 		}
 
-		var prefs api.Preferences
-		subject := api.SubjectPreferences
-		var request any = api.PreferencesRequest{UserID: userID}
+		var prefs api.NotificationPreferences
+		subject := api.Subj.UserGroup + "." + api.Subj.UserNotifications
+		var request any = api.NotificationRequest{UserID: userID}
 		switch r.Method {
 		case http.MethodPut:
 			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
@@ -50,10 +51,10 @@ func handleProfileNotifications(nc *nats.Conn, check authorize) http.HandlerFunc
 				http.Error(w, "invalid preferences", http.StatusBadRequest)
 				return
 			}
-			request = api.PreferencesRequest{UserID: userID, Set: &prefs}
+			request = api.NotificationRequest{UserID: userID, Set: &prefs}
 		case http.MethodPost:
-			subject = api.SubjectUserNotification
-			request = api.Notification{
+			subject = ntfy.SubjectUserNotification
+			request = ntfy.Notification{
 				ID: uuid.NewString(), UserID: userID, Title: "jst.dev",
 				Message: "This is a test notification from jst.dev.", Category: "test",
 			}

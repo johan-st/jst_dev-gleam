@@ -24,18 +24,24 @@ The public `POST /api/notifications` form still contacts the site owner.
 
 ## NATS service
 
-The existing `ntfy` service owns the file-backed JetStream KV bucket `ntfy`, keyed by account ID. The bucket is private to the server. First reads use an atomic create so concurrent workers agree on the default topic. Sending never creates a preference.
+Who stores an optional private `notifications` field on the account in `who_users`. The first profile visit initializes a disabled topic with an account revision check. The preference revision protects against stale tabs and advances only on a preference write. Delivery only reads settings. Ordinary profile, directory and JWT responses omit them.
 
-Use the types in [ntfy/api](api/api.go).
+Use [who/api](../who/api/api.go) for settings and [ntfy/api](api/api.go) for delivery.
 
 | Subject | Payload | Behavior |
 | --- | --- | --- |
-| `ntfy.user.preferences` | `PreferencesRequest` | Read or replace the account's `Preferences`. |
+| `svc.who.users.notifications` | `NotificationRequest` | Read or replace the account's private settings. LookupOnly never creates defaults. |
 | `ntfy.user.notification` | `Notification` with `UserID` and no explicit topic | Resolve the enabled topic at delivery time. Missing or disabled settings suppress the send. |
 | `ntfy.notification` | `Notification` | Existing site sends with an explicit destination. |
 
 [Hnefatafl](../games/hnefatafl/README.md#turn-notifications) publishes one-way turn alerts. For interactive tests the gateway uses NATS request/reply and checks service errors. Personal sends go to public topics without credentials. The optional `NTFY_TOKEN` applies only to explicit site destinations. Keep private data, invite tokens and login links out of messages.
 
+## Migrating older installations
+
+From `server`, run `go run ./cmd/notifications-migrate -server <url> -creds <path>` for a read-only plan. Pause legacy preference writes, then use `-mode apply` to copy settings. The command keeps the original topic, opt-in and acknowledged revision. It refuses to overwrite different settings or create missing accounts.
+
+After all workers use Who, run `-mode verify`. This checks the old bucket, account records and live read-only delivery lookup. Retire the old bucket only after successful verification. An older worker can recreate the bucket or drop the new account field on a profile update.
+
 ## Verification
 
-Run `go test ./ntfy/... ./web` from `server` and `gleam test` from `jst_lustre`. The notification tests use a local HTTP stand-in for ntfy.sh.
+Run `go test ./cmd/notifications-migrate ./who/... ./ntfy/... ./web` from `server` and `gleam test` from `jst_lustre`. The notification tests use a local HTTP stand-in for ntfy.sh.

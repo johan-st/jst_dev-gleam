@@ -9,17 +9,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
-	"regexp"
 
 	"jst_dev/server/jst_log"
 	"jst_dev/server/ntfy"
-	"jst_dev/server/ntfy/api"
+	ntfyAPI "jst_dev/server/ntfy/api"
+	"jst_dev/server/who/api"
 )
 
 type publication struct{ topic, title, body, click string }
@@ -63,7 +64,7 @@ func notificationSite(t *testing.T) (*httptest.Server, <-chan publication, strin
 	})
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		_, err := nc.Request(api.SubjectUserNotification, []byte("{}"), time.Second)
+		_, err := nc.Request(ntfyAPI.SubjectUserNotification, []byte("{}"), time.Second)
 		if err == nil {
 			break
 		}
@@ -98,7 +99,7 @@ func notificationSite(t *testing.T) (*httptest.Server, <-chan publication, strin
 	return srv, sent, alice, bob, signIn
 }
 
-func (b browser) notifications(t *testing.T, id, method, body string, want int) api.Preferences {
+func (b browser) notifications(t *testing.T, id, method, body string, want int) api.NotificationPreferences {
 	t.Helper()
 	if method == "PUT" && want == 200 {
 		current := b.notifications(t, id, "GET", "", 200)
@@ -121,7 +122,7 @@ func (b browser) notifications(t *testing.T, id, method, body string, want int) 
 	if resp.StatusCode != want || resp.Header.Get("Cache-Control") != "no-store" {
 		t.Fatalf("%s notifications for %s returned %d, want %d and no-store", method, id, resp.StatusCode, want)
 	}
-	var result api.Preferences
+	var result api.NotificationPreferences
 	if want == http.StatusOK {
 		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 			t.Fatal(err)

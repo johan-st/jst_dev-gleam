@@ -118,6 +118,10 @@ func (w *Who) Run(ctx context.Context) error {
 		return fmt.Errorf("add users endpoint (user_delete): %w", err)
 	}
 
+	if err = userSvcGroup.AddEndpoint("notification_preferences", tracing.Handler(ctx, micro.ContextHandler(ctx, w.handleNotifications)), micro.WithEndpointSubject(api.Subj.UserNotifications)); err != nil {
+		return fmt.Errorf("add notification preferences endpoint: %w", err)
+	}
+
 	// ----------- Auth -----------
 	authSvcGroup := whoSvc.AddGroup(api.Subj.AuthGroup, micro.WithGroupQueueGroup(api.Subj.AuthGroup))
 	if err = authSvcGroup.AddEndpoint("auth_login", tracing.Handler(ctx, w.handleAuth()), micro.WithEndpointSubject(api.Subj.AuthLogin)); err != nil {
