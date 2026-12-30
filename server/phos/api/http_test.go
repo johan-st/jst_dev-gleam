@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gorilla/websocket"
 	"github.com/johan-st/phos"
 )
 
@@ -65,5 +66,37 @@ func TestHTTPBypass(t *testing.T) {
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/api//article/private", nil))
 	if w.Code != http.StatusTemporaryRedirect || w.Header().Get("Location") != "/api/article/private" || len(spans) > 1 || (len(spans) == 1 && spans[0].Name != "GET /api/article/{id}") {
 		t.Fatalf("unexpected redirect trace: %+v", spans)
+	}
+}
+
+func TestHTTPGameDirectoryUpgrade(t *testing.T) {
+	var spans recorder
+	mux := http.NewServeMux()
+	const path = "/api/games/hnefatafl/mine"
+	var upgrader websocket.Upgrader
+	mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
+		if w.Header().Get("X-Trace-Id") != "" {
+			t.Error("upgraded connection traced as a finite request")
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Errorf("upgrade: %v", err)
+			return
+		}
+		defer conn.Close()
+		if err := conn.WriteJSON([]string{}); err != nil {
+			t.Errorf("snapshot: %v", err)
+		}
+	})
+	server := httptest.NewServer(HTTP(WithExporter(t.Context(), &spans), mux, mux))
+	defer server.Close()
+	conn, _, err := websocket.DefaultDialer.DialContext(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http")+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	var rows []string
+	if err := conn.ReadJSON(&rows); err != nil || rows == nil {
+		t.Fatalf("expected initial directory: %v", err)
 	}
 }

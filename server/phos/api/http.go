@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/gorilla/websocket"
 	"github.com/johan-st/phos"
 )
 
@@ -60,6 +61,11 @@ func HTTP(ctx context.Context, mux *http.ServeMux, next http.Handler) http.Handl
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The WebSocket upgrader requires http.Hijacker on the writer itself.
+		if r.Method == http.MethodGet && websocket.IsWebSocketUpgrade(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		_, pattern := mux.Handler(r)
 		// A ServeMux redirect may return a path instead of a pattern.
 		_, route, ok := strings.Cut(pattern, " ")
