@@ -212,6 +212,9 @@ func checkOfflineUpgrade(t *testing.T, withGuests, withChat bool) {
 		t.Fatal("upgrade lost authority, widened another role, or wrote twice")
 	}
 
+	if err := live.Accept(ctx, secret, "different@example.test", nil); !errors.Is(err, api.ErrInvite) {
+		t.Fatal("legacy link accepted a different email", err)
+	}
 	var redeemed string
 	check(t, live.Accept(ctx, secret, invitation.Email, func(subject, issuer string) (func() error, error) {
 		redeemed = subject
@@ -237,7 +240,7 @@ func TestRetireScopedTemplates(t *testing.T) {
 	check(t, s.AddRole(ctx, id, 1, custom))
 	check(t, s.Assign(ctx, id, 2, staff, custom.Name))
 	check(t, s.Assign(ctx, id, 3, member, "User"))
-	token, err := s.Invite(ctx, id, 4, "existing@example.test", custom.Name)
+	token, err := s.Invite(ctx, id, 4, "existing-01", custom.Name)
 	check(t, err)
 	tx, err := s.read(ctx)
 	check(t, err)

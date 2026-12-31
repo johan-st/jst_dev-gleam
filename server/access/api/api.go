@@ -46,10 +46,12 @@ const (
 )
 
 var (
-	ErrDenied   = errors.New("insufficient authority")
-	ErrInvalid  = errors.New("invalid or conflicting request")
-	ErrInvite   = errors.New("invitation unavailable")
-	ErrConflict = errors.New("access changed, reload and retry")
+	ErrDenied            = errors.New("insufficient authority")
+	ErrInvalid           = errors.New("invalid or conflicting request")
+	ErrInvite            = errors.New("invitation unavailable")
+	ErrInvitationID      = errors.New("invalid invitation ID")
+	ErrInvitationIDTaken = errors.New("invitation ID already in use")
+	ErrConflict          = errors.New("access changed, reload and retry")
 )
 
 // Role is an immutable template. Only a signed Scion grant conveys authority.
@@ -62,8 +64,12 @@ type Role struct {
 
 // Invitation is safe to list. The one-time link is returned separately.
 type Invitation struct {
-	ID, Email, Role, Issuer string
-	Expires                 int64
+	ID, Role, Issuer string
+	// Reference is the inviter's private label. ID is the internal revocation key.
+	Reference string `json:",omitempty"`
+	// Email is set only on outstanding invitations issued before custom IDs.
+	Email   string `json:",omitempty"`
+	Expires int64
 }
 
 // Directory is the caller's view of assignments and pending invitations.
@@ -73,9 +79,11 @@ type Directory struct {
 	Roles    map[string]Role
 	Members  map[string]string
 	// Effective contains current grants by subject only on the actions screen.
-	Effective                  map[string]Role
-	Inactive, Custom           map[string]bool
-	Invitations                map[string]Invitation
+	Effective        map[string]Role
+	Inactive, Custom map[string]bool
+	Invitations      map[string]Invitation
+	// InvitationIDs maps account IDs to private references for the People view.
+	InvitationIDs              map[string]string
 	Actions, Delegations, Wide []string
 	GameGuests, ChatGuests     []string
 }

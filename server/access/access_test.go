@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -66,7 +67,7 @@ func TestBootstrap(t *testing.T) {
 		if err := s.Assign(ctx, id, 1, uuid.NewString(), old); !errors.Is(err, api.ErrInvalid) {
 			t.Fatal("retired role assignable", old, err)
 		}
-		if _, err := s.Invite(ctx, id, 1, "new@example.test", old); !errors.Is(err, api.ErrInvalid) {
+		if _, err := s.Invite(ctx, id, 1, "new-member", old); !errors.Is(err, api.ErrInvalid) {
 			t.Fatal("retired role offered", old, err)
 		}
 	}
@@ -121,7 +122,7 @@ func TestRolesAndRevocation(t *testing.T) {
 		slices.Contains(report.Effective[lead].Act, api.Edit) || !slices.Contains(report.Effective[lead].Delegate, api.Edit) {
 		t.Fatal("actions and delegations must be evaluated separately", report.Effective)
 	}
-	if _, err = s.Invite(ctx, lead, 4, "editor@example.test", "Team lead"); !errors.Is(err, api.ErrDenied) {
+	if _, err = s.Invite(ctx, lead, 4, "editor-01", "Team lead"); !errors.Is(err, api.ErrDenied) {
 		t.Fatal(err)
 	}
 	if _, err = s.Directory(ctx, writer); !errors.Is(err, api.ErrDenied) {
@@ -132,7 +133,7 @@ func TestRolesAndRevocation(t *testing.T) {
 	if !slices.Equal(p, ordinary) {
 		t.Fatal(p)
 	}
-	link, err := s.Invite(ctx, lead, 4, "writer@example.test", "User")
+	link, err := s.Invite(ctx, lead, 4, "writer-01", "User")
 	check(t, err)
 	check(t, s.Assign(ctx, id, 5, lead, "User"))
 	report, err = other.ActionDirectory(ctx, id)
@@ -168,17 +169,72 @@ func TestActionDirectoryPrivacy(t *testing.T) {
 	}
 }
 
+func TestInvitationID(t *testing.T) {
+	s, js, admin := fixture(t)
+	ctx := t.Context()
+	for _, invalid := range []string{"", "  ", "two\nlines", strings.Repeat("a", 65)} {
+		if _, err := s.Invite(ctx, admin, 1, invalid, "User"); !errors.Is(err, api.ErrInvitationID) {
+			t.Fatalf("invalid ID %q: %v", invalid, err)
+		}
+	}
+	token, err := s.Invite(ctx, admin, 1, "  Member-042  ", "User")
+	check(t, err)
+	other, err := Open(ctx, js, s.key)
+	check(t, err)
+	rejectDuplicate := func(revision uint64) {
+		t.Helper()
+		if _, err := other.Invite(ctx, admin, revision, "member-042", "User"); !errors.Is(err, api.ErrInvitationIDTaken) {
+			t.Fatal("duplicate reference", err)
+		}
+	}
+	rejectDuplicate(2)
+	_, err = other.Invite(ctx, admin, 2, "Member-043", "User")
+	check(t, err)
+	d, err := s.Directory(ctx, admin)
+	check(t, err)
+	if len(d.Invitations) != 2 || len(d.InvitationIDs) != 0 {
+		t.Fatal("expected two pending invitations")
+	}
+	for id, invitation := range d.Invitations {
+		if invitation.Email != "" || invitation.Reference == id || invitation.Reference == "" {
+			t.Fatal("incorrect pending invitation", invitation)
+		}
+	}
+	var member string
+	check(t, s.Accept(ctx, token, "chosen@example.test", func(id, issuer string) (func() error, error) {
+		member = id
+		return func() error { return nil }, nil
+	}))
+	rejectDuplicate(4)
+	check(t, other.Assign(ctx, admin, 4, member, ""))
+	rejectDuplicate(5)
+	d, err = s.ActionDirectory(ctx, admin)
+	check(t, err)
+	if d.InvitationIDs[member] != "Member-042" || len(d.Invitations) != 1 || d.Members[member] != "" {
+		t.Fatal("lost reference after removing role")
+	}
+	check(t, s.AddRole(ctx, admin, 5, api.Role{Name: "Reader", Act: []string{api.UserRead}}))
+	check(t, s.Assign(ctx, admin, 6, member, "Reader"))
+	d, err = other.Directory(ctx, member)
+	check(t, err)
+	if d.InvitationIDs[member] != "" {
+		t.Fatal("invitee can see their private reference")
+	}
+	d, err = other.Directory(ctx, admin)
+	check(t, err)
+	if d.InvitationIDs[member] != "Member-042" {
+		t.Fatal("lost reference after reassignment")
+	}
+}
+
 func TestSingleUse(t *testing.T) {
 	s, js, id := fixture(t)
 	ctx := t.Context()
 	other, err := Open(ctx, js, s.key)
 	check(t, err)
 	email := "viewer@example.test"
-	token, err := s.Invite(ctx, id, 1, email, "User")
+	token, err := s.Invite(ctx, id, 1, "viewer-01", "User")
 	check(t, err)
-	if err = s.Accept(ctx, token, "other@example.test", nil); !errors.Is(err, api.ErrInvite) {
-		t.Fatal(err)
-	}
 	var saved atomic.Int32
 	ready := make(chan struct{}, 2)
 	start := make(chan struct{})
@@ -188,7 +244,8 @@ func TestSingleUse(t *testing.T) {
 		<-start
 		return func() error { saved.Add(1); return nil }, nil
 	}
-	for _, a := range []*Store{s, other} {
+	for i, a := range []*Store{s, other} {
+		email := []string{"one@example.test", "two@example.test"}[i]
 		go func() { done <- a.Accept(ctx, token, email, prepare) }()
 	}
 	for range 2 {
@@ -216,7 +273,7 @@ func TestExpiredAndCancelled(t *testing.T) {
 	s, _, id := fixture(t)
 	ctx := context.Background()
 	email := "new@example.test"
-	link, err := s.Invite(ctx, id, 1, email, "User")
+	link, err := s.Invite(ctx, id, 1, "Fresh-01", "User")
 	check(t, err)
 	d, err := s.Directory(ctx, id)
 	check(t, err)
@@ -226,13 +283,15 @@ func TestExpiredAndCancelled(t *testing.T) {
 	if err = s.Accept(ctx, link, email, nil); !errors.Is(err, api.ErrInvite) {
 		t.Fatal(err)
 	}
-	link, err = s.Invite(ctx, id, 3, email, "User")
+	link, err = s.Invite(ctx, id, 3, "fresh-01", "User")
 	check(t, err)
 	now := time.Now().Add(24 * time.Hour)
 	s.now = func() time.Time { return now }
 	if err = s.Accept(ctx, link, email, nil); !errors.Is(err, api.ErrInvite) {
 		t.Fatal(err)
 	}
+	_, err = s.Invite(ctx, id, 4, "Fresh-01", "User")
+	check(t, err)
 	now = now.Add(-time.Hour)
 	if _, err = s.Permissions(ctx, id); err == nil {
 		t.Fatal("clock rollback accepted")
@@ -243,7 +302,7 @@ func TestFailedRegistrationDoesNotRetainGrant(t *testing.T) {
 	s, _, id := fixture(t)
 	ctx := t.Context()
 	email := "invite@example.test"
-	token, err := s.Invite(ctx, id, 1, email, "User")
+	token, err := s.Invite(ctx, id, 1, "member-failed", "User")
 	check(t, err)
 	failure := errors.New("Who write failed")
 	var account string
@@ -283,7 +342,7 @@ func TestTemplatesCannotEscalateOrChangeUnderAnInvite(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(t, s.AddRole(ctx, user, 3, api.Role{Name: "Copy editor", Act: []string{api.Edit}}))
-	_, err := s.Invite(ctx, user, 4, "editor@example.test", "Copy editor")
+	_, err := s.Invite(ctx, user, 4, "editor-01", "Copy editor")
 	check(t, err)
 	if err = s.RemoveRole(ctx, id, 5, "Copy editor"); !errors.Is(err, api.ErrInvalid) {
 		t.Fatal(err)

@@ -467,6 +467,7 @@ func handleUserGetByID(l *jst_log.Logger, nc *nats.Conn, check authorize) http.H
 	logger.Debug("ready")
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		privateDataHeaders(w)
 		var (
 			msg    *nats.Msg
 			err    error
@@ -527,9 +528,7 @@ func handleUserGetByID(l *jst_log.Logger, nc *nats.Conn, check authorize) http.H
 
 func handleUserUpdateByID(l *jst_log.Logger, nc *nats.Conn, check authorize) http.Handler {
 	type Req struct {
-		Username    string `json:"username,omitempty"`
-		Email       string `json:"email,omitempty"`
-		Unlisted    *bool  `json:"unlisted,omitempty"`
+		whoApi.ProfileChanges
 		Password    string `json:"password,omitempty"`
 		OldPassword string `json:"oldPassword,omitempty"`
 	}
@@ -539,6 +538,7 @@ func handleUserUpdateByID(l *jst_log.Logger, nc *nats.Conn, check authorize) htt
 	logger.Debug("ready")
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		privateDataHeaders(w)
 		var (
 			req    Req
 			err    error
@@ -568,13 +568,12 @@ func handleUserUpdateByID(l *jst_log.Logger, nc *nats.Conn, check authorize) htt
 			return
 		}
 
+		req.Normalize()
 		whoReq = whoApi.UserUpdateRequest{
-			ID:          id,
-			Username:    req.Username,
-			Email:       req.Email,
-			Unlisted:    req.Unlisted,
-			Password:    req.Password,
-			OldPassword: req.OldPassword,
+			ID:             id,
+			ProfileChanges: req.ProfileChanges,
+			Password:       req.Password,
+			OldPassword:    req.OldPassword,
 		}
 		reqBytes, err := json.Marshal(whoReq)
 		if err != nil {
@@ -584,7 +583,7 @@ func handleUserUpdateByID(l *jst_log.Logger, nc *nats.Conn, check authorize) htt
 		}
 
 		var actions []string
-		if req.Username != "" || req.Email != "" || req.Unlisted != nil {
+		if req.ProfileChanges != (whoApi.ProfileChanges{}) {
 			actions = append(actions, rights.ProfileEdit)
 		}
 		if req.Password != "" || req.OldPassword != "" {
@@ -622,12 +621,7 @@ func handleUserUpdateByID(l *jst_log.Logger, nc *nats.Conn, check authorize) htt
 			return
 		}
 		// A write-only grant must not implicitly read unchanged profile fields.
-		if req.Username == "" {
-			whoRes.Username = ""
-		}
-		if req.Email == "" {
-			whoRes.Email = ""
-		}
+		whoRes.ProfileChanges = req.ProfileChanges
 		respJson(w, whoRes, http.StatusOK)
 	})
 }

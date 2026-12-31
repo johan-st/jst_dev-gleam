@@ -25,6 +25,7 @@ func TestServiceBoundaries(t *testing.T) {
 	ctx, id := t.Context(), uuid.NewString()
 	save, err := m.Users.PrepareRegistration(ctx, id, whoAPI.UserCreateRequest{
 		Username: "visitor", Email: "visitor@example.test", Password: samplePassword,
+		FirstName: "Private", LastName: "Metadata", Birthday: "2000-01-03",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -62,10 +63,12 @@ func TestServiceBoundaries(t *testing.T) {
 	request("GET", profile, user, "", 200)
 	request("PUT", profile, user, `{"unlisted":true}`, 403)
 	request("PUT", profile, user, `{"username":"updated"}`, 403)
+	request("PUT", profile, user, `{"birthday":""}`, 403)
 	set("Editor of own profile", rights.ProfileEdit)
 	request("GET", profile, user, "", 403)
 	private := request("PUT", profile, user, `{"unlisted":true}`, 200)
-	if !strings.Contains(private.Body.String(), `"unlisted":true`) || strings.Contains(private.Body.String(), "visitor") {
+	if !strings.Contains(private.Body.String(), `"unlisted":true`) || strings.Contains(private.Body.String(), "visitor") ||
+		strings.Contains(private.Body.String(), "Private") || strings.Contains(private.Body.String(), "Metadata") || strings.Contains(private.Body.String(), "2000-01-03") {
 		t.Fatal("expected only the submitted preference")
 	}
 	password := `"oldPassword":"` + samplePassword + `","password":"replacement-password"`
@@ -77,6 +80,7 @@ func TestServiceBoundaries(t *testing.T) {
 	set("Password", rights.ProfilePassword)
 	request("PUT", profile, user, `{"unlisted":false,`+password+`}`, 403)
 	request("PUT", profile, user, `{"email":"changed@example.test",`+password+`}`, 403)
+	request("PUT", profile, user, `{"firstName":"New",`+password+`}`, 403)
 	request("PUT", profile, user, `{"oldPassword":"incorrect","password":"other-password"}`, 400)
 	w = request("PUT", profile, user, "{"+password+"}", 200)
 	if !strings.Contains(w.Body.String(), `"passwordChanged":true`) || strings.Contains(w.Body.String(), "updated") {

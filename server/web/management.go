@@ -26,6 +26,7 @@ import (
 // Only the data and live endpoints can return directory rows.
 type managementPage struct {
 	Subject, Tab, Notice, Problem, Link           string
+	IssuedInvitationID                            string `json:",omitempty"`
 	Revision                                      string
 	CanManage, CanInvite, CanDefine               bool
 	CanAssign, CanRevoke, CanDelete, CanReadRoles bool
@@ -39,11 +40,13 @@ type managementPage struct {
 }
 
 type personRow struct {
-	ID, Username, Email, Role   string
-	Admin, Inactive, Individual bool
+	ID, Username, Email, Role     string
+	FirstName, LastName, Birthday string
+	InvitationID                  string `json:",omitempty"`
+	Admin, Inactive, Individual   bool
 }
 
-type inviteRow struct{ ID, Email, Role, Expires string }
+type inviteRow struct{ ID, InvitationID, Email, Role, Expires string }
 
 type roleRow struct {
 	Name                string
@@ -127,13 +130,18 @@ func (m Management) serve(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, rights.ErrConflict):
 			status, p.Problem = 409, "Access changed while you were editing. Review the current settings and try again."
+		case errors.Is(err, rights.ErrInvitationID):
+			status, p.Problem = 400, "Enter an invitation ID of 1 to 64 printable characters."
+		case errors.Is(err, rights.ErrInvitationIDTaken):
+			status, p.Problem = 400, "This invitation ID is already in use. Choose another ID."
 		case errors.Is(err, rights.ErrInvalid):
-			status, p.Problem = 400, "Check the name, permissions or email. Duplicate entries and changes to roles in use are blocked."
+			status, p.Problem = 400, "Check the name and permissions. Duplicate entries and changes to roles in use are blocked."
 		case err != nil:
 			accessError(w, err)
 			return
 		case token != "":
 			p.Link = "/join#" + token
+			p.IssuedInvitationID = strings.TrimSpace(r.PostForm.Get("invitation_id"))
 			p.Tab = "invites"
 		default:
 			p.Notice = "Changes saved."
@@ -214,7 +222,11 @@ func (m Management) directory(r *http.Request, p *managementPage) error {
 		p.PeopleCount = len(accounts)
 		for _, u := range accounts {
 			name, assigned := d.Members[u.ID]
-			p.People = append(p.People, personRow{ID: u.ID, Username: u.Username, Email: u.Email, Role: name, Admin: u.ID == d.Admin, Inactive: d.Inactive[u.ID], Individual: assigned && name == "" && u.ID != d.Admin})
+			p.People = append(p.People, personRow{
+				ID: u.ID, Username: u.Username, Email: u.Email, Role: name, InvitationID: d.InvitationIDs[u.ID],
+				FirstName: u.FirstName, LastName: u.LastName, Birthday: u.Birthday,
+				Admin: u.ID == d.Admin, Inactive: d.Inactive[u.ID], Individual: assigned && name == "" && u.ID != d.Admin,
+			})
 			grants := d.Effective[u.ID]
 			if len(grants.Act)+len(grants.Delegate) > 0 {
 				p.Holders = append(p.Holders, holderRow{u.Username, grants.Act, grants.Delegate, grants.Wide})
@@ -224,7 +236,10 @@ func (m Management) directory(r *http.Request, p *managementPage) error {
 	if p.CanRevoke || p.CanInvite {
 		for _, id := range slices.Sorted(maps.Keys(d.Invitations)) {
 			i := d.Invitations[id]
-			p.Invites = append(p.Invites, inviteRow{id, i.Email, i.Role, time.Unix(i.Expires, 0).UTC().Format("2 Jan, 15:04 UTC")})
+			p.Invites = append(p.Invites, inviteRow{
+				ID: id, InvitationID: i.Reference, Email: i.Email, Role: i.Role,
+				Expires: time.Unix(i.Expires, 0).UTC().Format("2 Jan, 15:04 UTC"),
+			})
 		}
 	}
 	return ctx.Err()
@@ -425,16 +440,7 @@ func (m Management) change(ctx context.Context, actor string, r *http.Request) (
 		if err := check(rights.Invite); err != nil {
 			return "", err
 		}
-		users, err := m.Users.Accounts(ctx)
-		if err != nil {
-			return "", err
-		}
-		for _, u := range users {
-			if strings.EqualFold(u.Email, strings.TrimSpace(f.Get("email"))) {
-				return "", rights.ErrInvalid
-			}
-		}
-		return m.Grants.Invite(ctx, actor, revision, f.Get("email"), role)
+		return m.Grants.Invite(ctx, actor, revision, f.Get("invitation_id"), role)
 	case "cancel":
 		err := check(rights.RevokeInvite)
 		if err != nil {
@@ -454,17 +460,20 @@ func (m Management) join(ctx context.Context, w http.ResponseWriter, r *http.Req
 		if !m.Users.Active(ctx, issuer) {
 			return nil, rights.ErrInvite
 		}
-		return m.Users.PrepareRegistration(ctx, id, whoAPI.UserCreateRequest{Username: strings.TrimSpace(f.Get("username")), Email: email, Password: f.Get("password")})
+		return m.Users.PrepareRegistration(ctx, id, whoAPI.UserCreateRequest{
+			Username: f.Get("username"), Email: email, Password: f.Get("password"),
+			FirstName: f.Get("first_name"), LastName: f.Get("last_name"), Birthday: f.Get("birthday"),
+		})
 	})
 	switch {
 	case err == nil:
 		p.Notice = "Account created. You can now sign in."
 	case errors.Is(err, whoAPI.ErrRegistration):
-		status, p.Problem = 400, "Check your details or try another username. Reopen your invitation to try again."
+		status, p.Problem = 400, "Check your details. Your username and any email address you enter must be available. Reopen your invitation to try again."
 	case errors.Is(err, rights.ErrConflict):
 		status, p.Problem = 409, "Access changed. Reopen your invitation and try again."
 	case errors.Is(err, rights.ErrInvite):
-		status, p.Problem = 400, "This link is invalid, expired, already used or intended for a different email address."
+		status, p.Problem = 400, "This link is invalid, expired or already used. If you received an invitation for a specific email address, use that address."
 	default:
 		accessError(w, err)
 		return

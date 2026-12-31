@@ -195,7 +195,7 @@ func TestUserManagement(t *testing.T) {
 	}
 	request("POST", path+"?tab=roles", admin, "op=role&revision=1&role=Writer&act=article.create&delegate=phos.view", http.StatusOK)
 	request("POST", path, admin, "op=assign&revision=2&id="+id+"&role=User", 403)
-	w = request("POST", path+"?tab=invites", admin, "op=invite&revision=2&role=Writer&email=writer%40example.test", 200)
+	w = request("POST", path+"?tab=invites", admin, "op=invite&revision=2&role=Writer&invitation_id=writer-01", 200)
 	match := regexp.MustCompile(`/join#([A-Z2-7]+)`).FindStringSubmatch(w.Body.String())
 	if len(match) != 2 {
 		t.Fatal("new invitation missing")
@@ -321,17 +321,42 @@ func TestAccessModel(t *testing.T) {
 	if p.Problem == "" || p.Revision != "2" || len(p.Roles) != 2 {
 		t.Fatal("stale mutation did not return current directory")
 	}
-	p = read("POST", admin, "op=invite&revision=2&role=Recruiter&email=staff%40example.test", 200)
+	const create = "op=invite&revision=2&role=Recruiter"
+	p = read("POST", admin, create+"&email=staff%40example.test", 400)
+	if p.Problem == "" || p.Link != "" || p.Revision != "2" {
+		t.Fatal("created a link without an invitation ID")
+	}
+	p = read("POST", admin, create+"&invitation_id=+Staff-007+", 200)
 	token := strings.TrimPrefix(p.Link, "/join#")
-	if token == "" || len(p.Invites) != 1 || read("GET", admin, "", 200).Link != "" {
+	if token == "" || strings.Contains(p.Link, "Staff-007") || p.IssuedInvitationID != "Staff-007" ||
+		len(p.Invites) != 1 || p.Invites[0].InvitationID != "Staff-007" || p.Invites[0].Email != "" || read("GET", admin, "", 200).Link != "" {
 		t.Fatal("receipt missing or reused")
 	}
-	request("POST", "/join/accept", nil, url.Values{
-		"token": {token}, "email": {"staff@example.test"}, "username": {"staff"}, "password": {samplePassword},
-	}.Encode(), 200)
+	p = read("POST", admin, "op=invite&revision=3&role=User&invitation_id=STAFF-007", 400)
+	if p.Problem == "" || p.Link != "" || len(p.Invites) != 1 {
+		t.Fatal("duplicate ID issued a second link")
+	}
+	join := url.Values{
+		"token": {token}, "username": {"staff"}, "password": {samplePassword}, "invitation_id": {"forged"},
+	}
+	for _, email := range []string{"bad", "Test <a@example.test>", strings.Repeat("a", 250) + "@example.test", "JOHAN-ST@example.test"} {
+		join.Set("email", email)
+		w := request("POST", "/join/accept", nil, join.Encode(), 400)
+		if strings.Contains(w.Body.String(), "Staff-007") || strings.Contains(w.Body.String(), token) {
+			t.Fatal("private invitation data returned on error")
+		}
+	}
+	join.Set("email", " Staff+Chosen@Example.test ")
+	joined := request("POST", "/join/accept", nil, join.Encode(), 200)
+	if strings.Contains(joined.Body.String(), "Staff-007") || strings.Contains(joined.Body.String(), token) {
+		t.Fatal("private invitation data returned on signup")
+	}
 	staff, id := login("staff")
-	p = read("POST", admin, "op=invite&revision=4&role=User&email=other%40example.test", 200)
-	if len(p.Invites) != 1 || len(p.People) != 2 || p.PeopleCount != 2 {
+	p = read("POST", admin, "op=invite&revision=4&role=User&invitation_id=other-01", 200)
+	if len(p.Invites) != 1 || len(p.People) != 2 || p.PeopleCount != 2 ||
+		!slices.ContainsFunc(p.People, func(u personRow) bool {
+			return u.ID == id && u.Email == "staff+chosen@example.test" && u.InvitationID == "Staff-007"
+		}) {
 		t.Fatal("incomplete directory")
 	}
 	p = read("GET", staff, "", 200)
@@ -343,6 +368,83 @@ func TestAccessModel(t *testing.T) {
 	request("POST", path, staff, "op=role&role=Bad&revision=5&act=user.assign", 403)
 	read("POST", admin, "op=assign&revision=5&id="+id+"&role=", 200)
 	request("GET", path, staff, "", 403)
+}
+
+func TestInvitationTracksAccountAcrossProfileChanges(t *testing.T) {
+	site, _, _ := accessSite(t)
+	request, login := testBrowser(t, site)
+	admin, _ := login("johan-st")
+	const path = "/admin/users/data"
+	directory := func(method, body string) managementPage {
+		t.Helper()
+		w := request(method, path, admin, body, 200)
+		var page managementPage
+		if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+	invite := func(ref string) string {
+		t.Helper()
+		page := directory("POST", "op=invite&revision="+directory("GET", "").Revision+"&role=User&invitation_id="+ref)
+		return strings.TrimPrefix(page.Link, "/join#")
+	}
+	join := url.Values{"token": {invite("no-email-1")}, "password": {samplePassword}}
+	request("POST", "/join/accept", nil, join.Encode(), 400)
+	join.Set("username", "visitor1")
+	request("POST", "/join/accept", nil, join.Encode(), 200)
+	join.Set("token", invite("no-email-2"))
+	request("POST", "/join/accept", nil, join.Encode(), 400)
+	join.Set("username", "visitor2")
+	join.Set("first_name", "  Åsa ")
+	join.Set("last_name", "O'Neil")
+	for _, date := range []string{"2023-02-29", "2999-01-01", "12/31/2001"} {
+		join.Set("birthday", date)
+		request("POST", "/join/accept", nil, join.Encode(), 400)
+	}
+	join.Set("birthday", "2000-02-29")
+	request("POST", "/join/accept", nil, join.Encode(), 200)
+	user, id := login("visitor2")
+	profile := "/api/users/" + id
+	read := func() whoAPI.UserFullResponse {
+		t.Helper()
+		w := request("GET", profile, user, "", 200)
+		var u whoAPI.UserFullResponse
+		if json.Unmarshal(w.Body.Bytes(), &u) != nil || u.ID != id || strings.Contains(w.Body.String(), "no-email-2") {
+			t.Fatal("invalid or unfiltered profile")
+		}
+		return u
+	}
+	if u := read(); u.Email != "" || u.FirstName != "Åsa" || u.LastName != "O'Neil" || u.Birthday != "2000-02-29" {
+		t.Fatal("optional details lost", u)
+	}
+	for _, body := range []string{`{"username":""}`, `{"username":"VISITOR1"}`, `{"email":"bad"}`, `{"email":"JOHAN-ST@example.test"}`, `{"birthday":"2024-02-31"}`} {
+		request("PUT", profile, user, body, 400)
+	}
+	request("PUT", profile, user, `{"username":"renamed","email":"New@Example.test","firstName":"Kim","lastName":"Lee","birthday":"1998-06-02","invitation_id":"forged"}`, 200)
+	if _, changedID := login("renamed"); changedID != id {
+		t.Fatal("renaming changed the account ID")
+	}
+	if u := read(); u.Email != "new@example.test" || u.FirstName != "Kim" || u.LastName != "Lee" || u.Birthday != "1998-06-02" {
+		t.Fatal("edited profile lost", u)
+	}
+	request("PUT", profile, user, `{"email":"","firstName":"","lastName":"","birthday":""}`, 200)
+	request("PUT", profile, user, `{"unlisted":true}`, 200)
+	request("PUT", profile, user, `{"oldPassword":"`+samplePassword+`","password":"changed-local-password"}`, 200)
+	auth := request("POST", "/api/auth", nil, `{"username":"renamed","password":"changed-local-password"}`, 200)
+	var session whoAPI.AuthResponse
+	if json.Unmarshal(auth.Body.Bytes(), &session) != nil || session.Subject != id {
+		t.Fatal("password change lost account identity")
+	}
+	if u := read(); u.Username != "renamed" || u.Email != "" || u.FirstName != "" || u.LastName != "" || u.Birthday != "" || !u.Unlisted {
+		t.Fatal("cleared profile not saved", u)
+	}
+	page := directory("GET", "")
+	if !slices.ContainsFunc(page.People, func(u personRow) bool {
+		return u.ID == id && u.Username == "renamed" && u.InvitationID == "no-email-2"
+	}) {
+		t.Fatal("lost original invitation ID after profile changes")
+	}
 }
 
 func TestPrivateAccessStream(t *testing.T) {

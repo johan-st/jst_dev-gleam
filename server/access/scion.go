@@ -64,7 +64,9 @@ type state struct {
 	Roles     map[string]api.Role
 	Members   map[string]assignment
 	Invites   map[string]invite
-	Revision  uint64
+	// Retain the invitation reference even if the account loses its last role.
+	InvitationIDs map[string]string `json:",omitempty"`
+	Revision      uint64
 }
 
 // A transaction is private to one request. Publish only after all steps pass.

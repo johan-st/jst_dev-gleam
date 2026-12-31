@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -83,24 +82,35 @@ func (w *Who) Active(ctx context.Context, id string) bool {
 	return json.Unmarshal(entry.Value(), &u) == nil && u.ID == id
 }
 
-var usernamePattern = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]{1,39}$")
+// Check the shared directory, including unlisted accounts. Empty addresses
+// belong to no one and may be omitted on any number of accounts.
+func (w *Who) checkIdentity(ctx context.Context, exceptID, username, email string) error {
+	users, err := w.Accounts(ctx)
+	if err != nil {
+		return err
+	}
+	for _, u := range users {
+		if u.ID == exceptID {
+			continue
+		}
+		if (email != "" && strings.EqualFold(u.Email, email)) || (username != "" && strings.EqualFold(u.Username, username)) {
+			return api.ErrRegistration
+		}
+	}
+	return nil
+}
 
 // PrepareRegistration validates and hashes without creating a login. The new
 // ID comes from the invitation transaction, never the submitted form.
 func (w *Who) PrepareRegistration(ctx context.Context, id string, req api.UserCreateRequest) (func() error, error) {
-	if req.Validate() != nil || !usernamePattern.MatchString(req.Username) || len(req.Password) < 12 || len(req.Password) > 256 {
+	req.Normalize()
+	if req.Validate() != nil || len(req.Password) < 12 || len(req.Password) > 256 {
 		return nil, api.ErrRegistration
 	}
-	users, err := w.Accounts(ctx)
-	if err != nil {
+	if err := w.checkIdentity(ctx, "", req.Username, req.Email); err != nil {
 		return nil, err
 	}
-	for _, u := range users {
-		if strings.EqualFold(u.Email, req.Email) || strings.EqualFold(u.Username, req.Username) {
-			return nil, api.ErrRegistration
-		}
-	}
-	user, err := w.prepareUser(id, req.Username, req.Email, req.Password)
+	user, err := w.prepareUser(id, req)
 	if err != nil {
 		return nil, err
 	}

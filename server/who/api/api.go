@@ -4,7 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"net/mail"
+	"regexp"
 	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/golang-jwt/jwt"
 )
@@ -44,6 +48,9 @@ type User struct {
 	Revision    uint64
 	Username    string
 	Email       string
+	FirstName   string `json:"firstName,omitempty"`
+	LastName    string `json:"lastName,omitempty"`
+	Birthday    string `json:"birthday,omitempty"`
 	Permissions Permissions
 }
 
@@ -68,6 +75,9 @@ type UserFullResponse struct {
 	Revision    uint64      `json:"revision"`
 	Username    string      `json:"username"`
 	Email       string      `json:"email"`
+	FirstName   string      `json:"firstName,omitempty"`
+	LastName    string      `json:"lastName,omitempty"`
+	Birthday    string      `json:"birthday,omitempty"`
 	Unlisted    bool        `json:"unlisted"`
 	Permissions Permissions `json:"permissions"`
 }
@@ -76,29 +86,55 @@ type UserFullResponse struct {
 var ErrRegistration = errors.New("invalid or unavailable registration details")
 
 type UserCreateRequest struct {
-	Username string `json:"username"`
-	Email    string `json:"email"`
-	Password string `json:"password"`
+	Username  string `json:"username"`
+	Email     string `json:"email"`
+	FirstName string `json:"firstName,omitempty"`
+	LastName  string `json:"lastName,omitempty"`
+	Birthday  string `json:"birthday,omitempty"`
+	Password  string `json:"password"`
 }
 
-func (u UserCreateRequest) Validate() error {
-	if u.Username == "" {
-		return fmt.Errorf("username is required")
+var usernamePattern = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]{1,39}$")
+
+// Normalize keeps the same account values for invitation and service signups.
+func (u *UserCreateRequest) Normalize() {
+	u.Username = strings.TrimSpace(u.Username)
+	u.Email = strings.ToLower(strings.TrimSpace(u.Email))
+	u.FirstName = strings.TrimSpace(u.FirstName)
+	u.LastName = strings.TrimSpace(u.LastName)
+	u.Birthday = strings.TrimSpace(u.Birthday)
+}
+
+func validateDetails(email, firstName, lastName, birthday string) error {
+	if email != "" {
+		addr, err := mail.ParseAddress(email)
+		if err != nil || len(email) > 254 || addr.Address != email {
+			return errors.New("invalid email address")
+		}
 	}
-	if u.Email == "" {
-		return fmt.Errorf("email is required")
+	for _, name := range []string{firstName, lastName} {
+		if utf8.RuneCountInString(name) > 100 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+			return errors.New("invalid name")
+		}
+	}
+	if birthday != "" {
+		date, err := time.Parse(time.DateOnly, birthday)
+		if err != nil || date.Year() < 1 || date.After(time.Now()) {
+			return errors.New("invalid birthday")
+		}
+	}
+	return nil
+}
+
+// Validate requires login credentials even when all personal details are blank.
+func (u UserCreateRequest) Validate() error {
+	if !usernamePattern.MatchString(u.Username) {
+		return errors.New("invalid username")
 	}
 	if u.Password == "" {
-		return fmt.Errorf("password is required")
+		return errors.New("password is required")
 	}
-
-	email := strings.TrimSpace(u.Email)
-	_, err := mail.ParseAddress(email)
-	if err != nil {
-		return fmt.Errorf("invalid email format: %v", err)
-	}
-
-	return nil
+	return validateDetails(u.Email, u.FirstName, u.LastName, u.Birthday)
 }
 
 type UserGetRequest struct {
@@ -115,12 +151,33 @@ func (u UserGetRequest) Validate() error {
 	return nil
 }
 
+// ProfileChanges distinguishes omitted fields from explicit clears. A username
+// may be changed but never cleared. Invitation IDs are outside this API.
+type ProfileChanges struct {
+	Username  *string `json:"username,omitempty"`
+	Email     *string `json:"email,omitempty"`
+	FirstName *string `json:"firstName,omitempty"`
+	LastName  *string `json:"lastName,omitempty"`
+	Birthday  *string `json:"birthday,omitempty"`
+	Unlisted  *bool   `json:"unlisted,omitempty"`
+}
+
+// Normalize only touches fields present in the request.
+func (p ProfileChanges) Normalize() {
+	for _, field := range []*string{p.Username, p.Email, p.FirstName, p.LastName, p.Birthday} {
+		if field != nil {
+			*field = strings.TrimSpace(*field)
+		}
+	}
+	if p.Email != nil {
+		*p.Email = strings.ToLower(*p.Email)
+	}
+}
+
 type UserUpdateRequest struct {
+	ProfileChanges
 	ID          string `json:"id"`
 	Revision    uint64 `json:"revision,omitempty"`
-	Username    string `json:"username,omitempty"`
-	Email       string `json:"email,omitempty"`
-	Unlisted    *bool  `json:"unlisted,omitempty"`
 	Password    string `json:"password,omitempty"`
 	OldPassword string `json:"oldPassword,omitempty"`
 }
@@ -129,21 +186,28 @@ func (u UserUpdateRequest) Validate() error {
 	if u.ID == "" {
 		return fmt.Errorf("id is required")
 	}
-	if u.Username == "" && u.Email == "" && u.Unlisted == nil && u.Password == "" {
+	if u.ProfileChanges == (ProfileChanges{}) && u.Password == "" {
 		return fmt.Errorf("nothing to update")
 	}
 	if u.Password != "" && u.OldPassword == "" {
 		return fmt.Errorf("old password is required when password is provided")
 	}
-	return nil
+	if u.Username != nil && !usernamePattern.MatchString(*u.Username) {
+		return errors.New("invalid username")
+	}
+	value := func(s *string) string {
+		if s == nil {
+			return ""
+		}
+		return *s
+	}
+	return validateDetails(value(u.Email), value(u.FirstName), value(u.LastName), value(u.Birthday))
 }
 
 type UserUpdateResponse struct {
+	ProfileChanges
 	ID              string `json:"id"`
 	Revision        uint64 `json:"revision"`
-	Username        string `json:"username"`
-	Email           string `json:"email"`
-	Unlisted        *bool  `json:"unlisted,omitempty"`
 	PasswordChanged bool   `json:"passwordChanged"`
 }
 

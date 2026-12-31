@@ -35,12 +35,110 @@ async function adminChange(admin, fields) {
   })).json();
 }
 
-async function register(admin, username) {
-  const email = username + "@example.test";
-  const { Link } = await adminChange(admin, { op: "invite", role: "User", email });
-  await call(admin, "/join/accept", {
-    method: "POST", form: { username, password, email, token: Link.split("#")[1] },
-  });
+async function registerMembers(browser, admin) {
+  const page = await admin.newPage();
+  const mobile = { width: 390, height: 844 };
+  const desktop = page.viewportSize();
+  const invites = "/admin/users?tab=invites";
+  await page.goto(invites);
+  await visible(page, "Sign in to manage users and roles.");
+  await login(page, "johan-st");
+  const field = page.getByLabel(/^Invitation ID/);
+  await field.waitFor();
+  assert.equal(page.url(), baseURL + invites);
+  assert.equal(await page.locator('input[name="email"]').count(), 0);
+
+  for (const [username, reference, adminSize, size] of [
+    ["alice", "Member-042", desktop, mobile],
+    ["bob", "Member-043", mobile, desktop],
+  ]) {
+    await page.setViewportSize(adminSize);
+    await field.fill(reference);
+    await field.press("Enter");
+    const receipt = page.getByLabel("Invitation link", { exact: true });
+    await receipt.waitFor();
+    const link = await receipt.inputValue();
+    assert.ok(link.startsWith(baseURL + "/join#") && !link.includes(reference));
+    assert.equal(await page.getByText("Invitation ID · " + reference, { exact: true }).count(), 2);
+    assert.equal(await field.inputValue(), "");
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+
+    const guest = await browser.newPage({ baseURL, viewport: size });
+    await guest.goto(link);
+    const join = guest.locator('form[action="/join/accept"]');
+    await join.waitFor();
+    assert.equal(guest.url(), baseURL + "/join");
+    await absent(guest, reference);
+    assert.ok(await guest.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    const required = await join.locator("input:required").evaluateAll(inputs => inputs.map(i => i.name));
+    assert.deepEqual(required, ["username", "password"]);
+    for (const name of ["email", "first_name", "last_name", "birthday"]) {
+      assert.equal(await join.locator('[name="' + name + '"]').inputValue(), "");
+    }
+    // Alice joins with credentials alone, then changes every profile field.
+    const original = username === "alice" ? "before-rename" : username;
+    await join.locator('[name="username"]').fill(original);
+    if (username === "bob") {
+      await join.locator('[name="email"]').fill("bob@example.test");
+      await join.locator('[name="first_name"]').fill("Robert");
+      await join.locator('[name="last_name"]').fill("Walker");
+      await join.locator('[name="birthday"]').fill("1992-02-29");
+    }
+    await join.locator('[name="password"]').fill(password);
+    await button(guest, "Create account").press("Enter");
+    await visible(guest, "Account created.");
+    await absent(guest, reference);
+    await visible(page, "No pending invitations.");
+    await page.getByRole("link", { name: /^People \(/ }).click();
+    await page.getByLabel("Find people").fill(reference.toLowerCase());
+    await visible(page, "Invitation ID · " + reference);
+    await visible(page, original);
+    await absent(page, "johan-st@example.test");
+    if (username === "alice") {
+      await guest.goto("/profile");
+      await login(guest, original);
+      await guest.locator("#username").waitFor();
+      await absent(guest, reference);
+      assert.ok(await guest.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await guest.locator("#username").fill(username);
+      await guest.locator("#first_name").fill("Alice");
+      await guest.locator("#last_name").fill("Larsson");
+      await guest.locator("#email").fill("alice@example.test");
+      await guest.locator("#birthday").fill("1995-05-04");
+      await button(guest, "Save Changes").press("Enter");
+      await visible(guest, "Profile updated.");
+      await visible(page, "Alice Larsson");
+      await visible(page, "alice@example.test");
+      await visible(page, "1995-05-04");
+      await absent(page, original);
+      await guest.reload();
+      await guest.locator("#username").waitFor();
+      assert.equal(await guest.locator("#username").inputValue(), username);
+      assert.equal(await guest.locator("#birthday").inputValue(), "1995-05-04");
+      for (const id of ["email", "first_name", "last_name", "birthday"]) {
+        await guest.locator("#" + id).fill("");
+      }
+      await button(guest, "Save Changes").click();
+      await visible(guest, "Profile updated.");
+      await page.getByText("Alice Larsson", { exact: false }).waitFor({ state: "detached" });
+      await absent(page, "alice@example.test");
+      await absent(page, "1995-05-04");
+      await visible(page, "Invitation ID · " + reference);
+      await visible(page, username);
+    } else {
+      await visible(page, "bob@example.test");
+      await visible(page, "Robert Walker");
+      await visible(page, "1992-02-29");
+    }
+    await guest.close();
+    await page.getByRole("link", { name: /^Invitations \(/ }).click();
+    await field.fill(reference.toUpperCase());
+    await button(page, "Create link").click();
+    await visible(page, "This invitation ID is already in use.");
+    assert.equal(await field.inputValue(), reference.toUpperCase());
+  }
+  await page.close();
+  console.log("PASS optional signup details, profile edits and clears, stable invitation IDs in live People search");
 }
 
 async function login(p, username) {
@@ -173,9 +271,7 @@ async function computerGames(board, lobby, guest) {
 
 async function run(browser) {
   const admin = await browser.newContext({ baseURL });
-  await call(admin, "/api/auth", { method: "POST", data: { username: "johan-st", password } });
-  await register(admin, "alice");
-  await register(admin, "bob");
+  await registerMembers(browser, admin);
   const shared = await browser.newContext({ baseURL });
   const lobby = await shared.newPage();
   const board = await shared.newPage();

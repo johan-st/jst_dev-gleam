@@ -1,4 +1,5 @@
 import gleam/json
+import gleam/option.{None, Some}
 import gleam/uri
 import gleeunit/should
 import lustre/effect
@@ -16,7 +17,9 @@ fn viewer() -> session.Session {
 }
 
 fn profile() -> user.UserFull {
-  user.UserFull("viewer", 1, "viewer", "viewer@example.invalid", False, [])
+  let fields =
+    user.Fields("viewer", "viewer@example.invalid", "Kim", "Lee", "2000-02-29")
+  user.UserFull("viewer", 1, fields, False, [])
 }
 
 pub fn password_only_cannot_fetch_personal_details_test() {
@@ -31,7 +34,7 @@ pub fn password_only_cannot_fetch_personal_details_test() {
       #(id, result)
     })
   profile.id |> should.equal("viewer")
-  profile.email |> should.equal("")
+  profile.fields |> should.equal(user.empty_fields)
   fetch |> should.equal(effect.none())
 }
 
@@ -70,10 +73,18 @@ pub fn password_change_only_sends_passwords_test() {
 
 pub fn profile_edits_omit_unchanged_fields_test() {
   let current = profile()
-  user.ChangeProfile(current, current.username, "new@example.invalid", False)
+  user.ChangeProfile(
+    current,
+    user.Fields(..current.fields, email: "new@example.invalid"),
+    False,
+  )
   |> user.encode_user_update_me_request
   |> should.equal("{\"email\":\"new@example.invalid\"}")
-  user.ChangeProfile(current, "updated", current.email, False)
+  user.ChangeProfile(
+    current,
+    user.Fields(..current.fields, username: "updated"),
+    False,
+  )
   |> user.encode_user_update_me_request
   |> should.equal("{\"username\":\"updated\"}")
 }
@@ -81,13 +92,42 @@ pub fn profile_edits_omit_unchanged_fields_test() {
 pub fn visibility_is_only_sent_when_changed_test() {
   let listed = profile()
   let hidden = user.UserFull(..listed, unlisted: True)
-  user.ChangeProfile(listed, listed.username, listed.email, True)
+  user.ChangeProfile(listed, listed.fields, True)
   |> user.encode_user_update_me_request
   |> should.equal("{\"unlisted\":true}")
-  user.ChangeProfile(hidden, hidden.username, hidden.email, False)
+  user.ChangeProfile(hidden, hidden.fields, False)
   |> user.encode_user_update_me_request
   |> should.equal("{\"unlisted\":false}")
-  user.ChangeProfile(hidden, "updated", hidden.email, True)
+  user.ChangeProfile(
+    hidden,
+    user.Fields(..hidden.fields, username: "updated"),
+    True,
+  )
   |> user.encode_user_update_me_request
   |> should.equal("{\"username\":\"updated\"}")
+}
+
+pub fn optional_profile_details_can_be_cleared_independently_test() {
+  let current = profile()
+  let draft =
+    user.Fields(..user.empty_fields, username: current.fields.username)
+  user.ChangeProfile(current, draft, False)
+  |> user.encode_user_update_me_request
+  |> should.equal(
+    "{\"email\":\"\",\"firstName\":\"\",\"lastName\":\"\",\"birthday\":\"\"}",
+  )
+  let changed =
+    user.UserUpdateResponse(
+      "viewer",
+      2,
+      None,
+      Some(""),
+      Some("Pat"),
+      None,
+      Some(""),
+      None,
+      False,
+    )
+  user.saved_profile(current, changed).fields
+  |> should.equal(user.Fields("viewer", "", "Pat", "Lee", ""))
 }

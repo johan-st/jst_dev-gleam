@@ -62,6 +62,7 @@ import view/page/profile_notifications as alerts
 import view/page/service_tools as tools
 import view/page/url_index
 import view/page/url_list
+import view/profile_fields
 
 @external(javascript, "./app.ffi.mjs", "clipboard_copy")
 fn clipboard_copy(text: String) -> Nil
@@ -214,8 +215,7 @@ type Model {
     // Profile page state
     profile_user: RemoteData(user.UserFull, HttpError),
     profile_notifications: alerts.Model,
-    profile_form_username: String,
-    profile_form_email: String,
+    profile_form: user.Fields,
     profile_form_unlisted: Bool,
     profile_form_new_password: String,
     profile_form_confirm_password: String,
@@ -339,8 +339,7 @@ pub type Msg {
   // Profile
   ProfileMeGot(String, Result(user.UserFull, HttpError))
   ProfileNotifications(String, alerts.Msg)
-  ProfileFormUsernameUpdated(String)
-  ProfileFormEmailUpdated(String)
+  ProfileEdited(user.Edit)
   ProfilePublicChanged(Bool)
   ProfileFormNewPasswordUpdated(String)
   ProfileFormConfirmPasswordUpdated(String)
@@ -1310,8 +1309,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               Model(
                 ..model,
                 profile_user: rd.to_loaded(model.profile_user, profile),
-                profile_form_username: profile.username,
-                profile_form_email: profile.email,
+                profile_form: profile.fields,
                 profile_form_unlisted: profile.unlisted,
               )
             Ok(_) ->
@@ -1333,18 +1331,10 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         _, _, _ -> #(model, effect.none())
       }
     }
-    ProfileFormUsernameUpdated(text) -> #(
+    ProfileEdited(change) -> #(
       Model(
         ..model,
-        profile_form_username: text,
-        profile_save: edited(model.profile_save),
-      ),
-      effect.none(),
-    )
-    ProfileFormEmailUpdated(text) -> #(
-      Model(
-        ..model,
-        profile_form_email: text,
+        profile_form: user.edit(model.profile_form, change),
         profile_save: edited(model.profile_save),
       ),
       effect.none(),
@@ -1387,8 +1377,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           let req =
             user.ChangeProfile(
               profile,
-              model.profile_form_username,
-              model.profile_form_email,
+              model.profile_form,
               model.profile_form_unlisted,
             )
           #(
@@ -1409,22 +1398,10 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         Loaded(profile, _, _), Saving if profile.id == id -> {
           let next = case result {
             Ok(updated) if updated.id == id -> {
-              let saved =
-                user.UserFull(
-                  ..profile,
-                  revision: updated.revision,
-                  unlisted: option.unwrap(updated.unlisted, profile.unlisted),
-                  username: case updated.username {
-                    "" -> profile.username
-                    value -> value
-                  },
-                  email: case updated.email {
-                    "" -> profile.email
-                    value -> value
-                  },
-                )
+              let saved = user.saved_profile(profile, updated)
               Model(
                 ..model,
+                profile_form: saved.fields,
                 profile_save: Saved("Profile updated."),
                 profile_user: rd.to_loaded(NotInitialized, saved),
               )
@@ -1863,8 +1840,7 @@ fn clear_profile(model: Model) -> Model {
     ..model,
     profile_user: NotInitialized,
     profile_notifications: alerts.Loading,
-    profile_form_username: "",
-    profile_form_email: "",
+    profile_form: user.empty_fields,
     profile_form_unlisted: False,
     profile_form_old_password: "",
     profile_form_new_password: "",
@@ -2378,11 +2354,11 @@ fn profile_save_state(model: Model) -> ui.ButtonState {
   {
     _, Saving, _ -> ui.ButtonStatePending
     Loaded(profile, _, _), _, True
-      if model.profile_form_username != ""
-      && profile.username != model.profile_form_username
-      || model.profile_form_email != ""
-      && profile.email != model.profile_form_email
-      || profile.unlisted != model.profile_form_unlisted
+      if { model.profile_form.username != "" || profile.fields.username == "" }
+      && {
+        profile.fields != model.profile_form
+        || profile.unlisted != model.profile_form_unlisted
+      }
     -> ui.ButtonStateNormal
     _, _, _ -> ui.ButtonStateDisabled
   }
@@ -2442,8 +2418,8 @@ fn view_profile(model: Model) -> List(Element(Msg)) {
           case session.permission_any(model.session, ["profile.read"]) {
             True ->
               ui.card_with_title("profile", "Profile Information", [
-                ui.help_text("Username · " <> profile.username),
-                ui.help_text("Email · " <> profile.email),
+                ui.help_text("Username · " <> profile.fields.username),
+                element.fragment(profile_fields.summary(profile.fields)),
                 profile_visibility(model, False),
               ])
             False -> element.none()
@@ -2484,45 +2460,39 @@ fn profile_visibility(model: Model, editable: Bool) -> Element(Msg) {
 }
 
 fn view_profile_fields(model: Model) -> Element(Msg) {
+  let can_read = session.permission_any(model.session, ["profile.read"])
   ui.card("profile", [
     html.h3([attr.class("text-lg text-pink-700 font-light mb-4")], [
       html.text("Profile Information"),
     ]),
-    html.div([attr.class("space-y-4 max-w-xl")], [
-      ui.form_input(
-        "Username",
-        model.profile_form_username,
-        "Your username",
-        "text",
-        True,
-        None,
-        ProfileFormUsernameUpdated,
-      ),
-      ui.form_input(
-        "Email",
-        model.profile_form_email,
-        "you@example.com",
-        "email",
-        True,
-        None,
-        ProfileFormEmailUpdated,
-      ),
-      case session.permission_any(model.session, ["profile.read"]) {
-        True -> profile_visibility(model, True)
-        False -> element.none()
-      },
-      html.div([attr.class("flex gap-3")], [
-        ui.button_on_click(
-          case model.profile_save {
-            Saving -> "Saving…"
-            _ -> "Save Changes"
+    ui.action_form(ProfileSaveClicked, [
+      html.fieldset(
+        [
+          attr.class("space-y-4 max-w-xl min-w-0"),
+          attr.disabled(model.profile_save == Saving),
+        ],
+        [
+          profile_fields.username(
+            model.profile_form.username,
+            can_read,
+            ProfileEdited,
+          ),
+          profile_fields.optional(model.profile_form, ProfileEdited),
+          case can_read {
+            True -> profile_visibility(model, True)
+            False -> element.none()
           },
-          ui.ColorTeal,
-          profile_save_state(model),
-          ProfileSaveClicked,
-        ),
-      ]),
-      save_feedback(model.profile_save),
+          ui.submit(
+            case model.profile_save {
+              Saving -> "Saving…"
+              _ -> "Save Changes"
+            },
+            ui.ColorTeal,
+            profile_save_state(model),
+          ),
+          save_feedback(model.profile_save),
+        ],
+      ),
     ]),
   ])
 }
@@ -5520,8 +5490,7 @@ fn init(_) -> #(Model, Effect(Msg)) {
       // profile state
       profile_user: NotInitialized,
       profile_notifications: alerts.Loading,
-      profile_form_username: "",
-      profile_form_email: "",
+      profile_form: user.empty_fields,
       profile_form_unlisted: False,
       profile_form_new_password: "",
       profile_form_confirm_password: "",

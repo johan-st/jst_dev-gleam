@@ -182,6 +182,7 @@ func (w *Who) handleUserCreate() micro.HandlerFunc {
 			}
 			return
 		}
+		reqData.Normalize()
 		if err := reqData.Validate(); err != nil {
 			l.Warn(fmt.Sprintf("invalid user create request: %s", err.Error()))
 			if err := req.Error("INVALID_REQUEST", "invalid request", []byte(err.Error())); err != nil {
@@ -189,7 +190,7 @@ func (w *Who) handleUserCreate() micro.HandlerFunc {
 			}
 			return
 		}
-		if w.userRepo.lookupID(reqData.Email, "") != "" {
+		if reqData.Email != "" && w.userRepo.lookupID(reqData.Email, "") != "" {
 			l.Warn("user already exists")
 			if err := req.Error("EMAIL_TAKEN", "a user with this email already exists", []byte(reqData.Email)); err != nil {
 				l.Error("failed to respond to user create request: %v", err)
@@ -207,7 +208,7 @@ func (w *Who) handleUserCreate() micro.HandlerFunc {
 		// TODO: This is dependent on timings. There are scenarios where two users could register with the same name at the same time.
 		//       Maybe a kv for locking could be used to prevent this?
 
-		user, err = w.userCreate(reqData.Username, reqData.Email, reqData.Password)
+		user, err = w.userCreate(reqData)
 		if err != nil {
 			l.Error(fmt.Sprintf("failed to create user: %s", err.Error()))
 			if err := req.Error("SERVER_ERROR", "server error", []byte(err.Error())); err != nil {
@@ -216,14 +217,7 @@ func (w *Who) handleUserCreate() micro.HandlerFunc {
 			return
 		}
 
-		// User is already stored in the repository
-		respData = api.UserFullResponse{
-			ID:          user.ID,
-			Username:    user.Username,
-			Email:       user.Email,
-			Unlisted:    user.Unlisted,
-			Permissions: api.Permissions{},
-		}
+		respData = user.profile()
 		if err := req.RespondJSON(respData); err != nil {
 			l.Error("failed to respond to user create request: %v", err)
 		}
@@ -289,13 +283,7 @@ func (w *Who) handleUserGet() micro.HandlerFunc {
 				return
 			}
 		}
-		respData = api.UserFullResponse{
-			ID:          user.ID,
-			Username:    user.Username,
-			Email:       user.Email,
-			Unlisted:    user.Unlisted,
-			Permissions: api.Permissions{},
-		}
+		respData = user.profile()
 		if err := req.RespondJSON(respData); err != nil {
 			l.Error("failed to respond to user get request: %v", err)
 		}
@@ -323,6 +311,7 @@ func (w *Who) handleUserUpdate() micro.HandlerFunc {
 			}
 			return
 		}
+		reqData.Normalize()
 		if err := reqData.Validate(); err != nil {
 			l.Warn(fmt.Sprintf("invalid user update request: %s", err.Error()))
 			if err := req.Error("INVALID_REQUEST", "invalid request", []byte(err.Error())); err != nil {
@@ -345,29 +334,31 @@ func (w *Who) handleUserUpdate() micro.HandlerFunc {
 			}
 			return
 		}
-		if reqData.Username != "" {
-			_, err = w.userRepo.GetByUsername(reqData.Username)
-			if err == nil {
-				l.Warn("username already exists")
-				if err := req.Error("USERNAME_TAKEN", "a user with this username already exists", []byte(reqData.Username)); err != nil {
+		if reqData.Username != nil {
+			user.Username = *reqData.Username
+		}
+		if reqData.Email != nil {
+			user.Email = *reqData.Email
+		}
+		if reqData.Username != nil || reqData.Email != nil {
+			ctx, cancel := context.WithTimeout(w.ctx, 3*time.Second)
+			defer cancel()
+			if err := w.checkIdentity(ctx, user.ID, user.Username, user.Email); err != nil {
+				if err := req.Error("INVALID_REQUEST", "username or email unavailable", nil); err != nil {
 					l.Error("failed to respond to user update request: %v", err)
 				}
 				return
 			}
-			user.Username = reqData.Username
 		}
-		if reqData.Email != "" {
-			_, err = w.userRepo.GetByEmail(reqData.Email)
-			if err == nil {
-				l.Warn("email already exists")
-				if err := req.Error("EMAIL_TAKEN", "a user with this email already exists", []byte(reqData.Email)); err != nil {
-					l.Error("failed to respond to user update request: %v", err)
-				}
-				return
-			}
-			user.Email = reqData.Email
+		if reqData.FirstName != nil {
+			user.FirstName = *reqData.FirstName
 		}
-
+		if reqData.LastName != nil {
+			user.LastName = *reqData.LastName
+		}
+		if reqData.Birthday != nil {
+			user.Birthday = *reqData.Birthday
+		}
 		if reqData.Unlisted != nil {
 			user.Unlisted = *reqData.Unlisted
 		}
@@ -415,9 +406,7 @@ func (w *Who) handleUserUpdate() micro.HandlerFunc {
 		respData = api.UserUpdateResponse{
 			ID:              user.ID,
 			Revision:        rev,
-			Username:        user.Username,
-			Email:           user.Email,
-			Unlisted:        reqData.Unlisted,
+			ProfileChanges:  reqData.ProfileChanges,
 			PasswordChanged: passwordChanged,
 		}
 		if err := req.RespondJSON(respData); err != nil {
@@ -630,12 +619,16 @@ func (w *Who) handleAuthRefresh() micro.HandlerFunc {
 
 // ----------- Helper Functions -----------
 
-func (w *Who) userCreate(username, email, password string) (UserRepoValue, error) {
-	if username == "" || email == "" || password == "" {
-		return UserRepoValue{}, fmt.Errorf("username, email and password are required")
+func (u UserRepoValue) profile() api.UserFullResponse {
+	return api.UserFullResponse{
+		ID: u.ID, Revision: u.Revision, Username: u.Username, Email: u.Email,
+		FirstName: u.FirstName, LastName: u.LastName, Birthday: u.Birthday,
+		Unlisted: u.Unlisted, Permissions: api.Permissions{},
 	}
+}
 
-	user, err := w.prepareUser(uuid.NewString(), username, email, password)
+func (w *Who) userCreate(req api.UserCreateRequest) (UserRepoValue, error) {
+	user, err := w.prepareUser(uuid.NewString(), req)
 	if err != nil {
 		return UserRepoValue{}, err
 	}
@@ -645,8 +638,8 @@ func (w *Who) userCreate(username, email, password string) (UserRepoValue, error
 	return user, nil
 }
 
-func (w *Who) prepareUser(id, username, email, password string) (UserRepoValue, error) {
-	passwordHash, err := w.hasher.hash(password)
+func (w *Who) prepareUser(id string, req api.UserCreateRequest) (UserRepoValue, error) {
+	passwordHash, err := w.hasher.hash(req.Password)
 	if err != nil {
 		return UserRepoValue{}, err
 	}
@@ -654,8 +647,11 @@ func (w *Who) prepareUser(id, username, email, password string) (UserRepoValue, 
 		User: api.User{
 			Version:     1,
 			ID:          id,
-			Username:    username,
-			Email:       email,
+			Username:    req.Username,
+			Email:       req.Email,
+			FirstName:   req.FirstName,
+			LastName:    req.LastName,
+			Birthday:    req.Birthday,
 			Permissions: []api.Permission{},
 		},
 		PasswordHash: passwordHash,
@@ -669,9 +665,6 @@ func (w *Who) userUpdate(user UserRepoValue) error {
 	if user.ID == "" {
 		return fmt.Errorf("user id is empty")
 	}
-	if user.Email == "" {
-		return fmt.Errorf("user email is empty")
-	}
 	if user.Username == "" {
 		return fmt.Errorf("user username is empty")
 	}
@@ -682,7 +675,7 @@ func (w *Who) userUpdate(user UserRepoValue) error {
 	if err != nil {
 		return fmt.Errorf("failed to put user in repo: %w", err)
 	}
-	w.l.Debug("user updated %s", user.Email)
+	w.l.Debug("user updated %s", user.ID)
 	return nil
 }
 

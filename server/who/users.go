@@ -116,7 +116,9 @@ func (ur *userRepo) put(ctx context.Context, key string, value UserRepoValue) er
 		return fmt.Errorf("save user: %w", err)
 	}
 	ur.mu.Lock()
-	ur.emailToKey[value.Email] = key
+	if value.Email != "" {
+		ur.emailToKey[value.Email] = key
+	}
 	ur.usernameToKey[value.Username] = key
 	ur.mu.Unlock()
 	return nil
@@ -152,7 +154,9 @@ func (ur *userRepo) indexChange(key string, previous, current UserRepoValue) {
 		delete(ur.usernameToKey, previous.Username)
 	}
 	if current.ID != "" {
-		ur.emailToKey[current.Email] = key
+		if current.Email != "" {
+			ur.emailToKey[current.Email] = key
+		}
 		ur.usernameToKey[current.Username] = key
 	}
 }

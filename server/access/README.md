@@ -9,8 +9,8 @@ On first setup, include `github.com/johan-st/scion` in `GOPRIVATE`.
 1. Open [the local app](http://127.0.0.1:18409/) and sign in with `johan-st` and `local-sample-only`.
 2. Select **Users & roles** in the account menu. Open **Actions** to search by name or permission key. Expand **Role templates** to compare roles. Edit grants under **People** and create templates under **Roles**.
 3. Open **Roles → New role**. Expand **URLs**, select **Manage** for **Disable links**, and open **Review Scion grants**. Only `url.disable` should have the broader `url.*` scope. The other five URL actions stay personal.
-4. Save the role and invite a test email with it. Redeem the link in a private window. The user can disable links for any owner and has no delegation. To browse other people's links in the UI they also need **Manage** on **View link details**.
-5. Assign **No role** to the new user. Their next protected request is denied. A previously issued invitation from that user also stops working.
+4. Save the role. In **Invitations**, enter `member-042` as the **Invitation ID**, select the new role and choose **Create link**. Open the link in a private window and register with a username and password. The user can disable links for any owner and has no delegation. To browse other people's links in the UI they also need **Manage** on **View link details**.
+5. Search for `member-042` under **People** and assign **No role**. The account keeps its invitation ID. The next protected request is denied. A previously issued invitation from that user also stops working.
 
 The review runs a temporary in-process JetStream server, Who, short links, Hnefatafl and the actual web handlers.
 It acknowledges chat and notification requests locally without contacting the operator.
@@ -145,12 +145,32 @@ Read each row as **Who subject → action → resource**. The server replaces `{
 
 An authenticated denial never falls back to guest privileges. The socket writer filters private records. The browser refreshes session hints when authority changes and clears protected data on a scope change or logout.
 
-Invitations are bearer links bound to an email string. Share them privately through a
-trusted channel. The app does not send mail or independently verify mailbox ownership.
-The token stays in the URL fragment until the page loads and only a digest is stored.
-Links expire in 24 hours. A single JetStream compare-and-set consumes a link and records
-the grant before Who saves the login. If the account write fails, the link stays spent
-and the server attempts to revoke that exact grant. Check the directory before reissuing.
+## Member invitations
+
+Enter a private **Invitation ID** and choose a role. Share the link privately.
+Anyone holding it can create one account within 24 hours using a username and password.
+Email, first name, last name and birthday are optional at signup. Members can add,
+edit or clear them in **Profile**. People with directory access can see those details
+in **People**. The app does not send mail or verify mailbox ownership. Older links
+issued for a specific address still require that address to register.
+
+`POST /admin/users/data` with `op=invite` takes `revision`, `role` and `invitation_id`.
+The ID accepts 1–64 printable characters after trimming. IDs are unique ignoring case
+across pending links and accepted accounts. You can reuse the ID of an expired or
+revoked unused link. Search **People** by the original invitation ID even after a
+member changes their username, password and every personal detail, or loses their role.
+The ID appears on the creation receipt and in the authorized directory. It stays
+out of the link and the invitee's signup form, response and own account row.
+
+The browser clears the token from the URL fragment on load. The server stores only
+its digest. A single JetStream compare-and-set consumes the link, associates the
+private ID with the new account UUID and records the grant before Who saves the login.
+If the account write fails, the link and ID stay spent because the write may have
+succeeded. The server attempts to revoke that exact grant. Check **People** before
+issuing another link.
+
+Existing records need no backfill. Finish upgrading all access writers before issuing
+the first custom ID. Older writers can discard the new fields when saving a snapshot.
 
 ## Provisioning a persistent realm
 

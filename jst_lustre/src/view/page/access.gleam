@@ -22,13 +22,15 @@ import routes
 import session
 import utils/dom_utils
 import utils/http
+import utils/user
+import view/profile_fields
 import view/ui
 
 type Person {
   Person(
     id: String,
-    username: String,
-    email: String,
+    fields: user.Fields,
+    invitation_id: String,
     role: String,
     admin: Bool,
     inactive: Bool,
@@ -37,7 +39,13 @@ type Person {
 }
 
 type Invite {
-  Invite(id: String, email: String, role: String, expires: String)
+  Invite(
+    id: String,
+    invitation_id: String,
+    email: String,
+    role: String,
+    expires: String,
+  )
 }
 
 type Choice {
@@ -81,6 +89,7 @@ type Page {
     problem: String,
     notice: String,
     link: String,
+    issued_invitation_id: String,
     can_manage: Bool,
     can_invite: Bool,
     can_define: Bool,
@@ -116,11 +125,11 @@ pub opaque type Model {
 }
 
 type JoinDraft {
-  JoinDraft(token: String, email: String, username: String, password: String)
+  JoinDraft(token: String, profile: user.Fields, password: String)
 }
 
 type InviteDraft {
-  InviteDraft(email: String, role: String)
+  InviteDraft(invitation_id: String, role: String)
 }
 
 type RoleDraft {
@@ -164,9 +173,9 @@ pub type Change {
 pub type Msg {
   Search(String)
   Select(String, String)
-  Email(String)
-  Username(String)
+  JoinField(user.Edit)
   Password(String)
+  InvitationId(String)
   InviteRole(String)
   TogglePanel(Panel)
   Build(Bool)
@@ -202,7 +211,7 @@ pub fn invitation(
     Model(
       ..clear(model),
       tab: "join",
-      screen: Invitation(JoinDraft(token, "", "", "")),
+      screen: Invitation(JoinDraft(token, user.empty_fields, "")),
     ),
     effect.from(fn(_) { strip_invite() }),
   )
@@ -263,7 +272,15 @@ pub fn select_tab(model: Model, tab: String) -> Model {
       case next == page.tab {
         True -> Model(..model, tab: next)
         False -> {
-          let page = Page(..page, tab: next, problem: "", notice: "", link: "")
+          let page =
+            Page(
+              ..page,
+              tab: next,
+              problem: "",
+              notice: "",
+              link: "",
+              issued_invitation_id: "",
+            )
           Model(
             ..model,
             tab: next,
@@ -375,12 +392,14 @@ pub fn change_fields(
             }
             Error(_) -> None
           }
-        IssueInvite ->
-          case list.contains(page.available, invite.role) {
+        IssueInvite -> {
+          let id = string.trim(invite.invitation_id)
+          case id != "" && list.contains(page.available, invite.role) {
             True ->
-              Some([#("email", invite.email), #("role", invite.role), ..fixed])
+              Some([#("invitation_id", id), #("role", invite.role), ..fixed])
             False -> None
           }
+        }
         SaveRole ->
           case builder {
             Some(draft) ->
@@ -479,6 +498,7 @@ fn refresh(
           Page(
             ..fresh,
             link: old.link,
+            issued_invitation_id: old.issued_invitation_id,
             notice: old.notice,
             problem: old.problem,
           )
@@ -552,19 +572,32 @@ fn person_decoder() -> Decoder(Person) {
   use id <- decode.field("ID", decode.string)
   use username <- decode.field("Username", decode.string)
   use email <- decode.field("Email", decode.string)
+  use first_name <- decode.optional_field("FirstName", "", decode.string)
+  use last_name <- decode.optional_field("LastName", "", decode.string)
+  use birthday <- decode.optional_field("Birthday", "", decode.string)
+  use invitation_id <- decode.optional_field("InvitationID", "", decode.string)
   use role <- decode.field("Role", decode.string)
   use admin <- decode.field("Admin", decode.bool)
   use inactive <- decode.field("Inactive", decode.bool)
   use individual <- decode.optional_field("Individual", False, decode.bool)
-  decode.success(Person(id, username, email, role, admin, inactive, individual))
+  decode.success(Person(
+    id,
+    user.Fields(username, email, first_name, last_name, birthday),
+    invitation_id,
+    role,
+    admin,
+    inactive,
+    individual,
+  ))
 }
 
 fn invite_decoder() -> Decoder(Invite) {
   use id <- decode.field("ID", decode.string)
+  use invitation_id <- decode.optional_field("InvitationID", "", decode.string)
   use email <- decode.field("Email", decode.string)
   use role <- decode.field("Role", decode.string)
   use expires <- decode.field("Expires", decode.string)
-  decode.success(Invite(id, email, role, expires))
+  decode.success(Invite(id, invitation_id, email, role, expires))
 }
 
 fn role_decoder() -> Decoder(Role) {
@@ -607,6 +640,11 @@ fn page_decoder() -> Decoder(Page) {
   use problem <- decode.field("Problem", decode.string)
   use notice <- decode.field("Notice", decode.string)
   use link <- decode.field("Link", decode.string)
+  use issued_invitation_id <- decode.optional_field(
+    "IssuedInvitationID",
+    "",
+    decode.string,
+  )
   use manage <- decode.field("CanManage", decode.bool)
   use invite <- decode.field("CanInvite", decode.bool)
   use define <- decode.field("CanDefine", decode.bool)
@@ -632,6 +670,7 @@ fn page_decoder() -> Decoder(Page) {
     problem,
     notice,
     link,
+    issued_invitation_id,
     manage,
     invite,
     define,
@@ -693,8 +732,11 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     Accept, Invitation(fields) if !model.pending && fields.token != "" ->
       submit(model, "", None, [
         #("token", fields.token),
-        #("email", fields.email),
-        #("username", fields.username),
+        #("username", fields.profile.username),
+        #("email", fields.profile.email),
+        #("first_name", fields.profile.first_name),
+        #("last_name", fields.profile.last_name),
+        #("birthday", fields.profile.birthday),
         #("password", fields.password),
       ])
     Submit(change, revision), Screen(page:, ..)
@@ -719,22 +761,21 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       ),
       effect.none(),
     )
-    Email(email), Invitation(fields) -> #(
-      Model(..model, screen: Invitation(JoinDraft(..fields, email:))),
-      effect.none(),
-    )
-    Username(username), Invitation(fields) -> #(
-      Model(..model, screen: Invitation(JoinDraft(..fields, username:))),
-      effect.none(),
-    )
+    JoinField(change), Invitation(fields) -> {
+      let profile = user.edit(fields.profile, change)
+      #(
+        Model(..model, screen: Invitation(JoinDraft(..fields, profile:))),
+        effect.none(),
+      )
+    }
     Password(password), Invitation(fields) -> #(
       Model(..model, screen: Invitation(JoinDraft(..fields, password:))),
       effect.none(),
     )
-    Email(email), Screen(invite:, ..) as screen -> #(
+    InvitationId(invitation_id), Screen(invite:, ..) as screen -> #(
       Model(
         ..model,
-        screen: Screen(..screen, invite: InviteDraft(..invite, email:)),
+        screen: Screen(..screen, invite: InviteDraft(..invite, invitation_id:)),
       ),
       effect.none(),
     )
@@ -911,7 +952,8 @@ pub fn view(model: Model, auth: session.Session) -> List(Element(Msg)) {
     Invitation(fields) -> join("", "", fields)
     Screen(page:, query:, selected:, invite:, builder:, expanded:, copied:) ->
       case page.tab {
-        "join" -> join(page.notice, page.problem, JoinDraft("", "", "", ""))
+        "join" ->
+          join(page.notice, page.problem, JoinDraft("", user.empty_fields, ""))
         _ ->
           case auth, session.subject(auth) == Some(page.subject) {
             session.Pending, _ -> [
@@ -1001,7 +1043,14 @@ fn people(
   let term = string.lowercase(string.trim(query))
   let matches =
     list.filter(page.people, fn(p) {
-      string.contains(string.lowercase(p.username <> " " <> p.email), term)
+      let fields = p.fields
+      [
+        fields.username,
+        fields.first_name <> " " <> fields.last_name,
+        fields.email,
+        p.invitation_id,
+      ]
+      |> list.any(fn(value) { string.contains(string.lowercase(value), term) })
     })
   [
     ui.form_field(
@@ -1012,14 +1061,18 @@ fn people(
       False,
       query,
       Some(Search),
-      [attr.placeholder("Name or email")],
+      [attr.placeholder("Name, email or invitation ID")],
     ),
     ui.help_text(
       "Changing a role also affects permissions this person has granted to others.",
     ),
     case matches {
       [] ->
-        ui.empty_state("No matching users", "Try another name or email.", None)
+        ui.empty_state(
+          "No matching users",
+          "Try another name, email or invitation ID.",
+          None,
+        )
       _ ->
         element.keyed(
           html.div([], _),
@@ -1035,8 +1088,8 @@ fn people(
 fn person(page: Page, p: Person, selected: Dict(String, String)) -> Element(Msg) {
   let me = page.subject == p.id
   let name = case me {
-    True -> p.username <> " (you)"
-    False -> p.username
+    True -> p.fields.username <> " (you)"
+    False -> p.fields.username
   }
   let role = case p.individual, p.role {
     True, _ -> "Individual grants"
@@ -1049,8 +1102,9 @@ fn person(page: Page, p: Person, selected: Dict(String, String)) -> Element(Msg)
     || p.admin
     || { p.role != "" && !list.contains(page.available, p.role) }
   ui.card_with_title(p.id, name, [
-    ui.help_text(p.email),
-    ui.help_text("ID · " <> p.id),
+    invitation_label(p.invitation_id),
+    element.fragment(profile_fields.summary(p.fields)),
+    ui.help_text("Account ID · " <> p.id),
     html.div([attr.class("flex flex-wrap gap-2 mt-3")], [
       case p.admin {
         True -> ui.status_badge("Bootstrap operator", ui.ColorTeal)
@@ -1087,7 +1141,7 @@ fn person(page: Page, p: Person, selected: Dict(String, String)) -> Element(Msg)
           html.div([attr.class("sm:flex sm:items-center gap-4")], [
             html.div([attr.class("flex-1 min-w-0")], [
               ui.form_select(
-                "Role for " <> p.username,
+                "Role for " <> p.fields.username,
                 "role-" <> p.id,
                 "role",
                 choices,
@@ -1104,21 +1158,11 @@ fn person(page: Page, p: Person, selected: Dict(String, String)) -> Element(Msg)
   ])
 }
 
-fn email(value: String) -> Element(Msg) {
-  ui.form_field(
-    "Email address",
-    "email",
-    "email",
-    "email",
-    True,
-    value,
-    Some(Email),
-    [
-      attr.autocomplete("email"),
-      attr.placeholder("name@example.com"),
-      attr.attribute("maxlength", "254"),
-    ],
-  )
+fn invitation_label(id: String) -> Element(msg) {
+  case id {
+    "" -> element.none()
+    _ -> ui.help_text("Invitation ID · " <> id)
+  }
 }
 
 fn invitations(
@@ -1131,6 +1175,7 @@ fn invitations(
       "" -> element.none()
       link ->
         ui.card_with_title("receipt", "Invitation link ready", [
+          invitation_label(page.issued_invitation_id),
           ui.form_field(
             "Invitation link",
             "invite-link",
@@ -1143,7 +1188,7 @@ fn invitations(
           ),
           ui.content_container([
             ui.help_text(
-              "Copy this link now. It works once for the invited email address and expires in 24 hours.",
+              "Copy this link now and send it privately. Anyone with the link can use it once within 24 hours.",
             ),
             ui.button_on_click(
               "Copy link",
@@ -1166,7 +1211,20 @@ fn invitations(
         ui.card_with_title("invite", "Invite a new user", [
           form(page, IssueInvite, [
             html.div([attr.class("grid sm:grid-cols-2 gap-x-4")], [
-              email(invite.email),
+              ui.form_field(
+                "Invitation ID",
+                "invitation-id",
+                "invitation_id",
+                "text",
+                True,
+                invite.invitation_id,
+                Some(InvitationId),
+                [
+                  attr.autocomplete("off"),
+                  attr.placeholder("member-042"),
+                  attr.attribute("maxlength", "64"),
+                ],
+              ),
               ui.form_select(
                 "Role",
                 "invite-role",
@@ -1188,11 +1246,19 @@ fn invitations(
                   )
                 _ -> element.none()
               },
-              ui.help_text("Share the link privately. No email will be sent."),
-              ui.submit("Create link", ui.ColorTeal, case invite.role {
-                "" -> ui.ButtonStateDisabled
-                _ -> ui.ButtonStateNormal
-              }),
+              ui.help_text(
+                "Use a unique, private ID to find this member in People even if they change their username or profile. Email is optional. No email will be sent.",
+              ),
+              ui.submit(
+                "Create link",
+                ui.ColorTeal,
+                case
+                  invite.role == "" || string.trim(invite.invitation_id) == ""
+                {
+                  True -> ui.ButtonStateDisabled
+                  False -> ui.ButtonStateNormal
+                },
+              ),
             ]),
           ]),
         ])
@@ -1212,7 +1278,10 @@ fn invitations(
                 ],
                 [
                   html.div([attr.class("min-w-0")], [
-                    ui.help_text(i.email),
+                    case i.invitation_id {
+                      "" -> ui.help_text(i.email)
+                      id -> invitation_label(id)
+                    },
                     ui.help_text("Expires " <> i.expires),
                   ]),
                   ui.status_badge(
@@ -1748,25 +1817,13 @@ fn join(
     "", "", _ -> [
       ui.page_header(
         "Join jst.dev",
-        Some("Use the email address that was invited."),
+        Some(
+          "Choose a username and password. You can leave the other fields blank.",
+        ),
       ),
       ui.card("join", [
         ui.post_form("/join/accept", [#("token", fields.token)], Accept, [
-          email(fields.email),
-          ui.form_field(
-            "Username",
-            "username",
-            "username",
-            "text",
-            True,
-            fields.username,
-            Some(Username),
-            [
-              attr.autocomplete("username"),
-              attr.pattern("[A-Za-z0-9][A-Za-z0-9._\\-]{1,39}"),
-              attr.attribute("maxlength", "40"),
-            ],
-          ),
+          profile_fields.username(fields.profile.username, True, JoinField),
           ui.form_field(
             "Password",
             "password",
@@ -1782,7 +1839,8 @@ fn join(
             ],
           ),
           ui.content_container([
-            ui.help_text("Use at least 12 characters."),
+            ui.help_text("Use at least 12 characters for your password."),
+            profile_fields.optional(fields.profile, JoinField),
             ui.submit("Create account", ui.ColorTeal, ui.ButtonStateNormal),
           ]),
         ]),

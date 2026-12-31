@@ -7,6 +7,7 @@ import gleeunit/should
 import lustre/element
 import routes
 import session
+import utils/user
 import view/page/access
 import view/ui
 
@@ -81,6 +82,14 @@ pub fn invite_form_requires_a_token_test() {
   let form = render(invite, session.Unauthenticated)
   string.contains(form, "/join/accept") |> should.be_true
   string.contains(form, "value=\"EXAMPLE\"") |> should.be_true
+  list.each(
+    ["username", "password", "email", "first_name", "last_name", "birthday"],
+    fn(name) {
+      string.contains(form, "name=\"" <> name <> "\"") |> should.be_true
+    },
+  )
+  string.contains(form, "type=\"date\"") |> should.be_true
+  string.contains(form, "invitation_id") |> should.be_false
   string.contains(form, "@example.test") |> should.be_false
 }
 
@@ -299,12 +308,13 @@ pub fn invitation_uses_latest_model_values_and_revision_test() {
   let data = with_grants()
   let edited =
     directory(data, "invites")
-    |> send(access.Email("test+tag@example.test"))
+    |> send(access.InvitationId("  Member-042 "))
     |> send(access.InviteRole("Author"))
   // No render between input and submission.
   let assert Some(fields) = access.change_fields(edited, access.IssueInvite)
   list.contains(fields, #("role", "Author")) |> should.be_true
-  list.contains(fields, #("email", "test+tag@example.test")) |> should.be_true
+  list.contains(fields, #("invitation_id", "Member-042")) |> should.be_true
+  list.key_find(fields, "email") |> should.equal(Error(Nil))
   let updated = data |> string.replace("42", "43")
   let refreshed =
     edited
@@ -313,6 +323,7 @@ pub fn invitation_uses_latest_model_values_and_revision_test() {
     |> access.select_tab("invites")
   let assert Some(latest) = access.change_fields(refreshed, access.IssueInvite)
   list.contains(latest, #("role", "Author")) |> should.be_true
+  list.contains(latest, #("invitation_id", "Member-042")) |> should.be_true
   list.contains(latest, #("revision", "43")) |> should.be_true
   send(refreshed, access.Submit(access.IssueInvite, "42"))
   |> should.equal(refreshed)
@@ -333,7 +344,7 @@ pub fn invitation_uses_latest_model_values_and_revision_test() {
 
 pub fn no_implicit_first_role_when_member_is_unavailable_test() {
   let data = string.replace(page, "[\"User\",\"Author\"]", "[\"Admin\"]")
-  let model = directory(data, "invites")
+  let model = directory(data, "invites") |> send(access.InvitationId("A-1"))
   access.change_fields(model, access.IssueInvite) |> should.equal(None)
   let html = render(model, signed_in("admin"))
   string.contains(html, "Choose a role") |> should.be_true
@@ -402,14 +413,20 @@ pub fn private_join_fields_clear_with_the_screen_test() {
     access.invitation(access.empty("http://localhost"), Some("EXAMPLE"))
   let edited =
     initial
-    |> send(access.Email("first@example.test"))
-    |> send(access.Username("example-name"))
+    |> send(access.JoinField(user.Email("first@example.test")))
+    |> send(access.JoinField(user.Username("example-name")))
+    |> send(access.JoinField(user.FirstName("Sam")))
+    |> send(access.JoinField(user.LastName("Example")))
+    |> send(access.JoinField(user.Birthday("2001-02-03")))
     |> send(access.Password("one-use-only"))
   let html = render(edited, session.Unauthenticated)
   string.contains(html, "example-name") |> should.be_true
   let cleared = render(access.clear(edited), session.Unauthenticated)
   list.each(
-    ["first@example.test", "example-name", "one-use-only", "EXAMPLE"],
+    [
+      "first@example.test", "example-name", "Sam", "Example", "2001-02-03",
+      "one-use-only", "EXAMPLE",
+    ],
     fn(value) { string.contains(cleared, value) |> should.be_false },
   )
 }
@@ -449,7 +466,66 @@ pub fn retained_grants_require_an_explicit_choice_test() {
 }
 
 pub fn default_invitation_uses_user_test() {
-  let model = access.from_response(page, "")
+  let initial = directory(page, "invites")
+  let html = render(initial, signed_in("admin"))
+  string.contains(html, "name=\"invitation_id\"") |> should.be_true
+  string.contains(html, "name=\"email\"") |> should.be_false
+  access.change_fields(initial, access.IssueInvite) |> should.equal(None)
+  let model = send(initial, access.InvitationId("A-1"))
   let assert Some(fields) = access.change_fields(model, access.IssueInvite)
   list.contains(fields, #("role", "User")) |> should.be_true
+}
+
+pub fn invitation_id_is_private_and_searchable_in_people_test() {
+  let data =
+    string.replace(
+      page,
+      "\"ID\":\"writer\"",
+      "\"ID\":\"writer\",\"InvitationID\":\"Member-042\"",
+    )
+  let model = directory(data, "people") |> send(access.Search(" mEMBER-04 "))
+  let auth = signed_in("admin")
+  let html = render(model, auth)
+  string.contains(html, "Invitation ID · Member-042") |> should.be_true
+  string.contains(html, "author@example.test") |> should.be_true
+  string.contains(html, "owner@example.test") |> should.be_false
+  render(model, signed_in("other"))
+  |> string.contains("Member-042")
+  |> should.be_false
+  render(access.clear(model), auth)
+  |> string.contains("Member-042")
+  |> should.be_false
+}
+
+pub fn invitation_receipt_survives_same_revision_and_legacy_links_stay_visible_test() {
+  let data =
+    string.replace(
+      page,
+      "\"Invites\":null",
+      "\"Invites\":[
+        {\"ID\":\"new\",\"InvitationID\":\"A-1\",\"Email\":\"\",\"Role\":\"User\",\"Expires\":\"later\"},
+        {\"ID\":\"old\",\"Email\":\"old@example.test\",\"Role\":\"User\",\"Expires\":\"later\"}
+      ]",
+    )
+  let receipt =
+    string.replace(data, "\"Tab\":\"people\"", "\"Tab\":\"invites\"")
+    |> string.replace(
+      "\"Link\":\"\"",
+      "\"Link\":\"/join#SECRET\",\"IssuedInvitationID\":\"A-1\"",
+    )
+  let auth = signed_in("admin")
+  let model =
+    directory(page, "invites")
+    |> send(access.InvitationId("A-1"))
+    |> send(access.Submit(access.IssueInvite, "42"))
+    |> send(access.Received(1, "admin", Some(access.IssueInvite), Ok(receipt)))
+    |> send(access.Snapshot(1, "admin", data))
+  let html = render(model, auth)
+  string.contains(html, "/join#SECRET") |> should.be_true
+  string.contains(html, "old@example.test") |> should.be_true
+  string.split(html, "Invitation ID · A-1") |> list.length |> should.equal(3)
+  access.change_fields(model, access.IssueInvite) |> should.equal(None)
+  render(access.select_tab(model, "people"), auth)
+  |> string.contains("SECRET")
+  |> should.be_false
 }

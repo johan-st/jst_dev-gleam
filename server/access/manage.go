@@ -6,11 +6,12 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"errors"
-	"net/mail"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"scion/opgrant"
 
@@ -72,6 +73,12 @@ func (s *Store) directory(ctx context.Context, actor string, actions bool) (api.
 		d.Custom[name] = name != defaultRole
 	}
 	if manage {
+		d.InvitationIDs = make(map[string]string, len(t.InvitationIDs))
+		for id, reference := range t.InvitationIDs {
+			if id != actor {
+				d.InvitationIDs[id] = reference
+			}
+		}
 		if actions {
 			d.Effective = make(map[string]api.Role, len(t.Members))
 		}
@@ -212,8 +219,21 @@ func (t *transaction) active(i invite) bool {
 	return i.Expires > int64(t.at.Latest) && i.Grant != "" && i.Grant == t.Members[i.Issuer].Grant
 }
 
-// Invite returns the only copy of a one-use, email-bound bearer secret.
-func (s *Store) Invite(ctx context.Context, actor string, revision uint64, email, name string) (string, error) {
+func validInvitationID(id string) bool {
+	if id == "" || !utf8.ValidString(id) || utf8.RuneCountInString(id) > 64 {
+		return false
+	}
+	for _, r := range id {
+		if !unicode.IsPrint(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// Invite reserves the inviter's private reference and returns the only copy
+// of the one-use bearer secret. The recipient supplies their email at signup.
+func (s *Store) Invite(ctx context.Context, actor string, revision uint64, reference, name string) (string, error) {
 	t, err := s.begin(ctx, actor, api.Invite, revision)
 	if err != nil {
 		return "", err
@@ -222,22 +242,31 @@ func (s *Store) Invite(ctx context.Context, actor string, revision uint64, email
 		name = defaultRole
 	}
 	role, ok := t.Roles[name]
-	email = strings.ToLower(strings.TrimSpace(email))
-	addr, err := mail.ParseAddress(email)
-	if err != nil || len(email) > 254 || addr.Address != email || !ok {
+	if !ok {
 		return "", api.ErrInvalid
 	}
 	if !t.mayGrant(ctx, actor, role) {
 		return "", api.ErrDenied
 	}
+	reference = strings.TrimSpace(reference)
+	if !validInvitationID(reference) {
+		return "", api.ErrInvitationID
+	}
+	// begin removed inactive links. Both sets are checked against the exact
+	// revision that commit will replace, including concurrent redemptions.
 	for _, i := range t.Invites {
-		if i.Email == email {
-			return "", api.ErrInvalid
+		if strings.EqualFold(i.Reference, reference) {
+			return "", api.ErrInvitationIDTaken
+		}
+	}
+	for _, used := range t.InvitationIDs {
+		if strings.EqualFold(used, reference) {
+			return "", api.ErrInvitationIDTaken
 		}
 	}
 	id, token := uuid.NewString(), rand.Text()
 	t.Invites[id] = invite{
-		Invitation: api.Invitation{ID: id, Email: email, Role: name, Issuer: actor, Expires: int64(t.at.Latest) + int64(24*time.Hour/time.Second)},
+		Invitation: api.Invitation{ID: id, Reference: reference, Role: name, Issuer: actor, Expires: int64(t.at.Latest) + int64(24*time.Hour/time.Second)},
 		Digest:     sha256.Sum256([]byte(token)), Grant: t.Members[actor].Grant,
 	}
 	if err = t.commit(ctx); err != nil {
@@ -277,7 +306,12 @@ func (s *Store) Accept(ctx context.Context, token, email string, prepare func(id
 		if subtle.ConstantTimeCompare(digest[:], i.Digest[:]) != 1 {
 			continue
 		}
-		if email != i.Email || !t.active(i) || !t.can(ctx, i.Issuer, api.Invite) {
+		if !t.active(i) || !t.can(ctx, i.Issuer, api.Invite) {
+			return api.ErrInvite
+		}
+		// Only older links require a particular address. Who validates any
+		// supplied email and the other account fields before we commit.
+		if (i.Email != "" && email != i.Email) || (i.Email == "" && i.Reference == "") {
 			return api.ErrInvite
 		}
 		id := uuid.NewString()
@@ -305,13 +339,18 @@ func (s *Store) Accept(ctx context.Context, token, email string, prepare func(id
 			return api.ErrInvite
 		}
 		delete(t.Invites, key)
+		if i.Reference != "" {
+			if t.InvitationIDs == nil {
+				t.InvitationIDs = make(map[string]string)
+			}
+			t.InvitationIDs[id] = i.Reference
+		}
 		if err = t.commit(ctx); err != nil {
 			return err
 		}
 		if err = save(); err != nil {
-			// The account and Scion live in separate buckets. Don't reuse a
-			// consumed link after an ambiguous Who write. Withdraw only this
-			// grant, leaving unrelated or subsequently changed roles alone.
+			// An ambiguous Who write leaves the link and reference spent.
+			// Withdraw only this grant, leaving subsequent changes alone.
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 			defer cancel()
 			current, readErr := s.read(cleanup)

@@ -77,7 +77,7 @@ func notificationSite(t *testing.T) (*httptest.Server, <-chan publication, strin
 	t.Cleanup(srv.Close)
 	request, login := testBrowser(t, site)
 	admin, alice := login("johan-st")
-	w := request("POST", "/admin/users/data?tab=invites", admin, "op=invite&revision=1&role=User&email=bob%40example.test", 200)
+	w := request("POST", "/admin/users/data?tab=invites", admin, "op=invite&revision=1&role=User&invitation_id=bob-01", 200)
 	match := regexp.MustCompile("/join#([A-Z2-7]+)").FindStringSubmatch(w.Body.String())
 	if len(match) != 2 {
 		t.Fatal("no invitation")

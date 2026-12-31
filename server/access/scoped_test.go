@@ -17,7 +17,7 @@ func TestMemberScopesAndIndependentManagement(t *testing.T) {
 	s, _, operator := fixture(t)
 	ctx := t.Context()
 	var id string
-	token, err := s.Invite(ctx, operator, 1, "new@example.test", "")
+	token, err := s.Invite(ctx, operator, 1, "new-member", "")
 	check(t, err)
 	check(t, s.Accept(ctx, token, "new@example.test", func(subject, issuer string) (func() error, error) {
 		id = subject
@@ -93,7 +93,7 @@ func TestMemberScopesAndIndependentManagement(t *testing.T) {
 	verify(true, api.ConfigureNotifications, "notification", "contact")
 	verify(true, api.ViewPhos, "phos", "dashboard")
 	verify(false, api.ProfileEdit, "profile", operator)
-	if _, err = s.Invite(ctx, id, 7, "second@example.test", "User"); !errors.Is(err, api.ErrDenied) {
+	if _, err = s.Invite(ctx, id, 7, "second-member", "User"); !errors.Is(err, api.ErrDenied) {
 		t.Fatal("Admin implicitly delegated", err)
 	}
 	if err = s.Assign(ctx, id, 7, uuid.NewString(), "User"); !errors.Is(err, api.ErrDenied) {
