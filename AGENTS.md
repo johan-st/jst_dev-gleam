@@ -2,11 +2,98 @@
 
 ## Standard production release
 
-1. Commit the intended code, tests and documentation. Keep local credentials, build output and chat attachments out of Git.
-2. Merge the work into the repository's mainline, currently `master` on `origin`. Preserve unrelated work in other checkouts.
-3. Test the merged commit and build the production image from a clean export of that commit. Check the latest Git tags and Fly release number.
-4. Create an annotated `v<number>` tag on the merge commit matching the next production release. Include the immutable image digest in the tag message. Push the mainline and tag together.
-5. Deploy that exact image to `jst-dev` with `fly.toml`. Verify the remote tag, running image, health checks and affected pages on `https://jst.dev`.
+**Use `fly deploy --build-only --push --remote-only --depot=false` from the runtime image directory.** The default Depot builder returned `401 Unauthorized` during the v87 registry push. The v86/v87 process compiles locally, packages the binaries on Fly, then deploys by digest. Skip bare `fly deploy` and `make deploy` for production.
+
+Run the blocks in order in one fresh PowerShell 7.4+ session from the repository root. Stop on failure. Use the installed Fly CLI, Git, Gleam/Erlang, Node/npm, Chrome and Go with access to the private Scion module.
+
+### 1. Select the release and export the commit
+
+Commit the intended code, tests and docs. Merge onto `master`, preserving unrelated work in other checkouts. Keep credentials, chat attachments and build output out of Git. Check the latest Git tags and Fly release. The next tag must match the next Fly release number.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$repo = $PWD.Path
+git fetch origin master --tags
+git tag --sort=-version:refname --list 'v*' | Select-Object -First 5
+$revision = git rev-parse master
+git merge-base --is-ancestor origin/master $revision
+$current = @(fly releases -a jst-dev --image)[1]
+$current
+if ($current -notmatch '^v(\d+)\s+complete\s') { throw 'Check latest Fly release' }
+$tag = 'v' + (1 + [int]$Matches[1])
+if (git tag --list $tag) { throw "$tag already exists" }
+$label = "$tag-$(git rev-parse --short $revision)"
+$work = (New-Item -ItemType Directory -Path "build/$label-$(Get-Random)").FullName
+$site = (New-Item -ItemType Directory -Path "$work/site").FullName
+$imageDir = (New-Item -ItemType Directory -Path "$work/image").FullName
+git archive --format=tar --output="$work/release.tar" $revision
+tar -xf "$work/release.tar" -C $site
+```
+
+### 2. Test and build locally
+
+Use the exported sources. For a warm build, only reuse matching `jst_lustre/build/packages` and `jst_lustre/build/.lustre/bin` caches. Confirm explicit passes for all three Chrome suites. Missing E2E variables silently skip them.
+
+```powershell
+Set-Location "$site/jst_lustre"
+gleam test
+gleam run -m lustre/dev build --minify --tailwind-entry=./src/styles.css --outdir=../compiled
+Copy-Item ../compiled/jst_lustre.min.css,../compiled/jst_lustre.min.mjs ../server/web/static/
+npm install --prefix build/browser-check --ignore-scripts playwright-core@1.66.1
+$env:NODE_PATH = (Resolve-Path build/browser-check/node_modules).Path
+Set-Location "$site/server"
+go test -count=1 ./...
+go vet ./games/... ./web
+$env:JST_GAME_E2E = "$site/compiled"
+$env:JST_CHAT_E2E = $env:JST_GAME_E2E
+go test -count=1 -timeout 4m -v ./web -run '^Test(Game|Chat|Thread)Browser$'
+
+$env:GOOS = 'linux'
+$env:GOARCH = 'amd64'
+$env:CGO_ENABLED = '0'
+go build -mod=readonly -trimpath '-ldflags=-s -w' -o "$imageDir/phos" github.com/johan-st/phos/cmd/phos
+go build -mod=readonly -trimpath '-ldflags=-s -w' -o "$imageDir/run-app" .
+Copy-Item "$site/fly.toml" "$imageDir/fly.toml"
+Set-Location $imageDir
+@"
+FROM gcr.io/distroless/base-debian12
+LABEL org.opencontainers.image.revision="$revision" org.opencontainers.image.version="$tag"
+COPY --chmod=755 run-app phos /usr/local/bin/
+ENTRYPOINT ["run-app"]
+"@ | Set-Content Dockerfile -Encoding utf8NoBOM
+```
+
+### 3. Push the image, tag and deploy
+
+The image directory should contain only `Dockerfile`, `fly.toml`, `run-app` and `phos`. Capture the registry's final `digest: sha256:…` line. The earlier `writing image sha256:…` line is a local image ID. Recheck production before tagging. Never move a published tag or force-push.
+
+```powershell
+fly deploy -a jst-dev --config fly.toml --build-only --push --image-label $label --remote-only --depot=false 2>&1 | Tee-Object "$work/push.log"
+if ((Get-Content "$work/push.log" -Raw) -notmatch "${label}: digest:\s+(sha256:[0-9a-f]{64})\b") { throw 'Missing registry digest' }
+$image = "registry.fly.io/jst-dev@$($Matches[1])"
+Set-Location $repo
+if (@(fly releases -a jst-dev --image)[1].Split()[0] -ne $current.Split()[0]) { throw 'Fly release changed' }
+if ((git rev-parse master) -ne $revision) { throw 'Local master changed' }
+git tag -a $tag $revision -m "jst.dev production $tag" -m $image
+git push --atomic origin refs/heads/master:refs/heads/master "refs/tags/${tag}:refs/tags/$tag"
+$refs = git ls-remote origin refs/heads/master "refs/tags/$tag" "refs/tags/$tag^{}"
+if ("$revision`trefs/heads/master" -notin $refs -or "$revision`trefs/tags/$tag^{}" -notin $refs) { throw 'Remote revision mismatch' }
+```
+
+Once remote `master` and the annotated tag both point to `$revision`, deploy the image recorded in the tag.
+
+```powershell
+if ((git cat-file -p $tag | Select-Object -Last 1).Trim() -ne $image) { throw 'Tag digest mismatch' }
+fly deploy -a jst-dev --config "$imageDir/fly.toml" --image $image --strategy rolling --wait-timeout 4m
+fly releases -a jst-dev --image | Select-Object -First 2
+fly machines list -a jst-dev --json | ConvertFrom-Json | ForEach-Object {
+  "$($_.id) $($_.state) v$($_.config.metadata.fly_release_version) $($_.image_ref.digest) $($_.checks.status)"
+}
+fly checks list -a jst-dev
+```
+
+Confirm the release is complete, every machine has the tagged version and digest, and running machines pass HTTP checks. Fly may auto-stop idle machines. Verify affected routes and behavior on [jst.dev](https://jst.dev), including a live interaction and refresh. Compare served `/static/jst_lustre.min.{mjs,css}` with `$site/compiled` for frontend changes.
 
 ## Build/Test Commands
 - **Go Server**:
