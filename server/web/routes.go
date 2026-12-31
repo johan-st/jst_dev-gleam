@@ -212,6 +212,30 @@ func handleProxy(l *jst_log.Logger, targetUrl string) http.Handler {
 
 // - auth
 
+// The client schedules renewal from the signed expiry. Keep the cookie valid
+// until that same deadline on both login and refresh.
+func setAuthCookie(w http.ResponseWriter, token string, expiresAt int64) error {
+	remaining := expiresAt - time.Now().Unix()
+	if remaining <= 0 {
+		return fmt.Errorf("session has expired")
+	}
+	cookie := &http.Cookie{
+		Name:     cookieAuth,
+		Value:    token,
+		Expires:  time.Unix(expiresAt, 0).UTC(),
+		MaxAge:   int(remaining),
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteStrictMode,
+	}
+	if err := cookie.Valid(); err != nil {
+		return err
+	}
+	http.SetCookie(w, cookie)
+	return nil
+}
+
 func handleAuth(l *jst_log.Logger, nc *nats.Conn, jwtSecret string, lookup permissionLookup) http.Handler {
 	type Req struct {
 		Email    string `json:"email,omitempty"`
@@ -234,7 +258,6 @@ func handleAuth(l *jst_log.Logger, nc *nats.Conn, jwtSecret string, lookup permi
 			whoBytes []byte
 			whoMsg   *nats.Msg
 			whoResp  whoApi.AuthResponse
-			cookie   *http.Cookie
 		)
 
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -298,22 +321,11 @@ func handleAuth(l *jst_log.Logger, nc *nats.Conn, jwtSecret string, lookup permi
 			return
 		}
 
-		cookie = &http.Cookie{
-			Name:     cookieAuth,
-			Value:    whoResp.Token,
-			MaxAge:   30 * 60,
-			Path:     "/",
-			HttpOnly: true,
-			Secure:   true,
-			SameSite: http.SameSiteStrictMode,
-		}
-		err = cookie.Valid()
-		if err != nil {
+		if err := setAuthCookie(w, whoResp.Token, claims.ExpiresAt); err != nil {
 			l.Error("error validating cookie: %s\n", err)
 			http.Error(w, "error validating cookie", http.StatusInternalServerError)
 			return
 		}
-		http.SetCookie(w, cookie)
 
 		resp.Subject = subject
 		resp.Wide = wide
@@ -337,7 +349,6 @@ func handleAuthRefresh(l *jst_log.Logger, nc *nats.Conn, jwtSecret string, looku
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var (
 			err      error
-			cookie   *http.Cookie
 			whoReq   whoApi.AuthRefreshRequest
 			whoBytes []byte
 			whoMsg   *nats.Msg
@@ -401,21 +412,11 @@ func handleAuthRefresh(l *jst_log.Logger, nc *nats.Conn, jwtSecret string, looku
 			return
 		}
 
-		cookie = &http.Cookie{
-			Name:     cookieAuth,
-			Value:    whoResp.Token,
-			MaxAge:   30 * 60,
-			Path:     "/",
-			HttpOnly: true,
-			Secure:   true,
-			SameSite: http.SameSiteStrictMode,
-		}
-		if err := cookie.Valid(); err != nil {
+		if err := setAuthCookie(w, whoResp.Token, claims.ExpiresAt); err != nil {
 			l.Error("error validating cookie: %s\n", err)
 			http.Error(w, "error validating cookie", http.StatusInternalServerError)
 			return
 		}
-		http.SetCookie(w, cookie)
 
 		resp.Subject = subject2
 		resp.Wide = wide

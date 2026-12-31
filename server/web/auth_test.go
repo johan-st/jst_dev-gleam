@@ -46,6 +46,52 @@ func TestLocalOrigins(t *testing.T) {
 	}
 }
 
+func TestAuthCookieLifetime(t *testing.T) {
+	site, _, secret := accessSite(t)
+	request, _ := testBrowser(t, site)
+	var cookie *http.Cookie
+	for _, step := range []struct{ path, body string }{
+		{"/api/auth", `{"username":"johan-st","password":"` + samplePassword + `"}`},
+		{"/api/auth/refresh", ""},
+	} {
+		before := time.Now().Unix()
+		w := request("POST", step.path, cookie, step.body, http.StatusOK)
+		after := time.Now().Unix()
+		cookies := w.Result().Cookies()
+		if len(cookies) != 1 || cookies[0].Name != cookieAuth {
+			t.Fatalf("%s: expected one login cookie", step.path)
+		}
+		cookie = cookies[0]
+		if cookie.Path != "/" || !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteStrictMode {
+			t.Errorf("%s: missing login cookie protections", step.path)
+		}
+		claims, err := api.VerifyClaims(secret, audience, cookie.Value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var session api.AuthResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &session); err != nil {
+			t.Fatal(err)
+		}
+		if session.ExpiresAt != claims.ExpiresAt || cookie.Expires.Unix() != claims.ExpiresAt {
+			t.Errorf("%s: response and cookie must match the signed expiry", step.path)
+		}
+		if age := int64(cookie.MaxAge); age < claims.ExpiresAt-after || age > claims.ExpiresAt-before {
+			t.Errorf("%s: cookie lasts %ds, signed session has %ds left", step.path, age, claims.ExpiresAt-after)
+		}
+	}
+}
+
+func TestAuthCookieRejectsExpiredSession(t *testing.T) {
+	w := httptest.NewRecorder()
+	if err := setAuthCookie(w, "expired", time.Now().Unix()); err == nil {
+		t.Fatal("accepted a session at its expiry deadline")
+	}
+	if w.Header().Get("Set-Cookie") != "" {
+		t.Fatal("sent a cookie for an expired session")
+	}
+}
+
 func TestLoginHTTP(t *testing.T) {
 	s, err := ns.NewServer(&ns.Options{
 		DontListen: true, JetStream: true, StoreDir: t.TempDir(), NoSigs: true, NoLog: true,
