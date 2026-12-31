@@ -1,6 +1,6 @@
 # Warm projections
 
-A runner keeps active keys in Go memory. The JetStream journal is authoritative. Each server has an independent live consumer and shares a private KV bucket for disposable checkpoints.
+A runner keeps active keys in Go memory. The JetStream journal is authoritative. Each server has an independent live consumer and uses the private `INTERNAL_STATE` KV bucket. Checkpoints use `snapshot.*`. Limit checkpoint removal to that prefix. Clearing the entire bucket would also remove the durable `settings.contact` inbox preference.
 
 ## Choosing a projection
 
@@ -23,7 +23,7 @@ A conflict requires a domain decision. Games re-evaluate a competing move once. 
 - The live consumer starts before a cold read captures the subject head. Recovery installs a matching checkpoint and replays the suffix through that head. Long suffixes and explicit history requests use a temporary filtered consumer. A lost session discards the entire in-memory cache. Reads fail while the feed recovers.
 - The checkpoint worker has two pending slots. It skips work under pressure and uses KV revision checks to avoid regression. The namespace binds the stream, creation time, schema and key. A digest detects accidental corruption. A missing, incompatible, oversized or corrupt checkpoint can be rebuilt from the retained journal.
 - Subscribe with `Changes` before enumerating a view. An update carries only a key and version. Filter the new value and deduplicate versions. A closed channel requires a fresh snapshot.
-- Protect journal subjects and `PROJECTION_SNAPSHOTS` with service-only credentials. This runner assumes permanent events. A journal with expiring records needs separate retained-head and durable-version checks before adoption.
+- Protect journal subjects and `INTERNAL_STATE` with service-only credentials. This runner assumes permanent events. A journal with expiring records needs separate retained-head and durable-version checks before adoption.
 
 ## Rollout
 

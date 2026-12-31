@@ -187,7 +187,7 @@ pub fn games(
       session.Unauthenticated, _ ->
         h.div([a.class("flex flex-wrap gap-3 justify-between items-center")], [
           ui.help_text(
-            "Sign in to create a game or see your invitations. Guests can join or watch with a private link.",
+            "Play as a guest in this browser. Sign in for member invitations and games across devices.",
           ),
           ui.button_on_click(
             "Sign In",
@@ -285,10 +285,10 @@ fn member_field(model: game.Model) -> Element(game.Msg) {
           "Opponent",
           "game-member",
           "username",
-          [#("", "Share a player link"), ..options],
+          [#("", "Share a player link"), #("@jst", "Challenge jst"), ..options],
           model.username,
           game.Username,
-          [a.disabled(model.pending || model.inviting || options == [])],
+          [a.disabled(model.pending || model.inviting)],
         )
       Some(_) ->
         ui.compact_form_select(
@@ -332,6 +332,7 @@ fn create_game(model: game.Model) -> Element(game.Msg) {
       ui.submit(
         case model.pending, string.trim(model.username) {
           True, _ -> "Creating…"
+          False, "@jst" -> "Send challenge"
           False, "" -> "Create private game"
           False, _ -> "Create and invite"
         },
@@ -341,9 +342,15 @@ fn create_game(model: game.Model) -> Element(game.Msg) {
           False -> ui.ButtonStateNormal
         },
       ),
-      ui.help_text(
-        "Choose a member to reserve their seat, or share a player link after creating the game.",
-      ),
+      ui.help_text(case model.username, model.auth {
+        "@jst", _ ->
+          "Notify the jst topic. The first signed-in player to accept takes the seat."
+        "", session.Unauthenticated ->
+          "Anyone with your player link can join. Save the game URL to return in this browser."
+        "", _ ->
+          "Share the player link after creating the game. Your opponent can play as a guest."
+        _, _ -> "Only the selected member can take the seat."
+      }),
     ]),
   ])
 }
@@ -354,6 +361,30 @@ fn invite_member(model: game.Model, room: game.Room) -> Element(game.Msg) {
     _, False -> ui.ButtonStateDisabled
     _, True -> ui.ButtonStateNormal
   }
+  case room.challenge, room.invite {
+    True, token if token != "" ->
+      h.div([a.class("grid gap-2")], [
+        case model.unconfirmed {
+          True ->
+            ui.notice(
+              "The challenge notification could not be confirmed. Share the link instead.",
+              ui.ColorOrange,
+              False,
+              None,
+            )
+          False -> ui.help_text("Waiting for a signed-in player to accept.")
+        },
+        share(model, "challenge", token, "Copy challenge link", ui.ColorTeal),
+      ])
+    _, _ -> invite_or_share(model, room, state)
+  }
+}
+
+fn invite_or_share(
+  model: game.Model,
+  room: game.Room,
+  state: ui.ButtonState,
+) -> Element(game.Msg) {
   case game.can_invite(model), room.invited_member, room.invite {
     True, "", token if token != "" ->
       h.div([a.class("grid gap-2")], [
@@ -660,7 +691,16 @@ fn status(
             [
               case room.invite {
                 "" -> element.none()
-                invite -> link_field(model, "Player invite", "join", invite)
+                invite ->
+                  link_field(
+                    model,
+                    "Player invite",
+                    case room.challenge {
+                      True -> "challenge"
+                      False -> "join"
+                    },
+                    invite,
+                  )
               },
               link_field(model, "Spectator link", "watch", token),
             ],
@@ -987,9 +1027,9 @@ pub fn view(
   chat: Option(Element(msg)),
   unread: Int,
 ) -> Element(msg) {
-  case model.id, model.auth, game.can_open(model), game.can_invite(model) {
-    "", session.Unauthenticated, _, _ ->
-      ui.sign_in_required("create a Hnefatafl game", map(game.SignIn))
+  case model.id, model.auth, game.can_open(model), game.can_host(model) {
+    _, session.Unauthenticated, _, _ if model.invited && model.challenge_link ->
+      ui.sign_in_required("accept this Hnefatafl challenge", map(game.SignIn))
     _, _, False, _ ->
       ui.error_state(
         ui.ErrorPermission,

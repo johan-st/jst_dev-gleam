@@ -1,6 +1,8 @@
 //// One authorized view per route. Never retain another room's messages.
 
+import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode.{type Decoder}
+import gleam/int
 import gleam/json.{type Json}
 import gleam/list
 import gleam/string
@@ -13,9 +15,59 @@ pub type Status {
   Denied
 }
 
-pub type Room {
-  Room(id: String, name: String, status: String)
+pub type Activity {
+  Activity(name: String, action: String, at: Int)
 }
+
+pub type Room {
+  Room(
+    id: String,
+    name: String,
+    status: String,
+    preview: String,
+    at: Int,
+    unread: Int,
+    peer: String,
+    seen: String,
+    first: String,
+    muted: Bool,
+    archived: Bool,
+    blocked: Bool,
+    reopen: Bool,
+    transfer: String,
+    kind: String,
+    participants: List(String),
+    activity: List(Activity),
+    can_leave: Bool,
+    can_block: Bool,
+  )
+}
+
+pub type Details {
+  Details(
+    edited: Bool,
+    revision: String,
+    edited_at: Int,
+    deleted: Bool,
+    reaction: String,
+    other: String,
+    file: Bool,
+    image: Bool,
+  )
+}
+
+/// Metadata for a plain message in the UI catalog.
+pub const plain = Details(False, "", 0, False, "", "", False, False)
+
+pub type Version {
+  Version(text: String, at: Int)
+}
+
+pub type History {
+  History(seq: String, revision: String, versions: List(Version), next: String)
+}
+
+const no_history = History("", "", [], "")
 
 pub type Post {
   Post(
@@ -25,7 +77,50 @@ pub type Post {
     at: Int,
     name: String,
     role: String,
+    id: String,
+    details: Details,
   )
+}
+
+pub type Outgoing {
+  Outgoing(id: String, text: String, failed: Bool)
+}
+
+pub type Draft {
+  Draft(text: String, outbox: List(Outgoing))
+}
+
+/// Leave the displayed conversation behind. Keep only the user's unsent work.
+pub fn save_draft(m: Model) -> Draft {
+  Draft(m.draft, list.map(m.outbox, fn(o) { Outgoing(..o, failed: True) }))
+}
+
+pub type Attachment {
+  Empty
+  Chosen(Selection)
+}
+
+pub type Selection {
+  Selection(
+    file: Dynamic,
+    name: String,
+    bytes: Int,
+    id: String,
+    preview: String,
+    state: FileState,
+  )
+}
+
+pub type FileState {
+  Inspecting
+  FileReady
+  Rejected(String)
+  Uploading
+  UploadFailed(String)
+}
+
+pub type Member {
+  Member(username: String, key: String)
 }
 
 pub type Model {
@@ -35,6 +130,11 @@ pub type Model {
     rooms: List(Room),
     posts: List(Post),
     can_request: Bool,
+    can_invite: Bool,
+    picker: String,
+    members: List(Member),
+    selected_members: List(String),
+    filter: String,
     can_send: Bool,
     can_close: Bool,
     draft: String,
@@ -44,77 +144,256 @@ pub type Model {
     confirming: Bool,
     unread: Int,
     initialized: Bool,
+    outbox: List(Outgoing),
+    presence: String,
+    more: Bool,
+    first: String,
+    options: Bool,
+    search: String,
+    selected: String,
+    editor: String,
+    editing: Bool,
+    deleting: Bool,
+    archived: Bool,
+    blocking: Bool,
+    copied: Bool,
+    history: History,
+    attachment: Attachment,
   )
 }
 
 pub type Msg {
   Frame(String)
+  NewChat
+  CancelNew
+  FilterMembers(String)
+  ChooseMember(String, Bool)
+  Invite
+  Answer(String, Bool)
   Changed(String)
   Submit
+  Options
+  Emoji(String)
+  Pick(Dynamic, String, Int)
+  Inspected(String, String, String)
+  CancelFile
+  Upload
+  Uploaded(String, String)
+  ShowArchived
+  Search(String)
+  Select(String)
+  Change(String, String, String)
+  Quote(Post)
+  HideHistory
+  Edit(Post)
+  EditText(String)
+  SaveEdit
+  CancelEdit
+  Delete
+  Block
+  Copy(Post)
+  Copied(String, Bool)
+  Jump
+  Retry(String)
+  Discard(String)
   Respond
   ConfirmClose
   CancelClose
   Close
   Report(String)
-  Requested(String, Bool)
+  Requested(String, Bool, String)
+  Leave
+  Left(String, Bool)
 }
 
 @external(javascript, "./chat.ffi.mjs", "connect")
 fn connect(
   id: String,
+  token: String,
   receive: fn(String) -> Nil,
-  created: fn(String, Bool) -> Nil,
+  created: fn(String, Bool, String) -> Nil,
 ) -> Nil
 
 @external(javascript, "./chat.ffi.mjs", "leave")
-fn leave() -> Nil
+fn leave(id: String) -> Nil
+
+@external(javascript, "./chat.ffi.mjs", "leaveChat")
+fn leave_chat(id: String, done: fn(Bool) -> Nil) -> Nil
 
 @external(javascript, "./chat.ffi.mjs", "command")
-fn command(kind: String, text: String) -> Nil
+fn command(kind: String, text: String, id: String, target: String) -> Nil
+
+@external(javascript, "./app.ffi.mjs", "clipboard_copy")
+fn copy(text: String, done: fn(Bool) -> Nil) -> Nil
+
+@external(javascript, "./chat.ffi.mjs", "inspectImage")
+fn inspect_image(file: Dynamic, done: fn(String, String) -> Nil) -> Nil
+
+@external(javascript, "./chat.ffi.mjs", "focusActions")
+fn focus_actions(room: String, seq: String, open: Bool) -> Nil
+
+@external(javascript, "./chat.ffi.mjs", "focusComposer")
+fn focus_composer(room: String, latest: Bool) -> Nil
+
+@external(javascript, "./chat.ffi.mjs", "upload")
+fn upload(
+  room: String,
+  id: String,
+  file: Dynamic,
+  done: fn(String) -> Nil,
+) -> Nil
+
+@external(javascript, "./chat.ffi.mjs", "jump")
+fn jump(seq: String) -> Nil
+
+@external(javascript, "./chat.ffi.mjs", "messageID")
+fn message_id() -> String
 
 /// Format broker time using the browser’s local clock.
 @external(javascript, "./chat.ffi.mjs", "clock")
 pub fn clock(ms: Int) -> String
 
+/// Render a local calendar label alongside inbox times.
+@external(javascript, "./chat.ffi.mjs", "date")
+pub fn date(ms: Int) -> String
+
+/// Unclaimed requests count once, independently of any private activity.
+pub fn attention(rooms: List(Room)) -> Int {
+  list.fold(rooms, 0, fn(total, r) {
+    case r.status {
+      "request" | "invited" -> total + 1
+      _ if r.archived || r.muted -> total
+      _ -> total + r.unread
+    }
+  })
+}
+
 /// Initialize a fresh directory or a room with no data from the previous identity.
 pub fn init(room: String) -> Model {
   Model(
-    room,
-    Loading,
-    [],
-    [],
-    False,
-    False,
-    False,
-    "",
-    "",
-    False,
-    "",
-    False,
-    0,
-    False,
+    room: room,
+    status: Loading,
+    rooms: [],
+    posts: [],
+    can_request: False,
+    can_invite: False,
+    picker: "",
+    members: [],
+    selected_members: [],
+    filter: "",
+    can_send: False,
+    can_close: False,
+    draft: "",
+    pending: "",
+    typing: False,
+    error: "",
+    confirming: False,
+    unread: 0,
+    initialized: False,
+    outbox: [],
+    presence: "",
+    more: False,
+    first: "",
+    options: False,
+    search: "",
+    selected: "",
+    editor: "",
+    editing: False,
+    deleting: False,
+    archived: False,
+    blocking: False,
+    copied: False,
+    history: no_history,
+    attachment: Empty,
   )
 }
 
-/// Open exactly one chat socket, only while a chat view is mounted.
+/// Keep one inbox per identity and a separate active room.
 pub fn start(room: String) -> Effect(Msg) {
+  open_room(room, "")
+}
+
+/// Redeem an invitation only after the site has established an account.
+pub fn open_room(room: String, token: String) -> Effect(Msg) {
   effect.from(fn(dispatch) {
-    connect(room, fn(raw) { dispatch(Frame(raw)) }, fn(id, ok) {
-      dispatch(Requested(id, ok))
-    })
+    connect(
+      room,
+      token,
+      fn(raw) { dispatch(Frame(raw)) },
+      fn(id, ok, operation) { dispatch(Requested(id, ok, operation)) },
+    )
   })
 }
 
 /// Cancel reconnects and any pending callbacks when leaving chat.
 pub fn stop() -> Effect(Msg) {
-  effect.from(fn(_) { leave() })
+  effect.from(fn(_) { leave("room") })
+}
+
+/// Stop private activity on sign-out or scope changes.
+pub fn disconnect() -> Effect(Msg) {
+  effect.from(fn(_) {
+    leave("room")
+    leave("")
+  })
+}
+
+fn activity_decoder() -> Decoder(Activity) {
+  use name <- decode.field("name", decode.string)
+  use action <- decode.field("action", decode.string)
+  use at <- decode.field("at", decode.int)
+  decode.success(Activity(name, action, at))
 }
 
 fn room_decoder() -> Decoder(Room) {
   use id <- decode.field("id", decode.string)
   use name <- decode.field("name", decode.string)
   use status <- decode.field("status", decode.string)
-  decode.success(Room(id, name, status))
+  use preview <- decode.optional_field("preview", "", decode.string)
+  use at <- decode.optional_field("at", 0, decode.int)
+  use unread <- decode.optional_field("unread", 0, decode.int)
+  use peer <- decode.optional_field("peer", "", decode.string)
+  use seen <- decode.optional_field("seen", "", decode.string)
+  use first <- decode.optional_field("first", "", decode.string)
+  use muted <- decode.optional_field("muted", False, decode.bool)
+  use archived <- decode.optional_field("archived", False, decode.bool)
+  use blocked <- decode.optional_field("blocked", False, decode.bool)
+  use reopen <- decode.optional_field("reopen", False, decode.bool)
+  use transfer <- decode.optional_field("transfer", "", decode.string)
+  use kind <- decode.optional_field("kind", "", decode.string)
+  use participants <- decode.optional_field(
+    "participants",
+    [],
+    decode.list(decode.string),
+  )
+  use activity <- decode.optional_field(
+    "activity",
+    [],
+    decode.list(activity_decoder()),
+  )
+  use can_leave <- decode.optional_field("can_leave", False, decode.bool)
+  use can_block <- decode.optional_field("can_block", kind == "", decode.bool)
+  decode.success(Room(
+    id,
+    name,
+    status,
+    preview,
+    at,
+    unread,
+    peer,
+    seen,
+    first,
+    muted,
+    archived,
+    blocked,
+    reopen,
+    transfer,
+    kind,
+    participants,
+    activity,
+    can_leave,
+    can_block,
+  ))
 }
 
 fn post_decoder() -> Decoder(Post) {
@@ -124,7 +403,76 @@ fn post_decoder() -> Decoder(Post) {
   use at <- decode.field("at", decode.int)
   use name <- decode.optional_field("name", "", decode.string)
   use role <- decode.optional_field("role", "", decode.string)
-  decode.success(Post(seq, text, mine, at, name, role))
+  use id <- decode.optional_field("id", "", decode.string)
+  use revision <- decode.optional_field("revision", "", decode.string)
+  use edited_at <- decode.optional_field("edited_at", 0, decode.int)
+  use deleted <- decode.optional_field("deleted", False, decode.bool)
+  use edited <- decode.optional_field("edited", False, decode.bool)
+  use reaction <- decode.optional_field("reaction", "", decode.string)
+  use other <- decode.optional_field("other", "", decode.string)
+  use file <- decode.optional_field("file", False, decode.bool)
+  use image <- decode.optional_field("image", False, decode.bool)
+  decode.success(Post(
+    seq,
+    text,
+    mine,
+    at,
+    name,
+    role,
+    id,
+    Details(edited, revision, edited_at, deleted, reaction, other, file, image),
+  ))
+}
+
+fn version_decoder() -> Decoder(Version) {
+  use text <- decode.field("text", decode.string)
+  use at <- decode.field("at", decode.int)
+  decode.success(Version(text, at))
+}
+
+// A room reset may remove a post, replace its text or leave a tombstone.
+// Do not keep a detached editor or an older version of the post on screen.
+fn reconcile(m: Model) -> Model {
+  let m = case
+    m.selected != ""
+    && {
+      { !m.can_send && { m.editing || m.deleting } }
+      || !list.any(m.posts, fn(p) { p.seq == m.selected && !p.details.deleted })
+    }
+  {
+    True ->
+      Model(
+        ..m,
+        selected: "",
+        editor: "",
+        editing: False,
+        deleting: False,
+        copied: False,
+      )
+    False -> m
+  }
+  case
+    m.history.seq != ""
+    && !list.any(m.posts, fn(p) {
+      p.seq == m.history.seq
+      && !p.details.deleted
+      && p.details.revision == m.history.revision
+    })
+  {
+    True -> Model(..m, history: no_history)
+    False -> m
+  }
+}
+
+fn member_decoder() -> Decoder(Member) {
+  use name <- decode.field("username", decode.string)
+  use key <- decode.field("key", decode.string)
+  decode.success(Member(name, key))
+}
+
+/// Drop directory results and selections as soon as the picker closes.
+pub fn reset_picker(m: Model) -> Model {
+  Model(..m, picker: "", members: [], selected_members: [], filter: "")
 }
 
 fn reduce(m: Model) -> Decoder(Model) {
@@ -135,7 +483,16 @@ fn reduce(m: Model) -> Decoder(Model) {
     False -> m
   }
   case kind {
+    "members" -> {
+      use id <- decode.field("id", decode.string)
+      use members <- decode.field("members", decode.list(member_decoder()))
+      case id == m.picker {
+        True -> decode.success(Model(..m, members:, pending: ""))
+        False -> decode.success(m)
+      }
+    }
     "ready" | "update" -> {
+      use can_invite <- decode.optional_field("can_invite", False, decode.bool)
       use rooms <- decode.optional_field(
         "rooms",
         [],
@@ -146,6 +503,8 @@ fn reduce(m: Model) -> Decoder(Model) {
         [],
         decode.list(post_decoder()),
       )
+      use more <- decode.optional_field("more", False, decode.bool)
+      use limit <- decode.optional_field("limit", 50, decode.int)
       use reset <- decode.optional_field("reset", False, decode.bool)
       use can_request <- decode.optional_field(
         "can_request",
@@ -161,6 +520,17 @@ fn reduce(m: Model) -> Decoder(Model) {
       let rooms =
         list.fold(rooms, previous, fn(acc, r) {
           [r, ..list.filter(acc, fn(old) { old.id != r.id })]
+        })
+      let rooms =
+        list.sort(rooms, fn(a, b) {
+          case
+            a.status == "request" || a.status == "invited",
+            b.status == "request" || b.status == "invited"
+          {
+            True, False -> int.compare(0, 1)
+            False, True -> int.compare(1, 0)
+            _, _ -> int.compare(b.at, a.at)
+          }
         })
       let old = case reset {
         True -> []
@@ -193,10 +563,23 @@ fn reduce(m: Model) -> Decoder(Model) {
           ..m,
           status: Online,
           initialized: True,
+          presence: case rooms {
+            [room, ..] if room.status == "open" -> m.presence
+            _ -> ""
+          },
           unread:,
           rooms:,
-          posts: list.take(messages, 50),
+          posts: list.take(messages, limit),
+          more:,
+          first: case m.initialized, rooms {
+            False, [room, ..] -> room.first
+            _, _ -> m.first
+          },
+          outbox: list.filter(m.outbox, fn(o) {
+            !list.any(posts, fn(p) { p.mine && p.id == o.id })
+          }),
           can_request:,
+          can_invite:,
           can_send:,
           can_close:,
           typing:,
@@ -209,23 +592,98 @@ fn reduce(m: Model) -> Decoder(Model) {
         Model(..m, rooms: list.filter(m.rooms, fn(r) { r.id != id })),
       )
     }
+    "online" -> decode.success(Model(..m, presence: "Online"))
+    "away" -> decode.success(Model(..m, presence: "Away"))
+    "absent" -> {
+      use time <- decode.optional_field("time", "", decode.string)
+      decode.success(
+        Model(..m, presence: case time {
+          "" -> "Offline"
+          _ -> "Last seen " <> time
+        }),
+      )
+    }
     "typing" -> decode.success(Model(..m, typing: True))
     "idle" -> decode.success(Model(..m, typing: False))
     "offline" ->
-      decode.success(Model(..m, status: Offline, pending: "", typing: False))
+      decode.success(
+        Model(
+          ..m,
+          status: Offline,
+          presence: "",
+          pending: "",
+          typing: False,
+          outbox: save_draft(m).outbox,
+        ),
+      )
     "denied" -> decode.success(Model(..init(m.room), status: Denied))
     "error" -> {
       use error <- decode.field("error", decode.string)
-      decode.success(Model(..m, error:, pending: ""))
+      use id <- decode.optional_field("id", "", decode.string)
+      let pending = case id == m.pending || id == "" {
+        True -> ""
+        False -> m.pending
+      }
+      let outbox =
+        list.map(m.outbox, fn(o) {
+          case o.id == id {
+            True -> Outgoing(..o, failed: True)
+            False -> o
+          }
+        })
+      decode.success(Model(..m, error:, pending:, outbox:))
+    }
+    "history" -> {
+      use id <- decode.field("id", decode.string)
+      use target <- decode.field("target", decode.string)
+      use revision <- decode.field("revision", decode.string)
+      use versions <- decode.field("versions", decode.list(version_decoder()))
+      use next <- decode.optional_field("next", "", decode.string)
+      let previous = case
+        m.history.seq == target && m.history.revision == revision
+      {
+        True -> m.history.versions
+        False -> []
+      }
+      case m.pending == id && id != "" {
+        True ->
+          decode.success(
+            Model(
+              ..m,
+              pending: "",
+              history: History(
+                target,
+                revision,
+                list.append(previous, versions),
+                next,
+              ),
+            ),
+          )
+        False -> decode.success(m)
+      }
     }
     "ack" -> {
-      let draft = case m.pending == m.draft {
-        True -> ""
-        False -> m.draft
+      use id <- decode.field("id", decode.string)
+      case id == m.pending {
+        True ->
+          decode.success(
+            Model(
+              ..m,
+              pending: "",
+              confirming: False,
+              error: "",
+              selected: "",
+              editor: "",
+              editing: False,
+              deleting: False,
+              blocking: False,
+            ),
+          )
+        False ->
+          decode.success(
+            Model(..m, outbox: list.filter(m.outbox, fn(o) { o.id != id })),
+          )
       }
-      decode.success(
-        Model(..m, pending: "", draft:, confirming: False, error: ""),
-      )
     }
     _ -> decode.success(m)
   }
@@ -239,7 +697,7 @@ pub fn receive(m: Model, raw: String) -> Model {
         next.room != "" && list.any(next.rooms, fn(r) { r.id != next.room })
       {
         True -> m
-        False -> next
+        False -> reconcile(next)
       }
     Error(_) -> Model(..m, error: "Unable to read a chat update.")
   }
@@ -255,19 +713,381 @@ pub fn can_submit(m: Model) -> Bool {
   let text = string.trim(m.draft)
   let allowed = case m.room {
     "" -> m.can_request && string.byte_size(text) <= 120
-    _ -> m.can_send && string.byte_size(text) <= 4096
+    _ ->
+      m.can_send
+      && m.attachment == Empty
+      && !m.editing
+      && string.byte_size(text) <= 4096
+      && list.length(m.outbox) < 20
   }
-  allowed && m.status == Online && m.pending == "" && text != ""
+  allowed
+  && m.status == Online
+  && m.pending == ""
+  && { m.room == "" || text != "" }
 }
 
-fn send(kind: String, text: String) -> Effect(Msg) {
-  effect.from(fn(_) { command(kind, text) })
+fn send(kind: String, text: String, id: String) -> Effect(Msg) {
+  effect.from(fn(_) { command(kind, text, id, "") })
 }
 
-/// Keep the draft until the server confirms the commit.
+fn composer_focus(room: String, latest: Bool) -> Effect(Msg) {
+  effect.from(fn(_) { focus_composer(room, latest) })
+}
+
+// Keep file work separate from the text draft. Every callback is scoped to
+// this selection, including when someone cancels and picks another image.
+fn pick(
+  m: Model,
+  file: Dynamic,
+  name: String,
+  size: Int,
+) -> #(Model, Effect(Msg)) {
+  let ext = string.lowercase(name) |> string.split(".") |> list.last
+  let state = case size, ext {
+    0, _ -> Rejected("This file is empty. Choose another file.")
+    n, _ if n > 524_288 ->
+      Rejected("This file is too large. Choose a file up to 512 KiB.")
+    _, Ok("png") | _, Ok("jpg") | _, Ok("jpeg") -> Inspecting
+    _, Ok("txt") | _, Ok("pdf") -> FileReady
+    _, _ -> Rejected("Choose a JPEG, PNG, PDF or text file.")
+  }
+  let id = message_id()
+  let selection = Selection(file, name, size, id, "", state)
+  let check = case state {
+    Inspecting ->
+      effect.from(fn(dispatch) {
+        inspect_image(file, fn(preview, error) {
+          dispatch(Inspected(id, preview, error))
+        })
+      })
+    _ -> effect.none()
+  }
+  #(
+    Model(
+      ..m,
+      attachment: Chosen(selection),
+      selected: "",
+      deleting: False,
+      copied: False,
+      error: "",
+      options: False,
+      search: "",
+    ),
+    effect.batch([check, composer_focus(m.room, False)]),
+  )
+}
+
+/// Only save a changed message that still belongs to the current sender.
+pub fn can_save_edit(m: Model) -> Bool {
+  let text = string.trim(m.editor)
+  m.editing
+  && m.can_send
+  && m.status == Online
+  && m.pending == ""
+  && text != ""
+  && string.byte_size(text) <= 4096
+  && list.any(m.posts, fn(p) {
+    p.seq == m.selected
+    && p.mine
+    && !p.details.deleted
+    && !p.details.file
+    && p.role == ""
+    && p.text != text
+  })
+}
+
+fn change(
+  m: Model,
+  kind: String,
+  target: String,
+  text: String,
+) -> #(Model, Effect(Msg)) {
+  case m.pending == "" && m.status == Online {
+    False -> #(m, effect.none())
+    True -> {
+      let id = message_id()
+      #(
+        Model(..m, pending: id, error: ""),
+        effect.from(fn(_) { command(kind, text, id, target) }),
+      )
+    }
+  }
+}
+
+/// Keep each draft separate until its corresponding operation succeeds.
 pub fn update(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
   case msg {
-    Frame(raw) -> #(receive(m, raw), effect.none())
+    NewChat -> {
+      let id = message_id()
+      #(
+        Model(..reset_picker(m), picker: id, pending: id, error: ""),
+        send("members", "", id),
+      )
+    }
+    CancelNew -> #(
+      Model(..reset_picker(m), pending: "", error: ""),
+      effect.none(),
+    )
+    FilterMembers(filter) -> #(Model(..m, filter:), effect.none())
+    ChooseMember(key, checked) -> {
+      let rest = list.filter(m.selected_members, fn(x) { x != key })
+      let selected_members = case
+        checked
+        && list.length(rest) < 7
+        && list.any(m.members, fn(member) { member.key == key })
+      {
+        True -> [key, ..rest]
+        False -> rest
+      }
+      #(Model(..m, selected_members:), effect.none())
+    }
+    Invite ->
+      case
+        m.can_invite
+        && m.selected_members != []
+        && m.pending == ""
+        && m.picker != ""
+      {
+        True -> #(
+          Model(..m, pending: m.picker, error: ""),
+          send(
+            "threads",
+            json.to_string(json.array(m.selected_members, json.string)),
+            m.picker,
+          ),
+        )
+        False -> #(m, effect.none())
+      }
+    Answer(room, accept) ->
+      case
+        m.pending == ""
+        && list.any(m.rooms, fn(r) { r.id == room && r.status == "invited" })
+      {
+        True -> #(
+          Model(..m, pending: room, error: ""),
+          send(
+            case accept {
+              True -> "accept"
+              False -> "decline"
+            },
+            room,
+            room,
+          ),
+        )
+        False -> #(m, effect.none())
+      }
+    Leave -> #(
+      Model(..m, pending: "leave"),
+      effect.from(fn(dispatch) {
+        leave_chat(m.room, fn(ok) { dispatch(Left(m.room, ok)) })
+      }),
+    )
+    Left(_, _) -> #(
+      Model(..m, pending: "", error: "Could not leave this chat. Try again."),
+      effect.none(),
+    )
+    Frame(raw) -> {
+      let next = receive(m, raw)
+      case m.editing && !next.editing && next.can_send {
+        True -> #(next, composer_focus(m.room, False))
+        False -> #(next, effect.none())
+      }
+    }
+    Emoji(emoji) -> #(
+      Model(..m, draft: m.draft <> emoji, options: False, search: ""),
+      effect.from(fn(_) { jump("") }),
+    )
+    Pick(file, name, size) ->
+      case m.can_send, m.attachment, m.editing {
+        True, Empty, False -> pick(m, file, name, size)
+        _, _, _ -> #(m, effect.none())
+      }
+    Inspected(id, preview, error) ->
+      case m.attachment {
+        Chosen(s) if s.id == id && s.state == Inspecting -> {
+          let state = case error {
+            "" -> FileReady
+            _ -> Rejected(error)
+          }
+          #(
+            Model(..m, attachment: Chosen(Selection(..s, preview:, state:))),
+            effect.none(),
+          )
+        }
+        _ -> #(m, effect.none())
+      }
+    CancelFile ->
+      case m.attachment {
+        Chosen(s) if s.state != Uploading -> #(
+          Model(..m, attachment: Empty),
+          composer_focus(m.room, False),
+        )
+        _ -> #(m, effect.none())
+      }
+    Upload ->
+      case m.attachment, m.can_send, m.status {
+        Chosen(s), True, Online ->
+          case s.state {
+            FileReady | UploadFailed(_) -> #(
+              Model(
+                ..m,
+                attachment: Chosen(Selection(..s, state: Uploading)),
+                error: "",
+              ),
+              effect.from(fn(dispatch) {
+                upload(m.room, s.id, s.file, fn(err) {
+                  dispatch(Uploaded(s.id, err))
+                })
+              }),
+            )
+            _ -> #(m, effect.none())
+          }
+        _, _, _ -> #(m, effect.none())
+      }
+    Uploaded(id, error) ->
+      case m.attachment {
+        Chosen(s) if s.id == id && s.state == Uploading ->
+          case error {
+            "" -> #(
+              Model(..m, attachment: Empty, options: False, search: ""),
+              composer_focus(m.room, True),
+            )
+            _ -> #(
+              Model(
+                ..m,
+                attachment: Chosen(Selection(..s, state: UploadFailed(error))),
+              ),
+              composer_focus(m.room, False),
+            )
+          }
+        _ -> #(m, effect.none())
+      }
+    Options if m.editing -> #(m, effect.none())
+    Options -> #(
+      Model(
+        ..m,
+        options: !m.options,
+        selected: "",
+        deleting: False,
+        copied: False,
+        search: "",
+        blocking: False,
+        confirming: False,
+      ),
+      effect.none(),
+    )
+    ShowArchived -> #(Model(..m, archived: !m.archived), effect.none())
+    Search(text) -> #(Model(..m, search: text), effect.none())
+    Select(seq) ->
+      case m.editing || m.pending != "" {
+        True -> #(m, effect.none())
+        False -> {
+          let selected = case m.selected == seq {
+            True -> ""
+            False -> seq
+          }
+          let fx =
+            effect.from(fn(_) { focus_actions(m.room, seq, selected != "") })
+          #(
+            Model(
+              ..m,
+              selected:,
+              deleting: False,
+              copied: False,
+              history: no_history,
+            ),
+            fx,
+          )
+        }
+      }
+    Change(kind, target, text) ->
+      case m.editing {
+        True -> #(m, effect.none())
+        False -> change(m, kind, target, text)
+      }
+    Quote(post) -> {
+      let excerpt =
+        post.text |> string.replace("\n", " ") |> string.slice(0, 160)
+      #(
+        Model(
+          ..m,
+          selected: "",
+          draft: "> " <> post.name <> ": " <> excerpt <> "\n" <> m.draft,
+        ),
+        effect.from(fn(_) { jump("") }),
+      )
+    }
+    HideHistory -> #(Model(..m, history: no_history), effect.none())
+    Edit(post) ->
+      case
+        m.attachment == Empty
+        && m.pending == ""
+        && m.selected == post.seq
+        && m.can_send
+        && post.mine
+        && !post.details.deleted
+        && !post.details.file
+        && post.role == ""
+      {
+        True -> #(
+          Model(
+            ..m,
+            editor: post.text,
+            editing: True,
+            options: False,
+            search: "",
+            deleting: False,
+            error: "",
+          ),
+          composer_focus(m.room, False),
+        )
+        False -> #(m, effect.none())
+      }
+    EditText(text) ->
+      case m.editing && m.pending == "" {
+        True -> #(Model(..m, editor: text, error: ""), effect.none())
+        False -> #(m, effect.none())
+      }
+    SaveEdit ->
+      case can_save_edit(m) {
+        True -> change(m, "edit", m.selected, string.trim(m.editor))
+        False -> #(m, effect.none())
+      }
+    CancelEdit ->
+      case m.editing && m.pending == "" {
+        True -> #(
+          Model(..m, editing: False, editor: "", selected: "", error: ""),
+          composer_focus(m.room, False),
+        )
+        False -> #(m, effect.none())
+      }
+    Delete -> #(
+      Model(..m, deleting: !m.deleting),
+      effect.from(fn(_) { focus_actions(m.room, m.selected, True) }),
+    )
+    Block -> #(Model(..m, blocking: !m.blocking), effect.none())
+    Copy(p) -> #(
+      m,
+      effect.from(fn(dispatch) {
+        copy(p.text, fn(ok) { dispatch(Copied(p.seq, ok)) })
+      }),
+    )
+    Copied(seq, ok) ->
+      case m.selected == seq {
+        True -> #(
+          Model(..m, copied: ok, error: case ok {
+            True -> ""
+            False -> "Unable to copy the message."
+          }),
+          effect.none(),
+        )
+        False -> #(m, effect.none())
+      }
+    Jump -> #(
+      Model(..m, search: "", options: False),
+      effect.from(fn(_) { jump(m.first) }),
+    )
+    Changed(_) if m.editing -> #(m, effect.none())
     Changed(text) -> {
       let pulse = case
         m.can_send
@@ -275,26 +1095,82 @@ pub fn update(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         && string.trim(text) != ""
         && !string.starts_with(m.room, "game-")
       {
-        True -> send("typing", "")
+        True -> send("typing", "", "")
         False -> effect.none()
       }
-      #(Model(..m, draft: text, error: ""), pulse)
+      #(
+        Model(
+          ..m,
+          draft: text,
+          error: "",
+          selected: "",
+          deleting: False,
+          copied: False,
+        ),
+        pulse,
+      )
     }
     Submit ->
       case can_submit(m) {
         False -> #(m, effect.none())
         True -> {
-          let kind = case m.room {
-            "" -> "request"
-            _ -> "send"
+          let id = message_id()
+          let text = string.trim(m.draft)
+          case m.room {
+            "" -> #(
+              Model(..m, pending: id, error: ""),
+              send("request", text, id),
+            )
+            _ -> #(
+              Model(
+                ..m,
+                draft: "",
+                error: "",
+                search: "",
+                options: False,
+                selected: "",
+                deleting: False,
+                copied: False,
+                outbox: [Outgoing(id, text, False), ..m.outbox],
+              ),
+              effect.batch([
+                send("send", text, id),
+                composer_focus(m.room, True),
+              ]),
+            )
           }
-          #(
-            Model(..m, pending: m.draft, error: ""),
-            send(kind, string.trim(m.draft)),
-          )
         }
       }
-    ConfirmClose -> #(Model(..m, confirming: True), effect.none())
+    Retry(id) ->
+      case
+        list.find(m.outbox, fn(o) { o.id == id && o.failed }),
+        m.status,
+        m.can_send
+      {
+        Ok(o), Online, True -> {
+          let outbox =
+            list.map(m.outbox, fn(item) {
+              case item.id == id {
+                True -> Outgoing(..item, failed: False)
+                False -> item
+              }
+            })
+          #(Model(..m, outbox:, error: ""), send("send", o.text, id))
+        }
+        _, _, _ -> #(m, effect.none())
+      }
+    Discard(id) -> #(
+      Model(
+        ..m,
+        outbox: list.filter(m.outbox, fn(o) { o.id != id || !o.failed }),
+        error: "",
+      ),
+      effect.none(),
+    )
+    ConfirmClose -> #(
+      Model(..m, confirming: True, options: False, blocking: False, search: ""),
+      effect.none(),
+    )
     CancelClose -> #(Model(..m, confirming: False), effect.none())
     Close | Respond ->
       case m.pending == "" && m.status == Online {
@@ -303,11 +1179,12 @@ pub fn update(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             Close -> "close"
             _ -> "respond"
           }
-          #(Model(..m, pending: kind, error: ""), send(kind, ""))
+          let id = message_id()
+          #(Model(..m, pending: id, error: ""), send(kind, "", id))
         }
         False -> #(m, effect.none())
       }
-    Report(_) | Requested(_, _) -> #(m, effect.none())
+    Report(_) | Requested(_, _, _) -> #(m, effect.none())
   }
 }
 

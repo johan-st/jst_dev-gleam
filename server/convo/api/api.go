@@ -9,10 +9,17 @@ import (
 	"time"
 )
 
+const Stream = "CHAT"
+const Prefix = "chat."
+
 const (
-	Stream    = "CHAT"
-	Retention = 7 * 24 * time.Hour
-	Window    = 50
+	MaxMembers = 8
+	Contact    = "contact"
+	Direct     = "direct"
+	Group      = "group"
+	Retention  = 7 * 24 * time.Hour
+	Window     = 50
+	History    = 500
 )
 
 var (
@@ -21,22 +28,46 @@ var (
 	ErrInvalid  = errors.New("invalid chat command")
 )
 
-// Room is a complete .meta event. The requester comes first, then the responder.
+// Room is a complete .meta event. An empty Kind denotes the original two-seat format.
 type Room struct {
-	Reported bool     `json:"reported,omitempty"`
-	Flagged  []uint64 `json:"flagged,omitempty"`
-	Hidden   []uint64 `json:"hidden,omitempty"`
-	Name     string   `json:"name"`
-	Members  []string `json:"members"`
-	Public   bool     `json:"public"`
-	Closed   bool     `json:"closed"`
+	DirectKey string                        `json:"direct_key,omitempty"`
+	Kind      string                        `json:"kind,omitempty"`
+	JoinHash  string                        `json:"join_hash,omitempty"`
+	Names     map[string]string             `json:"names,omitempty"`
+	Invited   map[string]string             `json:"invited,omitempty"`
+	Activity  []Activity                    `json:"activity,omitempty"`
+	Guest     string                        `json:"guest,omitempty"`
+	Transfer  bool                          `json:"transfer,omitempty"`
+	Former    map[string]string             `json:"former,omitempty"`
+	Muted     [MaxMembers]bool              `json:"muted"`
+	Archived  [MaxMembers]bool              `json:"archived"`
+	Blocked   [MaxMembers]bool              `json:"blocked"`
+	Reactions map[uint64][MaxMembers]string `json:"reactions,omitempty"`
+	ClosedBy  string                        `json:"closed_by,omitempty"`
+
+	Responder string   `json:"responder,omitempty"`
+	Reported  bool     `json:"reported,omitempty"`
+	Flagged   []uint64 `json:"flagged,omitempty"`
+	Deleted   []uint64 `json:"deleted,omitempty"`
+	Hidden    []uint64 `json:"hidden,omitempty"`
+	Name      string   `json:"name"`
+	Members   []string `json:"members"`
+	Public    bool     `json:"public"`
+	Closed    bool     `json:"closed"`
+}
+
+// Activity records a membership change without persisting message content.
+type Activity struct {
+	Name   string `json:"name"`
+	Action string `json:"action"`
+	At     int64  `json:"at"`
 }
 
 // Member checks the room rule after Scion has authorized an action.
 func (r Room) Member(id string) bool { return id != "" && slices.Contains(r.Members, id) }
 
 // Waiting identifies private requests that a responder can still accept.
-func (r Room) Waiting() bool { return !r.Public && !r.Closed && len(r.Members) == 1 }
+func (r Room) Waiting() bool { return r.Kind == "" && !r.Public && !r.Closed && len(r.Members) == 1 }
 
 // Readable allows members to read retained history after closing a room.
 func (r Room) Readable(id string) bool { return r.Member(id) || r.Public && id != "" }
@@ -52,15 +83,31 @@ func GameID(room string) string {
 
 var gameRoom = regexp.MustCompile("^game-[A-Z2-7]{8}$")
 
+// Revision holds one prior version of a message. The newest version is first.
+type Revision struct {
+	Seq      uint64
+	At       time.Time
+	Text     string
+	Previous *Revision
+}
+
 // Message keeps the display identity and seat at send time for game replay.
 type Message struct {
-	Name   string    `json:"name,omitempty"`
-	Role   string    `json:"role,omitempty"`
-	ID     string    `json:"id"`
-	Sender string    `json:"sender"`
-	Text   string    `json:"text"`
-	Seq    uint64    `json:"-"`
-	At     time.Time `json:"-"`
+	File     string    `json:"file,omitempty"`
+	Image    bool      `json:"image,omitempty"`
+	Edit     uint64    `json:"edit,omitempty"`
+	Deleted  bool      `json:"-"`
+	Revision uint64    `json:"-"`
+	EditedAt time.Time `json:"-"`
+	Previous *Revision `json:"-"`
+	Edited   bool      `json:"-"`
+	Name     string    `json:"name,omitempty"`
+	Role     string    `json:"role,omitempty"`
+	ID       string    `json:"id"`
+	Sender   string    `json:"sender"`
+	Text     string    `json:"text"`
+	Seq      uint64    `json:"-"`
+	At       time.Time `json:"-"`
 }
 
 // Report identifies a flagged room or message in the moderation queue.
@@ -68,10 +115,14 @@ type Report struct{ Room, Message string }
 
 // State is one room's warm projection. Treat the slices as immutable.
 type State struct {
+	Created uint64
 	ID      string
 	Version uint64
 	Room
-	Posts []Message
+	Posts       []Message
+	Older       []Message
+	EditVersion uint64
+	Suspended   bool
 }
 
 // Since returns a room-local suffix. A missing cursor requires a fresh window.
@@ -79,9 +130,21 @@ func (s State) Since(after uint64, now time.Time) ([]Message, bool) {
 	// Rebuild the window on redaction, including after a reconnect with a
 	// cursor newer than the hidden message. Never mutate a shared snapshot.
 	if len(s.Hidden) > 0 && len(s.Posts) > 0 && slices.Max(s.Hidden) >= s.Posts[0].Seq {
-		posts := slices.DeleteFunc(slices.Clone(s.Posts), func(p Message) bool {
-			return slices.Contains(s.Hidden, p.Seq) || !p.At.Add(Retention).After(now)
-		})
+		posts := make([]Message, 0, len(s.Posts))
+		for _, p := range s.Posts {
+			if !p.At.Add(Retention).After(now) {
+				continue
+			}
+			if slices.Contains(s.Hidden, p.Seq) {
+				// Moderation removes a post. An author's deletion leaves its
+				// place in the conversation without the body or any revisions.
+				if !slices.Contains(s.Deleted, p.Seq) {
+					continue
+				}
+				p = Message{Seq: p.Seq, At: p.At, Sender: p.Sender, Deleted: true}
+			}
+			posts = append(posts, p)
+		}
 		return posts, true
 	}
 	first := 0
@@ -95,4 +158,25 @@ func (s State) Since(after uint64, now time.Time) ([]Message, bool) {
 		}
 	}
 	return s.Posts[first:], true
+}
+
+// HistoryWindow returns an immutable snapshot with additional retained pages.
+// Games keep the original short window. Edits never extend message lifetime.
+func (s State) HistoryWindow() State {
+	if len(s.Older) > 0 {
+		s.Posts = slices.Concat(s.Older, s.Posts)
+		s.Older = nil
+	}
+	return s
+}
+
+// FindVisible resolves a retained post after moderation and expiry.
+func (s State) FindVisible(seq uint64) (Message, bool) {
+	posts, _ := s.HistoryWindow().Since(0, time.Now())
+	for _, p := range posts {
+		if p.Seq == seq && !p.Deleted {
+			return p, true
+		}
+	}
+	return Message{}, false
 }

@@ -29,7 +29,13 @@ type Service struct {
 // New opens durable storage. Refuse new writes at capacity instead of evicting
 // earlier positions needed for game recovery and repetition detection.
 func New(ctx context.Context, nc *nats.Conn) (*Service, error) {
-	rooms, err := projection.Open(ctx, nc, projection.Model[room, event]{
+	return NewWithStorage(ctx, nc, nc)
+}
+
+// NewWithStorage separates the game journal from the bus carrying commands,
+// updates and notifications when preview shares a production account.
+func NewWithStorage(ctx context.Context, nc, storage *nats.Conn) (*Service, error) {
+	rooms, err := projection.Open(ctx, storage, projection.Model[room, event]{
 		Stream: stream, Prefix: subject, Schema: 2,
 		JournalBytes: 128 << 20, CacheBytes: 8 << 20, CheckpointEvery: 12,
 		Size: roomBytes, Apply: apply,
@@ -103,7 +109,7 @@ func (r room) view(req api.Request) api.Response {
 	}
 	req.Principal = r.player(req)
 	role := r.role(req.Principal, round)
-	if req.UserID == "" && req.Principal == r.Creation.Player || role == "" && !r.Spectators[req.Principal] {
+	if req.UserID == "" && !r.Creation.GuestHost && req.Principal == r.Creation.Player || role == "" && !r.Spectators[req.Principal] {
 		return api.Response{Error: "private game"}
 	}
 	if r.Terminated {
@@ -119,6 +125,7 @@ func (r room) view(req api.Request) api.Response {
 		return api.Response{Error: "invalid round"}
 	}
 	view := &api.View{
+		Challenge:    r.Creation.Challenge,
 		Round:        round,
 		CurrentRound: r.round(),
 		LinksRevoked: r.Creation.WatchHash == "",
@@ -216,7 +223,7 @@ func (r room) seat(req api.Request) (event, string) {
 		}
 		return event{Kind: watched, Player: req.Principal}, ""
 	case api.Invite:
-		if req.Principal != r.Creation.Player || r.Creation.InviteHash == "" {
+		if r.Creation.Challenge || r.Creation.GuestHost || req.Principal != r.Creation.Player || r.Creation.InviteHash == "" {
 			return event{}, "private game"
 		}
 		if r.Opponent != "" || r.Invitation != nil {
@@ -239,7 +246,7 @@ func (r room) seat(req api.Request) (event, string) {
 		}
 		return event{Kind: dismissed, Player: req.Principal}, ""
 	case "":
-		if r.Invitation != nil || !matches(r.Creation.InviteHash, req.InviteHash) {
+		if r.Invitation != nil || !matches(r.Creation.InviteHash, req.InviteHash) || r.Creation.Challenge && (req.UserID == "" || req.Principal != api.Member(req.UserID)) {
 			return event{}, "private game"
 		}
 		if req.Principal == r.Creation.Player {
@@ -258,8 +265,12 @@ func (r room) seat(req api.Request) (event, string) {
 }
 
 func (r room) decide(op string, req api.Request) (event, string) {
-	if op == api.Create && (req.UserID == "" || req.Principal != api.Member(req.UserID)) {
-		return event{}, "private game"
+	if op == api.Create {
+		guest := req.UserID == "" && req.GuestHost && len(req.Principal) == 43 && req.Invitation == nil
+		account := req.UserID != "" && !req.GuestHost && req.Principal == api.Member(req.UserID)
+		if !guest && !account || req.Challenge && req.Invitation != nil {
+			return event{}, "private game"
+		}
 	}
 	if req.UserID == "" && (op == api.Close || op == api.RevokeLinks) {
 		return event{}, "private game"
@@ -277,6 +288,8 @@ func (r room) decide(op string, req api.Request) (event, string) {
 		g := rules.New()
 		return event{
 			Kind:       created,
+			GuestHost:  req.GuestHost,
+			Challenge:  req.Challenge,
 			Name:       req.Name,
 			Invitation: req.Invitation,
 			Player:     req.Principal,
@@ -288,7 +301,7 @@ func (r room) decide(op string, req api.Request) (event, string) {
 	}
 	req.Principal = r.player(req)
 	// Legacy browser hosts must sign in before resuming their rooms.
-	if req.UserID == "" && req.Principal == r.Creation.Player {
+	if req.UserID == "" && !r.Creation.GuestHost && req.Principal == r.Creation.Player {
 		return event{}, "private game"
 	}
 	if r.Terminated {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"mime"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,28 +23,41 @@ import (
 	"jst_dev/server/convo/api"
 	gameapi "jst_dev/server/games/hnefatafl/api"
 	"jst_dev/server/ntfy"
+	notify "jst_dev/server/ntfy/api"
 	tracing "jst_dev/server/phos/api"
 )
 
 const chatPath = "/api/chat/"
 
 type chatBoundary struct {
+	storage *nats.Conn
 	Management
 	store   *convo.Store
 	nc      *nats.Conn
 	updates *gameUpdates
+	limits  *chatLimits
+	secret  string
 }
 
-func (m Management) chatRoutes(ctx context.Context, mux *http.ServeMux, nc *nats.Conn, updates *gameUpdates) error {
-	store, err := convo.Open(ctx, nc)
+func (m Management) chatRoutes(ctx context.Context, mux *http.ServeMux, nc *nats.Conn, updates *gameUpdates, secret string) error {
+	storage := m.roomStorage(nc)
+	store, err := convo.Open(ctx, storage)
 	if err != nil {
 		return err
 	}
-	b := chatBoundary{m, store, nc, updates}
+	b := chatBoundary{storage: storage, Management: m, store: store, nc: nc, updates: updates, limits: &chatLimits{}, secret: secret}
+	mux.HandleFunc("GET "+chatPath+"members", b.members)
+	mux.HandleFunc("POST "+chatPath+"threads", b.threads)
+	mux.HandleFunc("POST "+chatPath+"{room}/accept", b.membership)
+	mux.HandleFunc("POST "+chatPath+"{room}/decline", b.membership)
 	mux.HandleFunc("POST "+chatPath+"session", b.post)
 	mux.HandleFunc("POST "+chatPath+"request", b.post)
+	mux.HandleFunc("POST "+chatPath+"{room}/join", b.membership)
+	mux.HandleFunc("POST "+chatPath+"{room}/leave", b.membership)
 	mux.HandleFunc("GET "+chatPath+"live", b.live)
 	mux.HandleFunc("GET "+chatPath+"reports", b.reports)
+	mux.HandleFunc("POST "+chatPath+"{room}/file", b.upload)
+	mux.HandleFunc("GET "+chatPath+"{room}/file/{message}", b.download)
 	for _, op := range []string{"report", "hide", "close"} {
 		mux.HandleFunc("POST "+chatPath+"{room}/"+op, b.control(op))
 	}
@@ -53,9 +67,10 @@ func (m Management) chatRoutes(ctx context.Context, mux *http.ServeMux, nc *nats
 func chatIdentity(r *http.Request) string { return resolveVisitor(r).chatID() }
 
 type chatCommand struct {
-	Kind string `json:"kind"`
-	ID   string `json:"id,omitempty"`
-	Text string `json:"text,omitempty"`
+	Target string `json:"target,omitempty"`
+	Kind   string `json:"kind"`
+	ID     string `json:"id,omitempty"`
+	Text   string `json:"text,omitempty"`
 }
 
 func (b chatBoundary) check(r *http.Request, room string, c chatCommand, actions ...string) error {
@@ -124,9 +139,15 @@ func (b chatBoundary) post(w http.ResponseWriter, r *http.Request) {
 		accessError(w, err)
 		return
 	}
+	if !b.allowed(r, "request") {
+		w.Header().Set("Retry-After", "60")
+		http.Error(w, "Too many requests", http.StatusTooManyRequests)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
-	created, err := b.store.Request(ctx, req.ID, chatIdentity(r), req.Name)
+	token := uuid.NewString()
+	created, err := b.store.Contact(ctx, req.ID, chatIdentity(r), req.Name, digest(token))
 	if err != nil {
 		status := http.StatusServiceUnavailable
 		if errors.Is(err, api.ErrInvalid) {
@@ -142,7 +163,7 @@ func (b chatBoundary) post(w http.ResponseWriter, r *http.Request) {
 	notified := false
 	if created {
 		data, _ := json.Marshal(ntfy.Notification{ID: req.ID, UserID: guestNotificationID, Title: "New Chat Request",
-			Message: "New chat request: https://jst.dev/chat/" + req.ID, Category: "jst.dev", Priority: ntfy.PriorityHigh, NtfyTopic: "jst",
+			Message: "Open to join the conversation.", Click: chatLink(req.ID) + "#join=" + token, Category: "jst.dev", Priority: ntfy.PriorityHigh, NtfyTopic: "jst",
 			Data: map[string]any{"room_id": req.ID}, CreatedAt: time.Now()})
 		reply, err := tracing.Request(ctx, b.nc, ntfy.SubjectNotification, data, 4*time.Second)
 		notified = err == nil && reply.Header.Get(micro.ErrorHeader) == ""
@@ -194,7 +215,14 @@ func (b chatBoundary) control(op string) http.HandlerFunc {
 						user = old
 					}
 				}
-				err = b.store.Report(r.Context(), room, user, seq)
+				if game := api.GameID(room); game != "" {
+					_, err = b.gameRole(r, game)
+					if err == nil {
+						err = b.store.GameReport(r.Context(), room, seq, false)
+					}
+				} else {
+					err = b.store.Report(r.Context(), room, user, seq)
+				}
 			}
 		} else {
 			if (op == "hide") != (seq != 0) {
@@ -209,7 +237,11 @@ func (b chatBoundary) control(op string) http.HandlerFunc {
 			}
 			err = b.authorize(r, path, []byte(r.URL.RequestURI()), action)
 			if err == nil {
-				err = b.store.Moderate(r.Context(), room, seq)
+				if api.GameID(room) != "" && op == "hide" {
+					err = b.store.GameReport(r.Context(), room, seq, true)
+				} else {
+					err = b.store.Moderate(r.Context(), room, seq)
+				}
 			}
 		}
 		if errors.Is(err, api.ErrDenied) {
@@ -226,32 +258,79 @@ func (b chatBoundary) control(op string) http.HandlerFunc {
 	}
 }
 
+func siteLink(path string) string {
+	if os.Getenv("ENVIRONMENT") == "preview" {
+		return "https://jst-dev-preview.fly.dev" + path
+	}
+	return "https://jst.dev" + path
+}
+func chatLink(id string) string { return siteLink("/chat/" + id) }
+
 type chatRoom struct {
+	Kind         string         `json:"kind,omitempty"`
+	Participants []string       `json:"participants,omitempty"`
+	Activity     []api.Activity `json:"activity,omitempty"`
+	CanLeave     bool           `json:"can_leave,omitempty"`
+	CanBlock     bool           `json:"can_block,omitempty"`
+	Transfer     string         `json:"transfer,omitempty"`
+	Muted        bool           `json:"muted,omitempty"`
+	Archived     bool           `json:"archived,omitempty"`
+	Blocked      bool           `json:"blocked,omitempty"`
+	Reopen       bool           `json:"reopen,omitempty"`
+	First        string         `json:"first,omitempty"`
+	Peer         string         `json:"peer,omitempty"`
+	Seen         string         `json:"seen,omitempty"`
+	Preview      string         `json:"preview,omitempty"`
+	At           int64          `json:"at,omitempty"`
+	Unread       int            `json:"unread,omitempty"`
+	Latest       string         `json:"latest,omitempty"`
+
 	ID     string `json:"id"`
 	Name   string `json:"name"`
 	Status string `json:"status"`
 }
 
-type chatPost struct {
-	Name string `json:"name,omitempty"`
-	Role string `json:"role,omitempty"`
-	Seq  string `json:"seq"`
+type chatRevision struct {
 	Text string `json:"text"`
-	Mine bool   `json:"mine"`
 	At   int64  `json:"at"`
 }
 
+type chatPost struct {
+	Deleted  bool   `json:"deleted,omitempty"`
+	Revision string `json:"revision,omitempty"`
+	EditedAt int64  `json:"edited_at,omitempty"`
+	Edited   bool   `json:"edited,omitempty"`
+	Reaction string `json:"reaction,omitempty"`
+	Other    string `json:"other,omitempty"`
+	File     bool   `json:"file,omitempty"`
+	Image    bool   `json:"image,omitempty"`
+	ID       string `json:"id,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Role     string `json:"role,omitempty"`
+	Seq      string `json:"seq"`
+	Text     string `json:"text"`
+	Mine     bool   `json:"mine"`
+	At       int64  `json:"at"`
+}
+
 type chatFrame struct {
-	Kind       string     `json:"kind"`
-	Rooms      []chatRoom `json:"rooms,omitempty"`
-	Messages   []chatPost `json:"messages,omitempty"`
-	Cutoff     int64      `json:"cutoff,omitempty"`
-	Reset      bool       `json:"reset,omitempty"`
-	CanRequest bool       `json:"can_request,omitempty"`
-	CanSend    bool       `json:"can_send,omitempty"`
-	CanClose   bool       `json:"can_close,omitempty"`
-	Error      string     `json:"error,omitempty"`
-	ID         string     `json:"id,omitempty"`
+	Target     string         `json:"target,omitempty"`
+	Revision   string         `json:"revision,omitempty"`
+	Versions   []chatRevision `json:"versions,omitempty"`
+	Next       string         `json:"next,omitempty"`
+	More       bool           `json:"more,omitempty"`
+	Limit      int            `json:"limit,omitempty"`
+	Kind       string         `json:"kind"`
+	Rooms      []chatRoom     `json:"rooms,omitempty"`
+	Messages   []chatPost     `json:"messages,omitempty"`
+	Cutoff     int64          `json:"cutoff,omitempty"`
+	Reset      bool           `json:"reset,omitempty"`
+	CanInvite  bool           `json:"can_invite,omitempty"`
+	CanRequest bool           `json:"can_request,omitempty"`
+	CanSend    bool           `json:"can_send,omitempty"`
+	CanClose   bool           `json:"can_close,omitempty"`
+	Error      string         `json:"error,omitempty"`
+	ID         string         `json:"id,omitempty"`
 }
 
 type chatSession struct {
@@ -262,6 +341,9 @@ type chatSession struct {
 	legacy           string
 	actions          []string
 	after            uint64
+	limit            int
+	editVersion      uint64
+	expiry           map[string]time.Time
 	visible          map[string]uint64
 }
 
@@ -279,19 +361,45 @@ func (s *chatSession) participant(r api.State) string {
 	return s.user
 }
 
+// Offer a handoff only on the exact guest deep link. Never expose a list
+// of guest chats to an account on a shared browser.
+func (s *chatSession) claimable(r api.State) string {
+	if s.room != r.ID || !s.can(rights.ChatRequest) || len(r.Members) == 0 || r.Member(s.user) || r.Former[s.user] != "" {
+		return ""
+	}
+	v := resolveVisitor(s.r)
+	if v.account == "" || v.invalid {
+		return ""
+	}
+	for _, token := range []string{v.guest, v.oldChat} {
+		if token != "" && r.Members[0] == "guest-"+digest(token) {
+			return r.Members[0]
+		}
+	}
+	return ""
+}
+
 func (s *chatSession) roomView(r api.State) (chatRoom, bool) {
-	v := chatRoom{ID: r.ID, Name: r.Name, Status: "open"}
+	v := chatRoom{ID: r.ID, Name: r.Name, Status: "open", Kind: r.Kind}
 	switch {
 	case s.game != "":
 		return v, r.ID == s.room
+	case s.claimable(r) != "":
+		return chatRoom{ID: r.ID, Status: "claim"}, true
+	case r.Former[s.user] != "":
+		return v, false
+	case s.room == "" && r.Invited[s.user] != "" && !r.Closed && s.can(rights.ChatSend):
+		v.Status = "invited"
 	case !r.Readable(s.participant(r)):
-		if !r.Waiting() || !s.can(rights.ChatRespond) {
+		if !r.Waiting() || !s.can(rights.ChatRespond) || s.store.Blocked(s.r.Context(), s.user, r.Members[0]) {
 			return v, false
 		}
 		v.Status = "request"
-	case r.Closed:
+	case r.Closed || r.Suspended:
 		v.Status = "closed"
-	case r.Waiting():
+	case len(r.Invited) > 0 && len(r.Members) == 1:
+		v.Status = "pending"
+	case r.Waiting() || r.Kind == api.Contact && len(r.Members) == 1 && r.JoinHash != "":
 		v.Status = "waiting"
 	}
 	return v, true
@@ -343,6 +451,109 @@ func (s *chatSession) sendGame(ctx context.Context, c chatCommand) error {
 	return s.store.PostGame(ctx, s.room, api.Message{ID: c.ID, Sender: s.user, Name: name, Role: role, Text: c.Text})
 }
 
+func chatResponder(r api.State) string {
+	if r.Responder == "" {
+		return "Support"
+	}
+	return r.Responder
+}
+
+// Only members receive previews, timestamps and unread counts.
+func (s *chatSession) summary(r api.State, v *chatRoom) error {
+	user := s.participant(r)
+	seat := slices.Index(r.Members, user)
+	if seat < 0 {
+		return nil
+	}
+	if r.Kind != "" {
+		var others []string
+		for _, id := range r.Members {
+			v.Participants = append(v.Participants, r.Names[id])
+			if id != user {
+				others = append(others, r.Names[id])
+			}
+		}
+		if len(r.Invited) > 0 {
+			var pending []string
+			for _, name := range r.Invited {
+				pending = append(pending, name+" (invited)")
+			}
+			slices.Sort(pending)
+			others = append(others, pending...)
+		}
+		if len(others) == 0 && r.Kind != api.Contact {
+			others = []string{"No other participants"}
+		}
+		v.Peer = strings.Join(others, ", ")
+		v.CanLeave = r.Kind == api.Contact && seat != 0 || r.Kind == api.Group
+		if s.room != "" {
+			for _, event := range r.Activity {
+				if time.UnixMilli(event.At).Add(api.Retention).After(time.Now()) {
+					v.Activity = append(v.Activity, event)
+				}
+			}
+		}
+	} else if len(r.Members) == 2 {
+		v.Peer = r.Name
+		if seat == 0 {
+			v.Peer = chatResponder(r)
+		}
+	}
+	v.CanBlock = (r.Kind == "" || r.Kind == api.Direct) && len(r.Members) == 2
+	if r.Kind == "" && !r.Closed && !r.Suspended && !r.Reported && len(r.Members) == 2 {
+		if r.Transfer {
+			v.Transfer = "offered"
+			if seat == 0 {
+				v.Transfer = "approve"
+			}
+		} else if seat == 1 && s.can(rights.ChatRespond) && len(r.Former) < 8 {
+			v.Transfer = "available"
+		}
+	}
+	cursors, err := s.store.Positions(s.r.Context(), r)
+	if err != nil {
+		return err
+	}
+	if len(r.Members) == 2 && cursors[1-seat] > 0 {
+		v.Seen = strconv.FormatUint(cursors[1-seat], 10)
+	}
+	v.Muted = r.Muted[seat]
+	v.Archived = r.Archived[seat]
+	v.Blocked = r.Blocked[seat]
+	v.Reopen = r.Kind != api.Direct && !r.Suspended && r.Closed && r.ClosedBy == user && !r.Reported && s.can(rights.ChatClose)
+	posts, _ := r.HistoryWindow().Since(0, time.Now())
+	for _, p := range posts {
+		if !p.Deleted && p.Sender != user && p.Seq > cursors[seat] {
+			v.Unread++
+			v.Latest = strconv.FormatUint(p.Seq, 10)
+			if v.First == "" {
+				v.First = v.Latest
+			}
+		}
+	}
+	if s.room == "" {
+		delete(s.expiry, r.ID)
+		if len(posts) > 0 {
+			s.expiry[r.ID] = posts[0].At.Add(api.Retention)
+		}
+	}
+	if len(posts) > 0 {
+		last := posts[len(posts)-1]
+		v.At = last.At.UnixMilli()
+		text := strings.Join(strings.Fields(last.Text), " ")
+		if runes := []rune(text); len(runes) > 100 {
+			text = string(runes[:100]) + "…"
+		}
+		if last.Deleted {
+			text = "Message deleted"
+		} else if last.Sender == user {
+			text = "You · " + text
+		}
+		v.Preview = text
+	}
+	return nil
+}
+
 // Send only the selected room's suffix. A responder sees request metadata
 // before joining, never the requester's history or typing.
 func (s *chatSession) update(rows []api.State, initial bool) bool {
@@ -354,7 +565,7 @@ func (s *chatSession) update(rows []api.State, initial bool) bool {
 			return s.denied()
 		}
 	}
-	f := chatFrame{Kind: "ready", CanRequest: s.game == "" && s.can(rights.ChatRequest)}
+	f := chatFrame{Kind: "ready", CanInvite: s.room == "" && userIDFromRequest(s.r) != "" && s.can(rights.ChatSend) && s.can(rights.ChatRequest), CanRequest: s.game == "" && s.can(rights.ChatRequest)}
 	if !initial {
 		f.Kind = "update"
 	}
@@ -362,6 +573,13 @@ func (s *chatSession) update(rows []api.State, initial bool) bool {
 		return s.denied()
 	}
 	for _, r := range rows {
+		if s.game != "" {
+			var err error
+			r, err = s.store.GameFlags(s.r.Context(), r)
+			if err != nil {
+				return false
+			}
+		}
 		v, ok := s.roomView(r)
 		if !ok {
 			if s.room != "" {
@@ -369,29 +587,88 @@ func (s *chatSession) update(rows []api.State, initial bool) bool {
 			}
 			if s.visible[r.ID] != 0 {
 				delete(s.visible, r.ID)
+				delete(s.expiry, r.ID)
 				return s.write(chatFrame{Kind: "remove", ID: r.ID})
 			}
 			continue
 		}
 		// A waiting responder should not learn when a private message arrives.
-		if v.Status == "request" && s.visible[r.ID] != 0 {
+		if (v.Status == "request" || v.Status == "claim" || v.Status == "invited") && s.visible[r.ID] != 0 {
 			continue
 		}
+		if v.Status != "request" && v.Status != "claim" && v.Status != "invited" && s.game == "" {
+			if err := s.summary(r, &v); err != nil {
+				return false
+			}
+		}
+		previous := s.visible[r.ID]
 		s.visible[r.ID] = r.Version
 		f.Rooms = append(f.Rooms, v)
-		if s.room == "" || v.Status == "request" {
+		if s.room == "" || v.Status == "request" || v.Status == "claim" || v.Status == "invited" {
 			continue
 		}
 		s.user = s.participant(r)
-		f.CanSend = !r.Closed && s.can(rights.ChatSend)
-		f.CanClose = !r.Closed && r.Member(s.user) && s.can(rights.ChatClose)
+		f.CanSend = !r.Closed && !r.Suspended && s.can(rights.ChatSend)
+		f.CanClose = !r.Closed && !r.Suspended && r.Member(s.user) && s.can(rights.ChatClose) && r.Kind != api.Group && (r.Kind != api.Contact || s.user == r.Members[0])
 		now := time.Now()
 		f.Cutoff = now.Add(-api.Retention).UnixMilli()
+		if s.game == "" {
+			r = r.HistoryWindow()
+			all, _ := r.Since(0, now)
+			f.More = len(all) > s.limit
+			f.Limit = s.limit
+			// Rebuild on message mutations, including a reconnect to an edited thread.
+			if s.editVersion != r.EditVersion || previous != r.Version && (previous != 0 || len(r.Reactions) > 0) || initial && s.limit > api.Window {
+				s.after = 0
+			}
+			s.editVersion = r.EditVersion
+		}
 		posts, reset := r.Since(s.after, now)
+		if len(posts) > s.limit {
+			posts = posts[len(posts)-s.limit:]
+			reset = true
+		}
 		f.Reset = reset
 		for _, p := range posts {
 			s.after = p.Seq
-			f.Messages = append(f.Messages, chatPost{Seq: strconv.FormatUint(p.Seq, 10), Text: p.Text, Mine: p.Sender == s.user, At: p.At.UnixMilli(), Name: p.Name, Role: p.Role})
+			ownID := ""
+			if p.Sender == s.user {
+				ownID = p.ID
+			}
+			if r.Kind != "" {
+				p.Name = r.Names[p.Sender]
+			} else if s.game == "" && len(r.Members) > 0 {
+				p.Name = r.Name
+				if p.Sender != r.Members[0] {
+					p.Name = chatResponder(r)
+					if prior := r.Former[p.Sender]; prior != "" {
+						p.Name = prior + " (previous)"
+					}
+				}
+			}
+			pair := r.Reactions[p.Seq]
+			mine := ""
+			other := []string{}
+			for i, member := range r.Members {
+				if member == s.user {
+					mine = pair[i]
+				} else if pair[i] != "" {
+					other = append(other, pair[i])
+				}
+			}
+			post := chatPost{
+				Deleted: p.Deleted, Edited: p.Edited, File: p.File != "", Image: p.Image,
+				ID: ownID, Seq: strconv.FormatUint(p.Seq, 10), Text: p.Text,
+				Mine: p.Sender == s.user, At: p.At.UnixMilli(), Name: p.Name, Role: p.Role,
+			}
+			if !p.Deleted {
+				post.Reaction, post.Other = mine, strings.Join(other, " ")
+			}
+			if p.Edited {
+				post.EditedAt = p.EditedAt.UnixMilli()
+				post.Revision = strconv.FormatUint(p.Revision, 10)
+			}
+			f.Messages = append(f.Messages, post)
 		}
 	}
 	// Hidden metadata changes should generate no traffic for an unrelated directory.
@@ -409,6 +686,33 @@ func (s *chatSession) denied() bool {
 func (s *chatSession) command(c chatCommand) bool {
 	ctx, cancel := context.WithTimeout(s.r.Context(), 5*time.Second)
 	defer cancel()
+	switch c.Kind {
+	case "typing", "read":
+		if !s.allowed(s.r, c.Kind) {
+			return true
+		}
+	default:
+		if !s.allowed(s.r, "send") {
+			return s.write(chatFrame{Kind: "error", ID: c.ID, Error: "Sending too fast. Wait a few seconds and retry."})
+		}
+	}
+	if c.Kind == "read" && s.room != "" && s.game == "" {
+		if s.check(s.r.WithContext(ctx), s.room, c, rights.ChatRead) != nil {
+			return s.denied()
+		}
+		seq, err := strconv.ParseUint(c.Text, 10, 64)
+		if err != nil || seq == 0 {
+			return false
+		}
+		err = s.store.MarkRead(ctx, s.room, s.user, seq)
+		return err == nil || errors.Is(err, api.ErrDenied)
+	}
+	if s.game == "" && s.room != "" {
+		switch c.Kind {
+		case "claim", "transfer", "accept", "cancel", "older", "history", "mute", "unmute", "archive", "restore", "block", "unblock", "reopen", "edit", "delete", "react":
+			return s.change(ctx, c)
+		}
+	}
 	action := map[string]string{"respond": rights.ChatRespond, "close": rights.ChatClose, "send": rights.ChatSend, "typing": rights.ChatSend}[c.Kind]
 	if s.room == "" || action == "" || s.game != "" && c.Kind != "send" {
 		return s.denied()
@@ -419,14 +723,22 @@ func (s *chatSession) command(c chatCommand) bool {
 	var err error
 	switch c.Kind {
 	case "respond":
-		err = s.store.Respond(ctx, s.room, s.user)
+		var name string
+		name, err = s.Users.Username(ctx, s.user)
+		if err == nil {
+			err = s.store.RespondAs(ctx, s.room, s.user, name)
+		}
 	case "close":
 		err = s.store.Close(ctx, s.room, s.user)
 	case "send":
 		if s.game != "" {
 			err = s.sendGame(ctx, c)
 		} else {
-			err = s.store.Post(ctx, s.room, api.Message{ID: c.ID, Sender: s.user, Text: c.Text})
+			var recipients []string
+			recipients, err = s.store.Send(ctx, s.room, api.Message{ID: c.ID, Sender: s.user, Text: c.Text})
+			if err == nil {
+				s.notifyReply(s.room, c.ID, recipients)
+			}
 		}
 	case "typing":
 		return s.store.Typing(ctx, s.room, s.user) == nil
@@ -450,6 +762,12 @@ func (b chatBoundary) live(w http.ResponseWriter, r *http.Request) {
 	after, _ := strconv.ParseUint(r.URL.Query().Get("after"), 10, 64)
 	s := chatSession{chatBoundary: b, r: r, conn: conn, user: chatIdentity(r), legacy: resolveVisitor(r).oldChatID(), room: id, game: api.GameID(id), after: after}
 	s.visible = map[string]uint64{}
+	s.expiry = map[string]time.Time{}
+	s.limit = api.Window
+	if id != "" && s.game == "" {
+		n, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		s.limit = max(api.Window, min(n, api.History))
+	}
 	subject := userIDFromRequest(r)
 	if subject == "" {
 		subject = access.ChatGuest
@@ -487,13 +805,18 @@ func (b chatBoundary) live(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := streamContext(r, check)
 	defer cancel()
 	s.r = r.WithContext(ctx)
+	reads, err := b.store.WatchReads(ctx, id)
+	if err != nil {
+		return
+	}
 	rows, changes, err := b.store.Watch(ctx, id)
 	if err != nil || !s.update(rows, true) {
 		return
 	}
-	var pulses <-chan string
+	var pulses, presence <-chan string
 	if id != "" && s.game == "" {
 		pulses = b.store.ListenTyping(ctx, id)
+		presence = b.store.ListenPresence(ctx, id)
 	}
 	commands := make(chan chatCommand)
 	conn.SetReadLimit(16 << 10)
@@ -513,12 +836,21 @@ func (b chatBoundary) live(w http.ResponseWriter, r *http.Request) {
 	}()
 	ticker := time.NewTicker(20 * time.Second)
 	defer ticker.Stop()
-	var lastTyping time.Time
+	var lastTyping, lastPulse, lastActive time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case now := <-ticker.C:
+			for room, expiry := range s.expiry {
+				if now.Before(expiry) {
+					continue
+				}
+				r, err := b.store.Read(ctx, room)
+				if err != nil || !s.update([]api.State{r}, false) {
+					return
+				}
+			}
 			if !s.write(chatFrame{Kind: "ping", Cutoff: time.Now().Add(-api.Retention).UnixMilli()}) {
 				return
 			}
@@ -527,8 +859,37 @@ func (b chatBoundary) live(w http.ResponseWriter, r *http.Request) {
 				s.denied()
 				return
 			}
+		case room, ok := <-reads:
+			if !ok {
+				return
+			}
+			if s.visible[room] == 0 && room != s.room {
+				continue
+			}
+			r, err := b.store.Read(ctx, room)
+			if err != nil || !s.update([]api.State{r}, false) {
+				return
+			}
 		case state, ok := <-changes:
 			if !ok || !s.update([]api.State{state}, false) {
+				return
+			}
+		case pulse := <-presence:
+			state, sender, ok := strings.Cut(pulse, ":")
+			if !ok || sender == s.user {
+				continue
+			}
+			r, err := b.store.Read(ctx, id)
+			if err != nil || r.Closed || r.Suspended || !r.Member(sender) || !r.Member(s.user) {
+				continue
+			}
+			// A background tab should not override an active one.
+			if state == "online" {
+				lastActive = time.Now()
+			} else if state != "away" || time.Since(lastActive) < 13*time.Second {
+				continue
+			}
+			if !s.write(chatFrame{Kind: state}) {
 				return
 			}
 		case sender := <-pulses:
@@ -536,10 +897,21 @@ func (b chatBoundary) live(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			state, err := b.store.Read(ctx, id)
-			if err == nil && !state.Closed && state.Readable(s.user) && state.Readable(sender) && !s.write(chatFrame{Kind: "typing"}) {
+			if err == nil && !state.Closed && !state.Suspended && state.Readable(s.user) && state.Readable(sender) && !s.write(chatFrame{Kind: "typing"}) {
 				return
 			}
 		case c := <-commands:
+			if c.Kind == "presence" {
+				if presence == nil || time.Since(lastPulse) < time.Second || c.Text != "online" && c.Text != "away" {
+					continue
+				}
+				lastPulse = time.Now()
+				r, err := b.store.Read(ctx, id)
+				if err == nil && !r.Closed && !r.Suspended && len(r.Members) == 2 && r.Member(s.user) {
+					_ = b.storage.Publish(api.Prefix+id+".presence", []byte(c.Text+":"+s.user))
+				}
+				continue
+			}
 			if c.Kind == "typing" {
 				if time.Since(lastTyping) < time.Second {
 					continue
@@ -551,4 +923,92 @@ func (b chatBoundary) live(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+func (s *chatSession) change(ctx context.Context, c chatCommand) bool {
+	actions := []string{rights.ChatRead}
+	switch c.Kind {
+	case "claim":
+		actions = append(actions, rights.ChatRequest)
+	case "transfer":
+		actions = append(actions, rights.ChatRespond)
+	case "edit", "delete", "react":
+		actions = append(actions, rights.ChatSend)
+	case "block", "unblock", "reopen":
+		actions = append(actions, rights.ChatClose)
+	}
+	if s.check(s.r.WithContext(ctx), s.room, c, actions...) != nil {
+		return s.denied()
+	}
+	if c.Kind == "claim" {
+		r, err := s.store.Read(ctx, s.room)
+		if err != nil {
+			return s.denied()
+		}
+		guest := s.claimable(r)
+		if guest == "" || s.store.Claim(ctx, s.room, guest, s.user) != nil {
+			return s.denied()
+		}
+	} else if c.Kind == "older" || c.Kind == "history" {
+		r, err := s.store.Read(ctx, s.room)
+		if err != nil || !r.Member(s.user) {
+			return s.denied()
+		}
+		if c.Kind == "history" {
+			return s.history(r, c)
+		}
+		s.limit = min(api.History, s.limit+api.Window)
+		s.after = 0
+		if !s.update([]api.State{r}, false) {
+			return false
+		}
+	} else {
+		seq, _ := strconv.ParseUint(c.Target, 10, 64)
+		if err := s.store.Change(ctx, s.room, s.user, c.Kind, seq, c.ID, c.Text); err != nil {
+			return s.write(chatFrame{Kind: "error", ID: c.ID, Error: "Could not change this conversation. Check its current state."})
+		}
+	}
+	return s.write(chatFrame{Kind: "ack", ID: c.ID})
+}
+
+func (b chatBoundary) notifyReply(room, id string, recipients []string) {
+	for _, recipient := range recipients {
+		if recipient != "" && !strings.HasPrefix(recipient, "guest-") {
+			// Personal delivery honors the recipient's saved opt-in. Never include chat text.
+			data, e := json.Marshal(notify.Notification{ID: "chat-" + id + "-" + digest(recipient), UserID: recipient, Category: "chat", Title: "Chat", Message: "You have a new message.", Click: chatLink(room), CreatedAt: time.Now()})
+			if e == nil {
+				_ = b.nc.Publish(notify.SubjectUserNotification, data)
+			}
+		}
+	}
+}
+
+// Send earlier text only to a current member explicitly inspecting this post.
+// The next cursor is a revision number, so new edits cannot shift a page.
+func (s *chatSession) history(r api.State, c chatCommand) bool {
+	seq, _ := strconv.ParseUint(c.Target, 10, 64)
+	p, ok := r.FindVisible(seq)
+	unavailable := chatFrame{Kind: "error", ID: c.ID, Error: "Edit history is unavailable."}
+	if !ok || p.Previous == nil {
+		return s.write(unavailable)
+	}
+	version := p.Previous
+	if c.Text != "" {
+		cursor, _ := strconv.ParseUint(c.Text, 10, 64)
+		for version != nil && version.Seq != cursor {
+			version = version.Previous
+		}
+		if version == nil {
+			return s.write(unavailable)
+		}
+	}
+	f := chatFrame{Kind: "history", ID: c.ID, Target: c.Target, Revision: strconv.FormatUint(p.Revision, 10)}
+	for ; version != nil; version = version.Previous {
+		if len(f.Versions) == api.Window {
+			f.Next = strconv.FormatUint(version.Seq, 10)
+			break
+		}
+		f.Versions = append(f.Versions, chatRevision{Text: version.Text, At: version.At.UnixMilli()})
+	}
+	return s.write(f)
 }

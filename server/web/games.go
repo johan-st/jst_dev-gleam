@@ -47,6 +47,7 @@ func digest(value string) string {
 }
 
 type gameCommand struct {
+	Mode           string     `json:"mode"`
 	MemberKey      string     `json:"member_key"`
 	Username       string     `json:"username"`
 	InviteVersion  int        `json:"invite_version"`
@@ -158,7 +159,7 @@ func (b gameBoundary) routes(ctx context.Context, mux *http.ServeMux, updates *g
 		b.socket(w, r, updates)
 	})
 	if b.Grants != nil {
-		games, err := hnefatafl.OpenDirectory(ctx, b.nc)
+		games, err := hnefatafl.OpenDirectory(ctx, b.roomStorage(b.nc))
 		if err != nil {
 			return err
 		}
@@ -251,6 +252,7 @@ func (b gameBoundary) memberChoices(r *http.Request) ([]gameMember, error) {
 }
 
 func (b gameBoundary) post(op string) http.HandlerFunc {
+	limits := chatBoundary{limits: &chatLimits{}}
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
@@ -283,6 +285,12 @@ func (b gameBoundary) post(op string) http.HandlerFunc {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 		req := gameRequest(r)
+		if op == api.Create && (req.UserID == "" || input.Mode == "challenge") && !limits.allowed(r, "request") {
+			w.Header().Set("Retry-After", "60")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_ = json.NewEncoder(w).Encode(api.Response{Error: "rate limited"})
+			return
+		}
 		if op == api.Close || op == api.RevokeLinks {
 			req.Principal = digest("moderator/" + req.UserID)
 		}
@@ -310,7 +318,11 @@ func (b gameBoundary) post(op string) http.HandlerFunc {
 			_ = json.NewEncoder(w).Encode(result)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]string{"id": req.ID})
+		response := map[string]any{"id": req.ID}
+		if op == api.Create && req.Challenge {
+			response["notified"] = b.challenge(r, req)
+		}
+		_ = json.NewEncoder(w).Encode(response)
 	}
 }
 
@@ -320,6 +332,11 @@ func (b gameBoundary) call(r *http.Request, op string, req *api.Request, input g
 	username := strings.TrimSpace(input.Username)
 	if req.UserID == "" {
 		switch op {
+		case api.Create:
+			if input.Mode != "link" && input.Mode != "challenge" || username != "" || input.MemberKey != "" || req.Principal == "" {
+				return api.Response{}, rights.ErrDenied
+			}
+			req.GuestHost = true
 		case api.Join, api.Watch, api.Move, api.Rematch, api.Report:
 			if username != "" || input.MemberKey != "" {
 				return api.Response{}, rights.ErrDenied
@@ -375,7 +392,13 @@ func (b gameBoundary) call(r *http.Request, op string, req *api.Request, input g
 		if err != nil {
 			return api.Response{}, err
 		}
-		if err := b.authorizeGame(r, path, data, action); err != nil {
+		actions := []string{action}
+		if op == api.Create && req.GuestHost {
+			// A guest may open a seat to play. No member lookup, reservation,
+			// directory, or account creation grant is exposed to the guest.
+			actions = []string{rights.GameJoin, rights.GameLive, rights.GameMove}
+		}
+		if err := b.authorizeGame(r, path, data, actions...); err != nil {
 			return api.Response{}, err
 		}
 		return api.Call(r.Context(), b.nc, op, *req)
@@ -383,7 +406,11 @@ func (b gameBoundary) call(r *http.Request, op string, req *api.Request, input g
 	switch op {
 	case api.Create:
 		req.Side = input.Side
-		key := b.memberKey(req.UserID)
+		req.Challenge = input.Mode == "challenge"
+		if input.Mode != "" && (input.Mode != "link" && !req.Challenge || username != "" || input.MemberKey != "") {
+			return api.Response{Error: "invalid setup"}, nil
+		}
+		key := b.hostKey(r, req.UserID)
 		for range 3 {
 			var id [5]byte
 			if _, err := rand.Read(id[:]); err != nil {
@@ -604,7 +631,7 @@ func (b gameBoundary) socket(w http.ResponseWriter, r *http.Request, updates *ga
 	}()
 	feed := gameFeed{
 		watching: &watching, watch: watch, authorize: authorizeFeed,
-		conn: conn, nc: b.nc, session: session, memberKey: b.memberKey(req.UserID), oldKey: v.oldGame,
+		conn: conn, nc: b.nc, session: session, memberKey: b.hostKey(r, req.UserID), oldKey: v.oldGame,
 		req: req,
 	}
 	listener, unlisten := updates.listen(id, false)

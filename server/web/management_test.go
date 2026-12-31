@@ -28,6 +28,7 @@ import (
 	rights "jst_dev/server/access/api"
 	"jst_dev/server/articles"
 	"jst_dev/server/games/hnefatafl"
+	"jst_dev/server/internal/roomspace"
 	"jst_dev/server/jst_log"
 	"jst_dev/server/ntfy"
 	"jst_dev/server/urlShort"
@@ -69,7 +70,12 @@ func accessSite(t *testing.T) (*httpServer, Management, string) {
 		cancel()
 		t.Fatal(err)
 	}
-	games, err := hnefatafl.New(ctx, nc)
+	storage, err := roomspace.Open(ctx, nc)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	games, err := hnefatafl.NewWithStorage(ctx, nc, storage)
 	if err != nil {
 		cancel()
 		t.Fatal(err)
@@ -118,7 +124,7 @@ func accessSite(t *testing.T) (*httpServer, Management, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	management := Management{Users: users, Grants: store}
+	management := Management{Users: users, Grants: store, RoomStorage: storage}
 	repo, err := articles.OpenStore(ctx, nc)
 	if err != nil {
 		t.Fatal(err)

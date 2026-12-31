@@ -100,8 +100,12 @@ pub opaque type Samples {
     panel_sound: Bool,
     panel: String,
     preview: chat.Model,
+    private_actions: Bool,
+    private_reaction: String,
+    private_editor: Option(String),
     private_draft: String,
     private_reply: String,
+    selected_file: String,
     copied: Bool,
     modal_open: Bool,
     username: String,
@@ -127,6 +131,10 @@ fn initial_samples() -> Samples {
     panel_help: False,
     panel_sound: True,
     panel: "private",
+    selected_file: "",
+    private_actions: False,
+    private_editor: None,
+    private_reaction: "",
     private_draft: "",
     private_reply: "Yes, I’m here.",
     preview: chat.Model(
@@ -135,9 +143,36 @@ fn initial_samples() -> Samples {
       can_send: True,
       unread: 2,
       posts: [
-        chat.Post("3", "That was close!", False, 120_000, "Guest Y4K2", "spectator"),
-        chat.Post("2", "I nearly missed it.", True, 60_000, "", "defenders"),
-        chat.Post("1", "Watch the left edge.", False, 0, "Ola", "attackers"),
+        chat.Post(
+          "3",
+          "That was close!",
+          False,
+          120_000,
+          "Guest Y4K2",
+          "spectator",
+          "",
+          chat.plain,
+        ),
+        chat.Post(
+          "2",
+          "I nearly missed it.",
+          True,
+          60_000,
+          "",
+          "defenders",
+          "",
+          chat.plain,
+        ),
+        chat.Post(
+          "1",
+          "Watch the left edge.",
+          False,
+          0,
+          "Ola",
+          "attackers",
+          "",
+          chat.plain,
+        ),
       ],
     ),
     copied: False,
@@ -169,6 +204,7 @@ type Model {
     login_loading: Bool,
     login_failed: Bool,
     // Notification form fields
+    contact_tab: String,
     notification_form_message: String,
     notification_sending: Bool,
     // Profile page state
@@ -199,6 +235,9 @@ type Model {
     article_kv: sync.KV(String, article.Article),
     article_edits: Dict(String, Article),
     short_url_kv: sync.KV(String, short_url.ShortUrl),
+    drafts: Dict(String, chat.Draft),
+    inbox: chat.Model,
+    chat_join: String,
     chat: chat.Model,
     tools: tools.Model,
     sub_time: sync.Subscription(chat.TimeMsg),
@@ -285,6 +324,7 @@ pub type Msg {
   WindowUnfocused
 
   // Notifications
+  ContactTab(String)
   NotificationFormMessageUpdated(String)
   NotificationSendClicked
   NotificationSendResponse(Result(NotificationResponse, HttpError))
@@ -318,6 +358,7 @@ pub type Msg {
   DebugWsDoConnect
   DebugStatus(String)
 
+  InboxMsg(chat.Msg)
   ChatMsg(chat.Msg)
   ToolMsg(tools.Msg)
 
@@ -385,6 +426,16 @@ fn update_site(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     -> {
       let #(next, open) = ensure_site_socket(next)
       #(next, effect.batch([effects, open]))
+    }
+    False -> #(next, effects)
+  }
+  let #(next, effects) = case
+    changed
+    || { model.session == session.Pending && next.session != session.Pending }
+  {
+    True -> {
+      let #(next, sockets) = sync_chat(next)
+      #(next, effect.batch([effects, sockets]))
     }
     False -> #(next, effects)
   }
@@ -482,9 +533,12 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       )
     }
     GameMsg(game.SignIn) -> update(model, LoginFormToggled)
-    GameMsg(game.Created(id)) -> #(
+    GameMsg(game.Created(id, ok)) -> #(
       model,
-      modem.push(routes.to_string(routes.Hnefatafl(id)), None, None),
+      modem.push(routes.to_string(routes.Hnefatafl(id)), None, case ok {
+        True -> None
+        False -> Some("unconfirmed")
+      }),
     )
     GameMsg(action) -> {
       let #(next, effects) = game.update(model.game, action)
@@ -740,7 +794,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       #(
         next,
         effect.batch([
-          effect.map(chat.stop(), ChatMsg),
+          effect.map(chat.disconnect(), ChatMsg),
           effect.map(game.start(next.game), GameMsg),
           request,
         ]),
@@ -778,17 +832,53 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       }
     }
     AuthRefreshResponse(Error(_)) -> #(model, effect.none())
-    ChatMsg(chat.Requested(id, notified)) -> {
+    InboxMsg(chat.Requested(_, _, operation))
+      if model.inbox.pending != operation
+    -> #(model, effect.none())
+    InboxMsg(chat.Requested(_, _, _))
+      if model.route != routes.Chat && model.route != routes.Notifications
+    -> #(
+      Model(
+        ..model,
+        inbox: chat.Model(
+          ..chat.reset_picker(model.inbox),
+          draft: "",
+          pending: "",
+        ),
+      ),
+      effect.none(),
+    )
+    InboxMsg(chat.Requested(id, notified, _)) -> {
       let warning = case notified {
         True -> ""
         False -> "Chat opened. The notification could not be confirmed."
       }
       let next = chat.Model(..chat.init(id), error: warning)
       #(
-        Model(..model, chat: next),
+        Model(
+          ..model,
+          chat: next,
+          inbox: chat.Model(
+            ..chat.reset_picker(model.inbox),
+            draft: "",
+            pending: "",
+          ),
+        ),
         modem.push(routes.to_string(routes.ChatRoom(id)), None, None),
       )
     }
+    InboxMsg(action) -> {
+      let #(next, effects) = chat.update(model.inbox, action)
+      #(Model(..model, inbox: next), effect.map(effects, InboxMsg))
+    }
+    ChatMsg(chat.Left(id, True)) if id == model.chat.room -> #(
+      Model(..model, chat: chat.init(""), drafts: dict.delete(model.drafts, id)),
+      modem.push(routes.to_string(routes.Chat), None, None),
+    )
+    ChatMsg(chat.Left(id, _)) if id != model.chat.room -> #(
+      model,
+      effect.none(),
+    )
     ChatMsg(chat.Report(seq)) -> {
       let action = case seq {
         "" -> tools.ReportRoom(model.chat.room)
@@ -798,7 +888,11 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     }
     ChatMsg(action) -> {
       let #(next, effects) = chat.update(model.chat, action)
-      #(Model(..model, chat: next), effect.map(effects, ChatMsg))
+      let chat_join = case next.status {
+        chat.Online -> ""
+        _ -> model.chat_join
+      }
+      #(Model(..model, chat: next, chat_join:), effect.map(effects, ChatMsg))
     }
     ToolMsg(msg) -> {
       let #(next, fx) = tools.update(model.tools, msg, model.base_uri)
@@ -1127,14 +1221,22 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       #(Model(..model, expanded_urls: updated_expanded_urls), effect.none())
     }
     // NOTIFICATION HANDLERS
+    ContactTab(tab) -> #(
+      Model(..model, contact_tab: tab, notice: Ready),
+      effect.none(),
+    )
     NotificationFormMessageUpdated(message) -> {
       #(
         Model(..model, notification_form_message: message, notice: Ready),
         effect.none(),
       )
     }
+    NotificationSendClicked if model.notification_sending -> #(
+      model,
+      effect.none(),
+    )
     NotificationSendClicked -> {
-      case model.notification_form_message {
+      case string.trim(model.notification_form_message) {
         "" -> #(model, effect.none())
         message -> {
           let request = notification.create_notification_request(message)
@@ -1818,12 +1920,16 @@ fn clear_user_forms(model: Model) -> Model {
     Model(
       ..model,
       access: access.clear(model.access),
+      drafts: dict.new(),
+      chat_join: "",
+      inbox: chat.init(""),
       chat: chat.init(""),
       article_edits: dict.new(),
       short_url_form_target_url: "",
       short_url_form_short_code: "",
       short_url_save: Ready,
       tools: tools.empty(model.tools.generation + 1),
+      contact_tab: "chat",
       notification_form_message: "",
       notification_sending: False,
       expanded_urls: set.new(),
@@ -1859,8 +1965,22 @@ fn game_chat(model: Model) -> #(Model, Effect(Msg)) {
 }
 
 fn navigate_chat(model: Model, changed_identity: Bool) -> #(Model, Effect(Msg)) {
+  let current = model.chat
+  let drafts = case changed_identity, current.room {
+    True, _ -> dict.new()
+    _, "" -> model.drafts
+    _, id ->
+      case
+        string.starts_with(id, "game-")
+        || current.status == chat.Denied
+        || { current.draft == "" && current.outbox == [] }
+      {
+        True -> dict.delete(model.drafts, id)
+        False -> dict.insert(model.drafts, id, chat.save_draft(current))
+      }
+  }
+  let model = Model(..model, drafts:)
   let target = case model.route {
-    routes.Chat -> Some("")
     routes.ChatRoom(id) -> Some(id)
     _ -> None
   }
@@ -1869,12 +1989,30 @@ fn navigate_chat(model: Model, changed_identity: Bool) -> #(Model, Effect(Msg)) 
       Model(..model, chat: chat.init("")),
       effect.map(chat.stop(), ChatMsg),
     )
+    Some(_), session.Unauthenticated if model.chat_join != "" -> #(
+      Model(..model, chat: chat.init("")),
+      effect.map(chat.stop(), ChatMsg),
+    )
     Some(id), _ -> {
       let next = case !changed_identity && model.chat.room == id {
         True -> model.chat
-        False -> chat.init(id)
+        False ->
+          case dict.get(drafts, id) {
+            Ok(draft) ->
+              chat.Model(
+                ..chat.init(id),
+                draft: draft.text,
+                outbox: draft.outbox,
+              )
+            Error(_) -> chat.init(id)
+          }
       }
-      #(Model(..model, chat: next), effect.map(chat.start(id), ChatMsg))
+      #(
+        Model(..model, chat: next, drafts: dict.delete(drafts, id)),
+        effect.map(chat.open_room(id, model.chat_join), fn(msg) {
+          SessionBound(model.session_generation, ChatMsg(msg))
+        }),
+      )
     }
   }
 }
@@ -1896,7 +2034,6 @@ fn set_session(model: Model, auth: Session) -> #(Model, Effect(Msg)) {
     session.subject(model.session) != session.subject(auth)
     || session.permissions(model.session) != session.permissions(auth)
     || session.wide(model.session) != session.wide(auth)
-  let start_chat = identity_changed || model.session == session.Pending
   let model = case identity_changed {
     False -> model
     True ->
@@ -1912,11 +2049,35 @@ fn set_session(model: Model, auth: Session) -> #(Model, Effect(Msg)) {
   }
   let #(model, fetch) = load_profile(Model(..model, session: auth, game: room))
   let #(model, directory) = load_access(model)
-  let #(model, chat_socket) = case start_chat {
-    True -> navigate_chat(model, True)
-    False -> #(model, effect.none())
+  #(model, effect.batch([fetch, directory, reconnect]))
+}
+
+// Bind sockets only after the session generation has advanced.
+fn sync_chat(model: Model) -> #(Model, Effect(Msg)) {
+  let allowed =
+    model.session == session.Unauthenticated
+    || session.permission_any(model.session, ["chat.read"])
+  let base = chat.init("")
+  case allowed {
+    False -> {
+      let empty = case model.session {
+        session.Pending -> base
+        _ -> chat.Model(..base, status: chat.Denied)
+      }
+      #(
+        Model(..model, inbox: empty, chat: empty, drafts: dict.new()),
+        effect.map(chat.disconnect(), ChatMsg),
+      )
+    }
+    True -> {
+      let #(next, room) = navigate_chat(Model(..model, inbox: base), True)
+      let inbox =
+        effect.map(chat.start(""), fn(msg) {
+          SessionBound(model.session_generation, InboxMsg(msg))
+        })
+      #(next, effect.batch([room, inbox]))
+    }
   }
-  #(model, effect.batch([fetch, directory, reconnect, chat_socket]))
 }
 
 fn update_navigation(model: Model, uri: Uri) -> #(Model, Effect(Msg)) {
@@ -1929,12 +2090,35 @@ fn update_navigation(model: Model, uri: Uri) -> #(Model, Effect(Msg)) {
     routes.Access(_), routes.Access(_) -> model
     routes.Access(_), _ | routes.Join, _ ->
       Model(..model, access: access.clear(model.access))
+    routes.Notifications, routes.Notifications -> model
+    routes.Notifications, _ ->
+      Model(
+        ..model,
+        contact_tab: "chat",
+        notification_form_message: "",
+        inbox: chat.Model(..model.inbox, draft: "", pending: "", error: ""),
+      )
+    routes.Chat, routes.Chat -> model
+    routes.Chat, _ ->
+      Model(
+        ..model,
+        inbox: chat.Model(
+          ..chat.reset_picker(model.inbox),
+          pending: "",
+          error: "",
+        ),
+      )
     routes.Profile, routes.Profile -> model
     routes.Profile, _ -> clear_profile(model)
     routes.UiComponents, _ -> Model(..model, samples: initial_samples())
     _, _ -> model
   }
-  let model = Model(..model, profile_menu_open: False, notice: Ready)
+  let chat_join = case route, uri.fragment {
+    routes.ChatRoom(_), Some("join=" <> token) -> token
+    _, _ -> ""
+  }
+  let model =
+    Model(..model, chat_join:, profile_menu_open: False, notice: Ready)
   case route {
     routes.Access(_) -> load_access(Model(..model, route:))
     routes.Join -> {
@@ -1974,6 +2158,10 @@ fn view(model: Model) -> Element(Msg) {
 
 fn view_site(page: page.Page, model: Model) -> Element(Msg) {
   let content = [save_feedback(model.notice), ..page_content(page, model)]
+  let conversation = case page {
+    page.PageChatRoom(_) -> chat_room.active(model.chat)
+    _ -> False
+  }
   // The board and trace waterfall use the available width on large screens.
   let layout = case page {
     page.PageHnefatafl(_) -> "hf-game py-4"
@@ -1985,13 +2173,23 @@ fn view_site(page: page.Page, model: Model) -> Element(Msg) {
       mouse.navigation("mousedown", UserMouseDownNavigation),
       mouse.navigation("click", UserMouseDownNavigation),
       attr.class(
-        "min-h-screen bg-zinc-900 text-zinc-100 selection:bg-pink-700 selection:text-zinc-100",
+        "bg-zinc-900 text-zinc-100 selection:bg-pink-700 selection:text-zinc-100 "
+        <> case conversation {
+          True -> "h-dvh flex flex-col overflow-hidden"
+          False -> "min-h-screen"
+        },
       ),
     ],
     [
-      view_header(model),
+      view_header(model, conversation),
       html.main(
-        [attr.class("mx-auto px-4 sm:px-6 md:px-10 " <> layout)],
+        [
+          attr.class(case conversation {
+            True ->
+              "mx-auto w-full max-w-screen-md flex-1 min-h-0 flex flex-col px-2 sm:px-6 md:px-10 pt-1 pb-[max(0.375rem,env(safe-area-inset-bottom))]"
+            False -> "mx-auto px-4 sm:px-6 md:px-10 " <> layout
+          }),
+        ],
         content,
       ),
       view_modals(model),
@@ -2008,7 +2206,7 @@ fn page_content(page: page.Page, model: Model) -> List(Element(Msg)) {
     page.PageIndex -> index.view(UserMouseDownNavigation)
     page.PageGames -> [
       hnefatafl.games(model.game, model.lobby, LoginFormToggled, LobbyMsg),
-      case game.can_open(model.game) && game.allowed(model.game, "create") {
+      case game.can_open(model.game) && game.can_host(model.game) {
         True -> element.map(hnefatafl.new_game(), GameMsg)
         False -> element.none()
       },
@@ -2117,9 +2315,12 @@ fn page_content(page: page.Page, model: Model) -> List(Element(Msg)) {
     page.PageUiComponents -> view_ui_components(model.samples)
     page.PageChatIndex ->
       list.append(
-        chat_index.view(model.chat) |> list.map(element.map(_, ChatMsg)),
+        chat_index.view(model.inbox) |> list.map(element.map(_, InboxMsg)),
         [element.map(tools.moderation(model.tools, model.session), ToolMsg)],
       )
+    page.PageChatRoom(_)
+      if model.chat_join != "" && model.session == session.Unauthenticated
+    -> [ui.sign_in_required("join this guest chat", LoginFormToggled)]
     page.PageChatRoom(_) ->
       list.append(
         chat_room.view(model.chat) |> list.map(element.map(_, ChatMsg)),
@@ -2245,6 +2446,7 @@ fn view_profile(model: Model) -> List(Element(Msg)) {
         True -> view_password_fields(model)
         False -> element.none()
       },
+      element.map(tools.inbox(model.tools, model.session), ToolMsg),
       case can_manage_notifications(model) {
         True ->
           element.map(
@@ -2268,7 +2470,7 @@ fn profile_visibility(model: Model, editable: Bool) -> Element(Msg) {
       ProfilePublicChanged,
     ),
     ui.help_text(
-      "Show my username in game invitation lists. Going private keeps existing games and shared links working.",
+      "Show my username in chat and game invitation lists. Going private keeps existing conversations, games and shared links working.",
     ),
   ])
 }
@@ -2442,29 +2644,53 @@ fn view_logo() -> Element(Msg) {
   icon.view([attr.class("h-8 w-auto text-pink-700")], icon.Logo)
 }
 
-fn view_header(model: Model) -> Element(Msg) {
+fn view_header(model: Model, conversation: Bool) -> Element(Msg) {
   let top_nav_attributes_small = [
     attr.class(
       "block w-full text-left px-4 py-2 text-sm text-zinc-400 hover:text-teal-300 hover:bg-teal-800/20 transition-colors cursor-pointer",
     ),
   ]
   html.nav(
-    [attr.class("py-2 border-b bg-zinc-800 border-pink-700 font-mono relative")],
+    [
+      attr.class(
+        "border-b bg-zinc-800 border-pink-700 font-mono relative shrink-0 "
+        <> case conversation {
+          True -> "py-1 md:pt-2 md:pb-0"
+          False -> "py-2"
+        },
+      ),
+    ],
     [
       html.div(
         [
           attr.class(
-            "flex justify-between px-4 sm:px-6 md:px-10 items-center max-w-screen-md mx-auto",
+            "flex justify-between sm:px-6 md:px-10 items-center max-w-screen-md mx-auto "
+            <> case conversation {
+              True -> "px-2 md:flex-wrap"
+              False -> "px-4"
+            },
           ),
         ],
         [
-          html.div([], [
+          html.div([attr.classes([#("hidden md:block", conversation)])], [
             view_internal_link(page.to_uri(page.PageIndex), [view_logo()]),
           ]),
-          html.div([attr.class("flex items-center space-x-8")], [
+          case conversation {
+            True ->
+              html.div(
+                [
+                  attr.class(
+                    "flex-1 min-w-0 md:flex-none md:w-full md:order-last md:border-t md:border-zinc-700 md:mt-2",
+                  ),
+                ],
+                [element.map(chat_room.header(model.chat), ChatMsg)],
+              )
+            False -> element.none()
+          },
+          html.div([attr.class("flex items-center gap-2")], [
             // Desktop navigation
             html.ul(
-              [attr.class("hidden md:flex space-x-8 pr-2")],
+              [attr.class("hidden md:flex space-x-3 pr-2")],
               list.flatten([
                 [
                   view_header_link(
@@ -2504,6 +2730,21 @@ fn view_header(model: Model) -> Element(Msg) {
                 },
               ]),
             ),
+            html.div(
+              [attr.role("status"), attr.attribute("aria-live", "polite")],
+              [
+                case chat.attention(model.inbox.rooms) {
+                  0 -> element.none()
+                  count ->
+                    view_internal_link(page.to_uri(page.PageChatIndex), [
+                      ui.status_badge(
+                        "Chat · " <> int.to_string(count),
+                        ui.ColorPink,
+                      ),
+                    ])
+                },
+              ],
+            ),
             // Hamburger menu for auth actions
             html.div([attr.class("relative")], [
               html.button(
@@ -2511,6 +2752,7 @@ fn view_header(model: Model) -> Element(Msg) {
                   attr.class(
                     "px-4 py-2 bg-zinc-800 hover:bg-teal-500/10 transition-colors duration-200",
                   ),
+                  attr.attribute("aria-label", "Site menu"),
                   mouse.on_mouse_down_no_right(ProfileMenuToggled),
                   mouse.keyboard_click(ProfileMenuToggled),
                 ],
@@ -2533,6 +2775,17 @@ fn view_header(model: Model) -> Element(Msg) {
                     [
                       html.div([attr.class("py-1")], [
                         // mobile nav
+                        case conversation {
+                          True ->
+                            html.div([attr.class("md:hidden")], [
+                              ui.menu_link(
+                                "Home",
+                                ui.ColorNeutral,
+                                routes.to_string(routes.Index),
+                              ),
+                            ])
+                          False -> element.none()
+                        },
                         html.ul(
                           [
                             attr.class(
@@ -3929,6 +4182,8 @@ fn sample_chat(msg: chat.Msg) -> Msg {
                 n * 60_000,
                 "",
                 "defenders",
+                "",
+                chat.plain,
               )
             chat.Model(..m, posts: [post, ..m.posts], draft: "")
           }
@@ -3940,32 +4195,134 @@ fn sample_chat(msg: chat.Msg) -> Msg {
 }
 
 fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
+  let toggle_options =
+    SampleChanged(fn(s) {
+      Samples(
+        ..s,
+        preview: chat.Model(..s.preview, options: !s.preview.options),
+      )
+    })
+  let toggle_actions =
+    SampleChanged(fn(s) { Samples(..s, private_actions: !s.private_actions) })
   let private =
     ui.Tab(
       "private",
       "Private",
       0,
       html.div([attr.class("flex flex-col flex-1 min-h-0 gap-2")], [
+        ui.conversation_header(
+          routes.to_string(routes.Chat),
+          "Sam",
+          "Online",
+          ui.ColorGreen,
+          samples.preview.options,
+          Some(toggle_options),
+        ),
+        case samples.preview.options {
+          True ->
+            ui.conversation_options(toggle_options, [
+              ui.help_text("Up to 500 messages · 7 days"),
+            ])
+          False -> element.none()
+        },
         ui.chat_log("No messages yet.", [
           #(
-            "2",
+            "removed",
             ui.chat_message(
-              "You",
-              True,
-              "09:41",
+              "Sam",
+              False,
+              "09:42",
               element.none(),
-              samples.private_reply,
+              ui.MessageDeleted,
               None,
             ),
           ),
           #(
+            "file",
+            ui.chat_message(
+              "You",
+              True,
+              "09:42",
+              element.none(),
+              ui.MessageFile("notes.txt", "data:text/plain,Example", False),
+              None,
+            ),
+          ),
+          #(
+            "sending",
+            ui.chat_message(
+              "You",
+              True,
+              "Sending…",
+              element.none(),
+              ui.MessageFollowup("See you there."),
+              None,
+            ),
+          ),
+          #(
+            "2",
+            html.div([], [
+              ui.chat_message(
+                "You",
+                True,
+                "09:41",
+                html.div([attr.class("flex items-center gap-2")], [
+                  ui.status_badge("Read", ui.ColorTeal),
+                  ui.message_menu(
+                    "sample",
+                    samples.private_actions,
+                    toggle_actions,
+                  ),
+                ]),
+                ui.MessageText(samples.private_reply),
+                None,
+              ),
+              html.text(samples.private_reaction),
+              case samples.private_actions {
+                False -> element.none()
+                True ->
+                  ui.message_actions("sample", toggle_actions, [
+                    ui.compact_action(
+                      "Edit",
+                      "Edit message",
+                      ui.ColorTeal,
+                      ui.ButtonStateNormal,
+                      SampleChanged(fn(s) {
+                        Samples(
+                          ..s,
+                          private_actions: False,
+                          private_editor: Some(s.private_reply),
+                        )
+                      }),
+                    ),
+                    ui.emoji_bar(
+                      ["👍", "❤️", "😂", "🎉", "👀", "🙏"],
+                      Some(samples.private_reaction),
+                      fn(emoji) {
+                        SampleChanged(fn(s) {
+                          Samples(
+                            ..s,
+                            private_actions: False,
+                            private_reaction: case s.private_reaction == emoji {
+                              True -> ""
+                              False -> emoji
+                            },
+                          )
+                        })
+                      },
+                    ),
+                  ])
+              },
+            ]),
+          ),
+          #(
             "1",
             ui.chat_message(
-              "Reply",
+              "Sam",
               False,
               "09:40",
               element.none(),
-              "Are you there?",
+              ui.MessageText("Are you there?"),
               Some(
                 SampleChanged(fn(s) {
                   Samples(
@@ -3981,25 +4338,52 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
           ),
         ]),
         ui.help_text(samples.preview.error),
-        ui.inline_form(
-          "Message",
-          "Write a reply",
-          samples.private_draft,
-          fn(value) {
-            SampleChanged(fn(s) { Samples(..s, private_draft: value) })
-          },
-          "Send",
-          case string.trim(samples.private_draft) {
-            "" -> ui.ButtonStateDisabled
-            _ -> ui.ButtonStateNormal
-          },
-          SampleChanged(fn(s) {
-            case string.trim(s.private_draft) {
-              "" -> s
-              reply -> Samples(..s, private_reply: reply, private_draft: "")
-            }
-          }),
-        ),
+        case samples.private_editor {
+          Some(value) ->
+            ui.edit_message_form(
+              value,
+              fn(new) {
+                SampleChanged(fn(s) { Samples(..s, private_editor: Some(new)) })
+              },
+              case
+                string.trim(value) == ""
+                || string.trim(value) == samples.private_reply
+              {
+                True -> ui.ButtonStateDisabled
+                False -> ui.ButtonStateNormal
+              },
+              SampleChanged(fn(s) {
+                case s.private_editor {
+                  Some(reply) if reply != "" ->
+                    Samples(
+                      ..s,
+                      private_reply: string.trim(reply),
+                      private_editor: None,
+                    )
+                  _ -> s
+                }
+              }),
+              SampleChanged(fn(s) { Samples(..s, private_editor: None) }),
+            )
+          None ->
+            ui.message_form(
+              "Write a reply",
+              samples.private_draft,
+              fn(value) {
+                SampleChanged(fn(s) { Samples(..s, private_draft: value) })
+              },
+              case string.trim(samples.private_draft) {
+                "" -> ui.ButtonStateDisabled
+                _ -> ui.ButtonStateNormal
+              },
+              SampleChanged(fn(s) {
+                case string.trim(s.private_draft) {
+                  "" -> s
+                  reply -> Samples(..s, private_reply: reply, private_draft: "")
+                }
+              }),
+            )
+        },
       ]),
     )
   let url = "https://jst.dev/games"
@@ -4063,6 +4447,24 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
           ]),
           [
             private,
+            ui.Tab(
+              "request",
+              "Request",
+              0,
+              ui.inline_form(
+                "Your name (optional)",
+                "Name (optional)",
+                samples.username,
+                fn(name) {
+                  SampleChanged(fn(s) { Samples(..s, username: name) })
+                },
+                "Start chat",
+                ui.ButtonStateNormal,
+                SampleChanged(fn(s) {
+                  Samples(..s, panel: "private", username: "")
+                }),
+              ),
+            ),
             ui.Tab(
               "chat",
               "Chat",
@@ -4392,6 +4794,36 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
           html.text("Input Fields"),
         ]),
         html.div([attr.class("max-w-md space-y-6")], [
+          ui.file_picker(fn(_, name, _) {
+            SampleChanged(fn(s) { Samples(..s, selected_file: name) })
+          }),
+          case samples.selected_file {
+            "" -> ui.help_text("Choose a sample file. Nothing is uploaded.")
+            name -> {
+              let clear =
+                SampleChanged(fn(s) { Samples(..s, selected_file: "") })
+              ui.attachment_confirmation(
+                name,
+                "Example only",
+                "",
+                "",
+                "Send file",
+                ui.ButtonStateNormal,
+                clear,
+                clear,
+              )
+            }
+          },
+          ui.attachment_confirmation(
+            "notes.txt",
+            "TXT · 28 KiB",
+            "",
+            "",
+            "Sending…",
+            ui.ButtonStatePending,
+            SampleChanged(fn(s) { s }),
+            SampleChanged(fn(s) { s }),
+          ),
           ui.form_input(
             "Email",
             samples.email,
@@ -4915,31 +5347,39 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
 }
 
 fn view_notifications(model: Model) -> List(Element(Msg)) {
+  let chat =
+    html.div([attr.class("grid gap-3 pt-1")], [
+      element.map(chat_index.feedback(model.inbox), InboxMsg),
+      case model.inbox.can_request {
+        True ->
+          html.div([attr.class("grid gap-3")], [
+            element.map(chat_index.composer(model.inbox), InboxMsg),
+            ui.help_text(
+              "Signed-in users with the jst notification link can join and read the last seven days of messages.",
+            ),
+          ])
+        False if model.inbox.status == chat.Online ->
+          ui.help_text("Chat is unavailable for this account.")
+        False -> element.none()
+      },
+    ])
+  let push = case
+    model.session == session.Unauthenticated
+    || session.permission_any(model.session, ["notification.send"])
+  {
+    True -> view_notification_form(model)
+    False ->
+      ui.help_text("Sending notifications is unavailable for this account.")
+  }
   [
-    ui.page_title("Push notifications", "title-notifications"),
-    element.map(tools.inbox(model.tools, model.session), ToolMsg),
-    case
-      model.session == session.Unauthenticated
-      || session.permission_any(model.session, ["notification.send"])
-    {
-      False ->
-        ui.help_text("Sending notifications is unavailable for this account.")
-      True ->
-        ui.card_with_title(
-          key: "want-to-get-in-touch",
-          title: "Want to get in touch?",
-          content: [
-            ui.simple_paragraph(
-              "You can send push notifications to my phone. I trust you, whoever you are to be respectfull. I am looking forward to hearing from you all!",
-            ),
-            ui.simple_paragraph(
-              "(please note that I have no way of knowing who you are so if you want me to get back to you, please include a way to contact you)",
-            ),
-            html.div([attr.class("h-16")], []),
-            view_notification_form(model),
-          ],
-        )
-    },
+    ui.tabbed_panel(
+      "push-me",
+      "Contact",
+      ui.page_title("Push Me", "title-notifications"),
+      [ui.Tab("chat", "Chat", 0, chat), ui.Tab("push", "Push message", 0, push)],
+      model.contact_tab,
+      ContactTab,
+    ),
   ]
 }
 
@@ -4948,7 +5388,7 @@ fn view_notification_form(model: Model) -> Element(Msg) {
     ui.form_textarea(
       label: "Message",
       value: model.notification_form_message,
-      placeholder: "Enter notification message",
+      placeholder: "Write a message for the jst topic",
       height_class: "h-32",
       required: True,
       error: None,
@@ -4958,10 +5398,13 @@ fn view_notification_form(model: Model) -> Element(Msg) {
       ui.button_on_click(
         case model.notification_sending {
           True -> "Sending..."
-          False -> "Send Notification"
+          False -> "Send push"
         },
         ui.ColorTeal,
-        case model.notification_sending, model.notification_form_message == "" {
+        case
+          model.notification_sending,
+          string.trim(model.notification_form_message) == ""
+        {
           True, _ -> ui.ButtonStatePending
           False, True -> ui.ButtonStateDisabled
           _, _ -> ui.ButtonStateNormal
@@ -4988,7 +5431,7 @@ fn init(_) -> #(Model, Effect(Msg)) {
   let access = access.empty(result.unwrap(uri.origin(uri), ""))
   // Only the invitation form needs its one-use fragment.
   let base_uri = case route {
-    routes.Join -> uri.Uri(..uri, fragment: None)
+    routes.Join | routes.ChatRoom(_) -> uri.Uri(..uri, fragment: None)
     _ -> uri
   }
 
@@ -5018,6 +5461,7 @@ fn init(_) -> #(Model, Effect(Msg)) {
       login_loading: False,
       login_failed: False,
       // Notification form fields
+      contact_tab: "chat",
       notification_form_message: "",
       notification_sending: False,
       // profile state
@@ -5071,6 +5515,9 @@ fn init(_) -> #(Model, Effect(Msg)) {
         decoder_value: short_url.decoder(),
         start_revision: 0,
       ),
+      drafts: dict.new(),
+      chat_join: "",
+      inbox: chat.init(""),
       chat: chat.init(""),
       tools: tools.empty(0),
       sub_time: sync.sub_new(

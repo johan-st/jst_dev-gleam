@@ -152,3 +152,197 @@ func TestCommittedRoomSingleResponder(t *testing.T) {
 		t.Fatal("room metadata must not expire")
 	}
 }
+
+func TestChatHistoryAndActions(t *testing.T) {
+	ctx := t.Context()
+	connect := testbroker.Start(t)
+	s, err := Open(ctx, connect())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := uuid.NewString()
+	if _, err = s.Request(ctx, id, "sam", "Sam"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Respond(ctx, id, "lee"); err != nil {
+		t.Fatal(err)
+	}
+	for range api.Window + 2 {
+		if err = s.Post(ctx, id, api.Message{ID: uuid.NewString(), Sender: "sam", Text: "before"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := s.Read(ctx, id)
+	if err != nil || len(r.Older) != 2 {
+		t.Fatal(err)
+	}
+	seq := r.Older[0].Seq
+	change := func(who, kind, text string) error { return s.Change(ctx, id, who, kind, seq, uuid.NewString(), text) }
+	if change("lee", "edit", "stolen") == nil || change("sam", "edit", "after") != nil {
+		t.Fatal("edit ownership")
+	}
+	r, _ = s.Read(ctx, id)
+	if p, ok := r.FindVisible(seq); !ok || p.Text != "after" || !p.Edited {
+		t.Fatal(p)
+	}
+	if err := change("sam", "edit", "again"); err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := Open(ctx, connect())
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := replayed.Read(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, ok := read.FindVisible(seq)
+	if !ok || p.Text != "again" || p.Previous == nil || p.Previous.Text != "after" || p.Previous.Previous == nil || p.Previous.Previous.Text != "before" || !p.Previous.Previous.At.Equal(p.At) || p.EditedAt.Before(p.Previous.At) {
+		t.Fatal("previous revisions were lost on replay")
+	}
+	if r.Older[0].Text != "after" || r.Older[0].Previous.Previous != nil {
+		t.Fatal("mutated earlier snapshot")
+	}
+	if change("lee", "react", "👍") != nil || change("lee", "mute", "") != nil {
+		t.Fatal("member controls")
+	}
+	if dest, err := s.Send(ctx, id, api.Message{ID: uuid.NewString(), Sender: "sam", Text: "quiet"}); err != nil || len(dest) != 0 {
+		t.Fatal("mute failed")
+	}
+	if change("lee", "delete", "") == nil || change("sam", "delete", "") != nil {
+		t.Fatal("delete ownership")
+	}
+	r, _ = s.Read(ctx, id)
+	if _, ok := r.FindVisible(seq); ok {
+		t.Fatal("removed message returned")
+	}
+	posts, _ := r.HistoryWindow().Since(0, time.Now())
+	if len(posts) == 0 || posts[0] != (api.Message{Seq: seq, At: p.At, Sender: "sam", Deleted: true}) {
+		t.Fatal("deletion must keep only position, time and author")
+	}
+	if change("sam", "edit", "restore") == nil || change("lee", "react", "👍") == nil || s.MarkRead(ctx, id, "lee", seq) == nil {
+		t.Fatal("tombstone still interactive")
+	}
+	if change("lee", "block", "") != nil || change("sam", "reopen", "") == nil || change("lee", "unblock", "") != nil || change("lee", "reopen", "") != nil {
+		t.Fatal("room block")
+	}
+}
+
+func TestChatGameFlags(t *testing.T) {
+	ctx := t.Context()
+	s, err := Open(ctx, testbroker.Start(t)())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "game-ABCD2345"
+	if err = s.PostGame(ctx, id, api.Message{ID: uuid.NewString(), Sender: "sam", Name: "Sam", Role: "spectator", Text: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.Read(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq := r.Posts[0].Seq
+	if s.GameReport(ctx, id, seq, true) == nil || s.GameReport(ctx, id, seq, false) != nil {
+		t.Fatal("flag required")
+	}
+	reports, err := s.Reports(ctx, false, true)
+	if err != nil || len(reports) != 1 || reports[0].Room != id {
+		t.Fatal("missing game report")
+	}
+	if s.GameReport(ctx, id, seq, true) != nil {
+		t.Fatal("failed to hide")
+	}
+	r, err = s.GameFlags(ctx, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r.FindVisible(seq); ok {
+		t.Fatal("redacted game message visible")
+	}
+}
+
+func TestChatConsentedTransferAndClaim(t *testing.T) {
+	ctx := t.Context()
+	connect := testbroker.Start(t)
+	s, err := Open(ctx, connect())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := uuid.NewString()
+	if _, err = s.Request(ctx, id, "guest-one", "Sam"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Post(ctx, id, api.Message{ID: uuid.NewString(), Sender: "guest-one", Text: "private"}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RespondAs(ctx, id, "lee", "Lee"); err != nil {
+		t.Fatal(err)
+	}
+	if s.Claim(ctx, id, "guest-two", "sam") == nil || s.Claim(ctx, id, "guest-one", "lee") == nil {
+		t.Fatal("unproved link")
+	}
+	if err = s.Claim(ctx, id, "guest-one", "sam"); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := s.Read(ctx, id)
+	if r.Member("guest-one") || r.Posts[0].Sender != "sam" {
+		t.Fatal("guest access survived")
+	}
+	if err = s.MarkRead(ctx, id, "lee", r.Posts[0].Seq); err != nil {
+		t.Fatal(err)
+	}
+	change := func(who, kind string) error { return s.Change(ctx, id, who, kind, 0, uuid.NewString(), "") }
+	if change("sam", "accept") == nil || change("sam", "transfer") == nil || change("lee", "transfer") != nil || change("lee", "accept") == nil {
+		t.Fatal("consent")
+	}
+	if err = change("sam", "accept"); err != nil {
+		t.Fatal(err)
+	}
+	if s.Respond(ctx, id, "lee") == nil || s.Respond(ctx, id, "max") != nil {
+		t.Fatal("transfer")
+	}
+	other, err := Open(ctx, connect())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err = other.Read(ctx, id)
+	if err != nil || r.Readable("lee") || !r.Member("max") || r.Posts[0].Sender != "sam" || r.Former["lee"] != "Lee" {
+		t.Fatal("transfer replay failed")
+	}
+	cursors, err := other.Positions(ctx, r)
+	if err != nil || cursors[1] != 0 {
+		t.Fatal("new responder inherited read cursor")
+	}
+}
+
+func TestChatBlockedPairs(t *testing.T) {
+	ctx := t.Context()
+	s, err := Open(ctx, testbroker.Start(t)())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b, c := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	for _, id := range []string{a, b, c} {
+		if _, err := s.Request(ctx, id, "sam", "Sam"); err != nil {
+			t.Fatal(err)
+		}
+		if id != c {
+			if err := s.Respond(ctx, id, "lee"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err = s.Change(ctx, a, "lee", "block", 0, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if s.Respond(ctx, c, "lee") == nil || s.Post(ctx, b, api.Message{ID: uuid.NewString(), Sender: "sam", Text: "test"}) == nil || s.Typing(ctx, b, "sam") == nil {
+		t.Fatal("blocked pair could interact")
+	}
+	if err = s.Change(ctx, a, "lee", "unblock", 0, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Respond(ctx, c, "lee"); err != nil {
+		t.Fatal(err)
+	}
+}

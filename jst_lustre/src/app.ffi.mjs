@@ -21,7 +21,13 @@ export function pressed_link(event) {
     const previous = pressedAnchor
     pressedAnchor = undefined
     const link = event.target.closest?.("a[href], [data-route]")
-    if (!link || link.target || link.hasAttribute("download")) return ""
+    if (!link) return ""
+    if (link.target || link.hasAttribute("download")) {
+        // Leave the native action intact and keep Modem's document click
+        // handler from pushing an API URL into the SPA's history.
+        if (event.type === "click") event.stopPropagation()
+        return ""
+    }
     const href = link.getAttribute("href") || link.dataset.route
     if (!href || !URL.canParse(href, location.href)) return ""
     const target = new URL(href, location.href)

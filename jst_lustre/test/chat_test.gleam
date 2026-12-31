@@ -1,4 +1,5 @@
 import chat
+import gleam/dynamic
 import gleam/list
 import gleam/string
 import gleeunit/should
@@ -22,15 +23,20 @@ pub fn retry_and_privacy_test() {
   let m = chat.init("a") |> chat.receive(ready)
   let #(m, _) = chat.update(m, chat.Changed("Hello"))
   let #(m, _) = chat.update(m, chat.Submit)
-  m.draft |> should.equal("Hello")
-  m |> chat.can_submit |> should.be_false
+  m.draft |> should.equal("")
+  let assert [sent] = m.outbox
   let m = chat.receive(m, "{\"kind\":\"offline\"}")
-  m.draft |> should.equal("Hello")
+  let assert [failed] = m.outbox
+  failed.failed |> should.be_true
   let m = chat.receive(m, ready)
-  m |> chat.can_submit |> should.be_true
-  let #(m, _) = chat.update(m, chat.Submit)
+  let #(m, _) = chat.update(m, chat.Retry(sent.id))
+  let assert [retried] = m.outbox
+  retried |> should.equal(sent)
   let #(m, _) = chat.update(m, chat.Changed("Next"))
-  let m = chat.receive(m, "{\"kind\":\"ack\"}")
+  let m = chat.receive(m, "{\"kind\":\"ack\",\"id\":\"unrelated\"}")
+  m.outbox |> should.equal([sent])
+  let m = chat.receive(m, "{\"kind\":\"ack\",\"id\":\"" <> sent.id <> "\"}")
+  m.outbox |> should.equal([])
   m.draft |> should.equal("Next")
   let m = m |> chat.receive(reply) |> chat.receive("{\"kind\":\"denied\"}")
   m.posts |> should.equal([])
@@ -64,6 +70,8 @@ pub fn claimed_request_disappears_test() {
 
 pub fn moderation_replaces_room_messages_test() {
   let m = chat.init("a") |> chat.receive(ready) |> chat.receive(reply)
+  let #(m, _) = chat.update(m, chat.Options)
+  let #(m, _) = chat.update(m, chat.Select("105"))
   let html = chat_room.view(m) |> element.fragment |> element.to_string
   string.contains(html, "Report room") |> should.be_true
   string.contains(html, "Report message") |> should.be_true
@@ -96,7 +104,7 @@ pub fn room_chat_badges_unread_reconnect_and_revocation_test() {
   string.contains(html, "Players and spectators") |> should.be_false
   string.contains(html, "Spectator") |> should.be_true
   string.contains(html, "Guest TEST") |> should.be_true
-  string.contains(html, "Report message") |> should.be_false
+  string.contains(html, "Report message") |> should.be_true
   let #(draft, _) = chat.update(opened, chat.Changed("next"))
   let reconnect =
     draft
@@ -120,5 +128,161 @@ pub fn compact_conversation_and_game_chat_use_the_same_controls_test() {
   string.contains(standalone, thread) |> should.be_true
   string.contains(embedded, thread) |> should.be_true
   string.contains(thread, "aria-label=\"Message\"") |> should.be_true
-  string.contains(thread, "Report message") |> should.be_true
+  string.contains(thread, "Message actions") |> should.be_true
+}
+
+pub fn inbox_activity_test() {
+  let frame =
+    "{\"kind\":\"ready\",\"rooms\":[{\"id\":\"a\",\"status\":\"open\",\"name\":\"Guest\",\"preview\":\"Hi\",\"at\":10,\"unread\":2},{\"id\":\"b\",\"status\":\"closed\",\"name\":\"Old\",\"at\":1}]}"
+  let m = chat.init("") |> chat.receive(frame)
+  chat.attention(m.rooms) |> should.equal(2)
+  let assert [first, ..] = m.rooms
+  first.preview |> should.equal("Hi")
+  chat.receive(m, "{\"kind\":\"denied\"}").rooms |> should.equal([])
+}
+
+pub fn deleted_post_drops_editor_and_history_test() {
+  let m = chat.init("a") |> chat.receive(ready) |> chat.receive(reply)
+  let m =
+    chat.Model(
+      ..m,
+      selected: "105",
+      editor: "secret",
+      editing: True,
+      pending: "inspect",
+    )
+  let history =
+    "{\"kind\":\"history\",\"target\":\"105\",\"revision\":\"\",\"id\":\"inspect\",\"versions\":[{\"text\":\"original\",\"at\":1}]}"
+  let m = chat.receive(m, history)
+  m.history.versions |> should.equal([chat.Version("original", 1)])
+  let m =
+    chat.receive(
+      m,
+      "{\"kind\":\"update\",\"reset\":true,\"messages\":[{\"seq\":\"105\",\"mine\":false,\"text\":\"\",\"at\":1,\"deleted\":true}]}",
+    )
+  m.editor |> should.equal("")
+  m.selected |> should.equal("")
+  m.history.versions |> should.equal([])
+  chat.receive(chat.Model(..m, pending: "inspect"), history).history.versions
+  |> should.equal([])
+  let html = chat_room.thread(m) |> element.to_string
+  string.contains(html, "Message deleted") |> should.be_true
+  string.contains(html, "Message actions") |> should.be_false
+}
+
+pub fn draft_and_editor_survive_unrelated_updates_test() {
+  let m = chat.init("a") |> chat.receive(ready)
+  let m =
+    chat.receive(
+      m,
+      "{\"kind\":\"update\",\"messages\":[{\"seq\":\"7\",\"mine\":true,\"text\":\"Original\",\"at\":1}],\"can_send\":true}",
+    )
+  let assert [post] = m.posts
+  let #(m, _) = chat.update(m, chat.Changed("Separate draft"))
+  let #(m, _) = chat.update(m, chat.Select(post.seq))
+  let #(m, _) = chat.update(m, chat.Edit(post))
+  chat.can_submit(m) |> should.be_false
+  let #(m, _) = chat.update(m, chat.EditText("Original  "))
+  chat.can_save_edit(m) |> should.be_false
+  let #(m, _) = chat.update(m, chat.EditText("Revised"))
+  let m = chat.receive(m, reply) |> chat.receive("{\"kind\":\"typing\"}")
+  m.editor |> should.equal("Revised")
+  chat.can_save_edit(m) |> should.be_true
+  let #(saving, _) = chat.update(m, chat.SaveEdit)
+  chat.can_save_edit(saving) |> should.be_false
+  let m =
+    chat.receive(
+      saving,
+      "{\"kind\":\"error\",\"id\":\""
+        <> saving.pending
+        <> "\",\"error\":\"Please retry\"}",
+    )
+  m.editor |> should.equal("Revised")
+  m.draft |> should.equal("Separate draft")
+  let #(m, _) = chat.update(m, chat.CancelEdit)
+  chat.can_submit(m) |> should.be_true
+  m.editor |> should.equal("")
+  m.selected |> should.equal("")
+}
+
+pub fn attachment_callbacks_follow_the_active_selection_test() {
+  let m = chat.init("a") |> chat.receive(ready)
+  let #(m, _) = chat.update(m, chat.Changed("Keep typing"))
+  let pick = chat.Pick(dynamic.from("file"), "image.png", 100)
+  let #(m, _) = chat.update(m, pick)
+  let assert chat.Chosen(first) = m.attachment
+  chat.can_submit(m) |> should.be_false
+  let #(m, _) = chat.update(m, chat.CancelFile)
+  let #(m, _) = chat.update(m, pick)
+  let #(m, _) = chat.update(m, chat.Inspected(first.id, "stale", ""))
+  let assert chat.Chosen(second) = m.attachment
+  second.preview |> should.equal("")
+  let #(m, _) = chat.update(m, chat.Inspected(second.id, "preview", ""))
+  let #(m, _) = chat.update(m, chat.Upload)
+  let m = chat.receive(m, reply)
+  let #(next, _) = chat.update(m, chat.CancelFile)
+  next |> should.equal(m)
+  let #(m, _) = chat.update(m, chat.Uploaded(second.id, ""))
+  m.attachment |> should.equal(chat.Empty)
+  m.draft |> should.equal("Keep typing")
+  let #(m, _) =
+    chat.update(m, chat.Pick(dynamic.from("file"), "big.jpg", 524_289))
+  let assert chat.Chosen(chosen) = m.attachment
+  let assert chat.Rejected(_) = chosen.state
+  let #(denied, _) = chat.update(m, chat.Frame("{\"kind\":\"denied\"}"))
+  denied.attachment |> should.equal(chat.Empty)
+  denied.draft |> should.equal("")
+}
+
+pub fn contact_name_is_optional_but_messages_require_text_test() {
+  let inbox =
+    chat.init("") |> chat.receive("{\"kind\":\"ready\",\"can_request\":true}")
+  chat.can_submit(inbox) |> should.be_true
+  let #(pending, _) = chat.update(inbox, chat.Submit)
+  chat.can_submit(pending) |> should.be_false
+  pending.draft |> should.equal("")
+  chat.init("a") |> chat.receive(ready) |> chat.can_submit |> should.be_false
+}
+
+pub fn private_selection_survives_live_invitations_and_resets_test() {
+  let m =
+    chat.init("")
+    |> chat.receive(
+      "{\"kind\":\"ready\",\"can_request\":true,\"can_invite\":true}",
+    )
+  let m =
+    chat.Model(..m, picker: "active", members: [
+      chat.Member("Lee", "one"),
+      chat.Member("Max", "two"),
+    ])
+  let #(m, _) = chat.update(m, chat.ChooseMember("one", True))
+  let m =
+    chat.receive(
+      m,
+      "{\"kind\":\"update\",\"can_request\":true,\"can_invite\":true,\"rooms\":[{\"id\":\"b\",\"name\":\"Pat\",\"status\":\"invited\"}]}",
+    )
+  let #(m, _) = chat.update(m, chat.ChooseMember("two", True))
+  chat.attention(m.rooms) |> should.equal(1)
+  m.selected_members |> should.equal(["two", "one"])
+  let #(cancelled, _) = chat.update(m, chat.CancelNew)
+  cancelled.members |> should.equal([])
+  chat.receive(
+    cancelled,
+    "{\"kind\":\"members\",\"id\":\"active\",\"members\":[{\"key\":\"one\",\"username\":\"Lee\"}]}",
+  ).members
+  |> should.equal([])
+  chat.receive(m, "{\"kind\":\"denied\"}").selected_members |> should.equal([])
+}
+
+pub fn room_activity_does_not_replace_messages_test() {
+  let m =
+    chat.init("a")
+    |> chat.receive(
+      "{\"kind\":\"ready\",\"can_send\":true,\"rooms\":[{\"id\":\"a\",\"status\":\"open\",\"name\":\"Guest\",\"participants\":[\"Guest\",\"Max\",\"Lee\"],\"activity\":[{\"name\":\"Max\",\"at\":1,\"action\":\"joined\"},{\"name\":\"Lee\",\"at\":3,\"action\":\"left\"}]}],\"messages\":[{\"seq\":\"7\",\"at\":2,\"mine\":false,\"text\":\"Hello\"}]}",
+    )
+  let page = chat_room.view(m) |> element.fragment |> element.to_string
+  string.contains(page, "Max joined") |> should.be_true
+  string.contains(page, "Lee left") |> should.be_true
+  string.contains(page, "Hello") |> should.be_true
+  list.length(m.posts) |> should.equal(1)
 }

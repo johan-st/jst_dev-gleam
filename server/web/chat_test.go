@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +15,10 @@ import (
 	"github.com/nats-io/nats.go/micro"
 
 	rights "jst_dev/server/access/api"
+	"jst_dev/server/convo"
+	"jst_dev/server/convo/api"
 	"jst_dev/server/ntfy"
+	alerts "jst_dev/server/ntfy/api"
 	whoAPI "jst_dev/server/who/api"
 )
 
@@ -44,7 +48,7 @@ func TestChatRequestNotification(t *testing.T) {
 		t.Fatal(err)
 	}
 	request("POST", chatPath+"request", nil, `{"name":"Sam"}`, 403)
-	request("POST", chatPath+"request", guest, `{"name":" "}`, 400)
+	request("POST", chatPath+"request", guest, `{"name":"a\nb"}`, 400)
 	for _, want := range []bool{true, false} {
 		id := uuid.NewString()
 		w := request("POST", chatPath+"request", guest, `{"name":"Sam","id":"`+id+`"}`, 200)
@@ -98,7 +102,14 @@ func TestChatConversation(t *testing.T) {
 	read(list, "ready")
 	id := uuid.NewString()
 	query := "?room=" + id
-	request("POST", chatPath+"request", guest, `{"name":"Sam","id":"`+id+`"}`, 200)
+	// Seed the original two-seat format to exercise pre-upgrade rooms.
+	legacy, err := convo.Open(t.Context(), site.nc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = legacy.Request(t.Context(), id, "guest-"+digest(guest.Value), "Sam"); err != nil {
+		t.Fatal(err)
+	}
 	if f := read(list, "update"); len(f.Rooms) != 1 || f.Rooms[0].Status != "request" {
 		t.Fatal(f)
 	}
@@ -125,10 +136,24 @@ func TestChatConversation(t *testing.T) {
 	// Any pre-join typing or message frame would arrive ahead of the acknowledgement.
 	write(b, "respond", "")
 	read(b, "ack")
+	if f := read(list, "update"); len(f.Rooms) != 1 || f.Rooms[0].Unread != 1 || f.Rooms[0].Preview != "first" || len(f.Messages) != 0 {
+		t.Fatal("missing member preview", f)
+	}
 	if f := read(b, "update"); len(f.Messages) != 1 || f.Messages[0].Text != "first" || f.Messages[0].Mine {
 		t.Fatal(f)
 	}
 	read(a, "update")
+	write(b, "read", first.Messages[0].Seq)
+	read(a, "update")
+	read(b, "update")
+	if f := read(list, "update"); f.Rooms[0].Unread != 0 {
+		t.Fatal("read cursor not applied", f)
+	}
+	if f := read(open(admin, ""), "ready"); f.Rooms[0].Unread != 0 {
+		t.Fatal("read cursor lost", f)
+	}
+	write(b, "presence", "online")
+	read(a, "online")
 	write(b, "typing", "")
 	read(a, "typing")
 	a.Close()
@@ -136,8 +161,24 @@ func TestChatConversation(t *testing.T) {
 	read(b, "ack")
 	read(b, "update")
 	a = open(guest, query+"&after="+first.Messages[0].Seq)
-	if f := read(a, "ready"); len(f.Messages) != 1 || f.Messages[0].Text != "reply" || f.Reset {
+	if f := read(a, "ready"); len(f.Messages) != 1 || f.Messages[0].Text != "reply" || f.Messages[0].Name != "johan-st" || f.Rooms[0].Seen != first.Messages[0].Seq || f.Reset {
 		t.Fatal(f)
+	}
+	alertsSub, err := site.nc.SubscribeSync(alerts.SubjectUserNotification)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(a, "send", "private reply text")
+	read(a, "ack")
+	read(a, "update")
+	read(b, "update")
+	alert, err := alertsSub.NextMsg(time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload alerts.Notification
+	if json.Unmarshal(alert.Data, &payload) != nil || payload.UserID != owner || payload.NtfyTopic != "" || strings.Contains(string(alert.Data), "private reply text") || !strings.HasSuffix(payload.Click, id) {
+		t.Fatal("unexpected personal notification")
 	}
 	write(b, "close", "")
 	read(b, "ack")
@@ -187,4 +228,155 @@ func TestChatConversation(t *testing.T) {
 	read(accountRoom, "denied")
 	read(open(user, "?room="+id), "denied")
 	request("POST", chatPath+"request", user, `{"name":"Sam"}`, 403)
+}
+
+func TestChatRateLimit(t *testing.T) {
+	var l chatLimits
+	now := time.Now()
+	for i := range 5 {
+		if l.allow("request/a", 4, time.Minute, now) != (i < 4) {
+			t.Fatal("incorrect burst", i)
+		}
+	}
+	if !l.allow("request/b", 4, time.Minute, now) || l.allow("request/a", 4, time.Minute, now.Add(time.Second)) || !l.allow("request/a", 4, time.Minute, now.Add(time.Minute)) {
+		t.Fatal("incorrect isolation or refill")
+	}
+}
+
+func TestChatPages(t *testing.T) {
+	site, _, _ := accessSite(t)
+	_, login := testBrowser(t, site)
+	cookie, account := login("johan-st")
+	srv := httptest.NewServer(site.handler)
+	defer srv.Close()
+	ctx := t.Context()
+	store, err := convo.Open(ctx, site.nc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	room := uuid.NewString()
+	if _, err = store.Request(ctx, room, account, "Page"); err != nil {
+		t.Fatal(err)
+	}
+	for i := range api.Window + 1 {
+		text := "recent"
+		if i == 0 {
+			text = "oldest"
+		}
+		if err = store.Post(ctx, room, api.Message{ID: uuid.NewString(), Sender: account, Text: text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client := signedInGameBrowser(t, srv, cookie)
+	socket := client.chatSocket(t, room)
+	ready := chatRead(t, socket, "ready")
+	if !ready.More || len(ready.Messages) != api.Window || ready.Messages[0].Text != "recent" {
+		t.Fatal("wrong first page")
+	}
+	if err = socket.WriteJSON(chatCommand{Kind: "older", ID: uuid.NewString()}); err != nil {
+		t.Fatal(err)
+	}
+	page := chatRead(t, socket, "update")
+	if page.More || !page.Reset || len(page.Messages) != api.Window+1 || page.Messages[0].Text != "oldest" {
+		t.Fatal("wrong history")
+	}
+	chatRead(t, socket, "ack")
+	if err = store.Change(ctx, room, account, "delete", 1, "", ""); err == nil {
+		t.Fatal("metadata deletion")
+	}
+	if err = socket.WriteJSON(chatCommand{Kind: "delete", Target: page.Messages[0].Seq, ID: uuid.NewString()}); err != nil {
+		t.Fatal(err)
+	}
+	chatRead(t, socket, "ack")
+	update := chatRead(t, socket, "update")
+	first := page.Messages[0]
+	want := chatPost{Seq: first.Seq, At: first.At, Mine: true, Name: first.Name, Deleted: true}
+	if !update.Reset || len(update.Messages) != api.Window+1 || update.Messages[0] != want {
+		t.Fatal("expected a tombstone in the original position", update.Messages)
+	}
+	if err = socket.WriteJSON(chatCommand{Kind: "history", Target: first.Seq, ID: uuid.NewString()}); err != nil {
+		t.Fatal(err)
+	}
+	if result := chatRead(t, socket, "error"); len(result.Versions) != 0 {
+		t.Fatal("deleted post exposed prior versions")
+	}
+}
+
+func TestChatEditHistoryAccessAndPaging(t *testing.T) {
+	site, _, _ := accessSite(t)
+	_, login := testBrowser(t, site)
+	cookie, account := login("johan-st")
+	srv := httptest.NewServer(site.handler)
+	defer srv.Close()
+	ctx := t.Context()
+	store, err := convo.Open(ctx, site.nc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	room := uuid.NewString()
+	if _, err = store.Request(ctx, room, "sam", "Sam"); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Post(ctx, room, api.Message{ID: uuid.NewString(), Sender: "sam", Text: "original"}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := store.Read(ctx, room)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq := r.Posts[0].Seq
+	target := strconv.FormatUint(seq, 10)
+	for i := 1; i <= api.Window+1; i++ {
+		if err = store.Change(ctx, room, "sam", "edit", seq, uuid.NewString(), strconv.Itoa(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client := signedInGameBrowser(t, srv, cookie)
+	inspect := func(socket *websocket.Conn, cursor string) {
+		t.Helper()
+		if err := socket.WriteJSON(chatCommand{Kind: "history", Target: target, Text: cursor, ID: uuid.NewString()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waiting := client.chatSocket(t, room)
+	ready := chatRead(t, waiting, "ready")
+	if len(ready.Messages) != 0 || len(ready.Versions) != 0 {
+		t.Fatal("private message in request")
+	}
+	inspect(waiting, "")
+	chatRead(t, waiting, "denied")
+	if err = store.Respond(ctx, room, account); err != nil {
+		t.Fatal(err)
+	}
+	member := client.chatSocket(t, room)
+	ready = chatRead(t, member, "ready")
+	if len(ready.Messages) != 1 || len(ready.Versions) != 0 || ready.Messages[0].Text != strconv.Itoa(api.Window+1) {
+		t.Fatal("only latest body belongs in room snapshot")
+	}
+	inspect(member, "")
+	first := chatRead(t, member, "history")
+	if first.Revision != ready.Messages[0].Revision || first.Target != target || len(first.Versions) != api.Window || first.Next == "" {
+		t.Fatal("wrong history page")
+	}
+	for i, v := range first.Versions {
+		if v.Text != strconv.Itoa(api.Window-i) || v.At == 0 {
+			t.Fatal("wrong revision order", i, v)
+		}
+	}
+	inspect(member, first.Next)
+	last := chatRead(t, member, "history")
+	if len(last.Versions) != 1 || last.Versions[0].Text != "original" || last.Next != "" {
+		t.Fatal("missing original")
+	}
+	if err = store.Change(ctx, room, "sam", "delete", seq, uuid.NewString(), ""); err != nil {
+		t.Fatal(err)
+	}
+	removed := chatRead(t, member, "update")
+	if len(removed.Messages) != 1 || !removed.Messages[0].Deleted || removed.Rooms[0].Preview != "Message deleted" || removed.Rooms[0].Unread != 0 || removed.Rooms[0].Latest != "" {
+		t.Fatal("deleted content in preview or unread count")
+	}
+	inspect(member, first.Next)
+	if f := chatRead(t, member, "error"); len(f.Versions) != 0 {
+		t.Fatal("could read deleted history")
+	}
 }

@@ -1,4 +1,5 @@
 import chat
+import gleam/int
 import gleam/list
 import gleam/option.{None}
 import gleam/string
@@ -8,29 +9,115 @@ import lustre/element/html
 import routes
 import view/ui
 
-/// Both the request and message forms use the catalog's native submit controls.
-pub fn composer(m: chat.Model) -> Element(chat.Msg) {
-  let #(label, hint, action, limit) = case m.room, m.typing {
-    "", _ -> #("Your name", "How should we address you?", "Request chat", 120)
-    _, True -> #("Message", "Typing…", "Send", 4096)
-    _, _ -> #("Message", "Write a message", "Send", 4096)
+fn attachment(m: chat.Model, file: chat.Selection) -> Element(chat.Msg) {
+  let ext = case file.name |> string.split(".") |> list.last {
+    Ok(value) if value != file.name && value != "" ->
+      string.uppercase(string.slice(value, 0, 5)) <> " · "
+    _ -> ""
   }
+  let size = case file.bytes {
+    n if n < 1024 -> int.to_string(n) <> " B"
+    n -> int.to_string({ n + 1023 } / 1024) <> " KiB"
+  }
+  let state = case m.status {
+    chat.Online -> ui.ButtonStateNormal
+    _ -> ui.ButtonStateDisabled
+  }
+  let #(label, state, error) = case file.state {
+    chat.Inspecting -> #("Checking…", ui.ButtonStateDisabled, "")
+    chat.Uploading -> #("Sending…", ui.ButtonStatePending, "")
+    chat.Rejected(error) -> #("", ui.ButtonStateDisabled, error)
+    chat.UploadFailed(error) -> #("Retry", state, error)
+    chat.FileReady -> #("Send file", state, "")
+  }
+  ui.attachment_confirmation(
+    file.name,
+    ext <> size,
+    file.preview,
+    error,
+    label,
+    state,
+    chat.CancelFile,
+    chat.Upload,
+  )
+}
+
+/// Show one action for the current draft or file.
+pub fn composer(m: chat.Model) -> Element(chat.Msg) {
+  case m.attachment {
+    chat.Chosen(file) ->
+      html.div([attr.class("shrink-0")], [attachment(m, file)])
+    chat.Empty if m.editing ->
+      html.div([attr.class("shrink-0")], [
+        ui.edit_message_form(
+          m.editor,
+          chat.EditText,
+          case m.pending, chat.can_save_edit(m) {
+            "", True -> ui.ButtonStateNormal
+            "", False -> ui.ButtonStateDisabled
+            _, _ -> ui.ButtonStatePending
+          },
+          chat.SaveEdit,
+          chat.CancelEdit,
+        ),
+      ])
+    chat.Empty -> text_composer(m)
+  }
+}
+
+/// Both the request and message forms use the catalog's native submit controls.
+fn text_composer(m: chat.Model) -> Element(chat.Msg) {
+  let limit = case m.room {
+    "" -> 120
+    _ -> 4096
+  }
+  let bytes = string.byte_size(string.trim(m.draft))
   let state = case m.pending, chat.can_submit(m) {
     "", True -> ui.ButtonStateNormal
     "", False -> ui.ButtonStateDisabled
     _, _ -> ui.ButtonStatePending
   }
   html.div([attr.class("shrink-0 relative")], [
-    ui.inline_form(
-      label,
-      hint,
-      m.draft,
-      chat.Changed,
-      action,
-      state,
-      chat.Submit,
-    ),
-    case string.byte_size(string.trim(m.draft)) > limit {
+    case m.room {
+      "" ->
+        ui.inline_form(
+          "Your name (optional)",
+          "Name (optional)",
+          m.draft,
+          chat.Changed,
+          "Start chat",
+          state,
+          chat.Submit,
+        )
+      _ ->
+        html.div([], [
+          html.div([attr.class("flex gap-1 items-end")], [
+            case string.starts_with(m.room, "game-") {
+              False ->
+                html.div([attr.class("py-0.5")], [ui.file_picker(chat.Pick)])
+              True -> element.none()
+            },
+            html.div([attr.class("flex-1 min-w-0")], [
+              ui.message_form(
+                "Write a message",
+                m.draft,
+                chat.Changed,
+                state,
+                chat.Submit,
+              ),
+            ]),
+          ]),
+          case bytes > 3584 {
+            True ->
+              html.div(
+                [attr.class("text-right text-xs text-zinc-400 tabular-nums")],
+                [html.text(int.to_string(bytes) <> " / 4096 B")],
+              )
+            False -> element.none()
+          },
+        ])
+    },
+    case bytes > limit {
       True ->
         html.div(
           [
@@ -60,6 +147,8 @@ pub fn feedback(m: chat.Model) -> Element(chat.Msg) {
 /// Room status is derived from the server's view for this particular viewer.
 pub fn badge(status: String) -> Element(chat.Msg) {
   case status {
+    "invited" -> ui.status_badge("Invitation", ui.ColorPink)
+    "pending" -> ui.status_badge("Invitation sent", ui.ColorOrange)
     "closed" -> ui.status_badge("Closed", ui.ColorNeutral)
     "waiting" -> ui.status_badge("Waiting for a reply", ui.ColorOrange)
     "request" -> ui.status_badge("New request", ui.ColorPink)
@@ -67,47 +156,224 @@ pub fn badge(status: String) -> Element(chat.Msg) {
   }
 }
 
+fn picker(m: chat.Model) -> Element(chat.Msg) {
+  let count = list.length(m.selected_members)
+  let query = string.lowercase(string.trim(m.filter))
+  let matches =
+    list.filter(m.members, fn(member) {
+      string.contains(string.lowercase(member.username), query)
+    })
+  let state = case m.pending, count {
+    "", 0 -> ui.ButtonStateDisabled
+    "", _ -> ui.ButtonStateNormal
+    _, _ -> ui.ButtonStatePending
+  }
+  ui.card_with_title("new-chat", "New chat", [
+    ui.content_container([
+      case m.members {
+        [] if m.pending != "" ->
+          ui.loading_state("Loading people", None, ui.ColorTeal)
+        [] if m.error != "" ->
+          ui.quiet_action("Retry", "Reload people", chat.NewChat)
+        [] -> ui.help_text("No public accounts are available.")
+        _ ->
+          html.div([attr.class("grid gap-2 min-w-0")], [
+            ui.form_input(
+              "Find people",
+              m.filter,
+              "Search by username",
+              "search",
+              False,
+              None,
+              chat.FilterMembers,
+            ),
+            html.div(
+              [
+                attr.class(
+                  "max-h-[36dvh] overflow-y-auto grid justify-items-start gap-1 [overflow-wrap:anywhere]",
+                ),
+              ],
+              case matches {
+                [] -> [ui.help_text("No matching people.")]
+                _ ->
+                  list.map(matches, fn(member) {
+                    let checked = list.contains(m.selected_members, member.key)
+                    ui.form_checkbox(
+                      member.username,
+                      "participant-" <> member.username,
+                      m.pending == "" && { count < 7 || checked },
+                      checked,
+                      fn(on) { chat.ChooseMember(member.key, on) },
+                    )
+                  })
+              },
+            ),
+            ui.help_text(case count {
+              0 -> "Choose one person or up to seven for a group."
+              _ ->
+                "Selected \u{b7} "
+                <> string.join(
+                  list.map(
+                    list.filter(m.members, fn(member) {
+                      list.contains(m.selected_members, member.key)
+                    }),
+                    fn(member) { member.username },
+                  ),
+                  ", ",
+                )
+            }),
+          ])
+      },
+      ui.flex_between(
+        case m.pending != "" && count > 0 {
+          True -> element.none()
+          False -> ui.quiet_action("Cancel", "Cancel new chat", chat.CancelNew)
+        },
+        ui.button_on_click(
+          case count {
+            n if n > 1 -> "Invite " <> int.to_string(n) <> " people"
+            _ -> "Start chat"
+          },
+          ui.ColorTeal,
+          state,
+          chat.Invite,
+        ),
+      ),
+    ]),
+  ])
+}
+
+fn room_actions(m: chat.Model, r: chat.Room) -> Element(chat.Msg) {
+  case r.status {
+    "invited" -> {
+      let state = case m.pending == "" && m.status == chat.Online {
+        True -> ui.ButtonStateNormal
+        False -> ui.ButtonStateDisabled
+      }
+      html.div([attr.class("flex flex-wrap gap-2")], [
+        ui.button_on_click(
+          "Accept",
+          ui.ColorTeal,
+          state,
+          chat.Answer(r.id, True),
+        ),
+        ui.button_on_click(
+          "Decline",
+          ui.ColorNeutral,
+          state,
+          chat.Answer(r.id, False),
+        ),
+      ])
+    }
+    _ ->
+      ui.button_link(
+        "Open chat",
+        routes.to_string(routes.ChatRoom(r.id)),
+        ui.ColorTeal,
+        False,
+      )
+  }
+}
+
 /// Show the private directory and outstanding requests available to this viewer.
 pub fn view(m: chat.Model) -> List(Element(chat.Msg)) {
   let rooms =
-    list.map(m.rooms, fn(r) {
+    list.map(list.filter(m.rooms, fn(r) { r.archived == m.archived }), fn(r) {
       ui.card(r.id, [
-        html.div([attr.class("flex gap-3 justify-between items-center")], [
-          html.div(
-            [
-              attr.class(
-                "min-w-0 grid justify-items-start gap-1 [overflow-wrap:anywhere]",
-              ),
-            ],
-            [badge(r.status), ui.help_text("Requested by " <> r.name)],
-          ),
-          html.div([attr.class("shrink-0")], [
-            ui.button_link(
-              "Open chat",
-              routes.to_string(routes.ChatRoom(r.id)),
-              ui.ColorTeal,
-              False,
+        html.div(
+          [attr.class("flex flex-wrap gap-3 justify-between items-center")],
+          [
+            html.div(
+              [
+                attr.class(
+                  "min-w-0 grid justify-items-start gap-1 [overflow-wrap:anywhere]",
+                ),
+              ],
+              [
+                html.div([attr.class("flex flex-wrap gap-2 items-center")], [
+                  badge(r.status),
+                  case r.muted {
+                    True -> ui.status_badge("Muted", ui.ColorNeutral)
+                    False -> element.none()
+                  },
+                  case r.unread > 0 {
+                    True ->
+                      ui.status_badge(
+                        int.to_string(r.unread) <> " unread",
+                        ui.ColorPink,
+                      )
+                    False -> element.none()
+                  },
+                ]),
+                ui.help_text(case r.status, r.kind, r.peer {
+                  "invited", "group", _ -> "Group chat from " <> r.name
+                  "invited", _, _ -> "Chat from " <> r.name
+                  _, _, "" -> "Requested by " <> r.name
+                  _, _, name -> name
+                }),
+                case r.at > 0 {
+                  True ->
+                    html.div([attr.class("min-w-0 max-w-full")], [
+                      html.p([attr.class("text-sm truncate")], [
+                        html.text(r.preview),
+                      ]),
+                      ui.help_text(chat.date(r.at) <> " · " <> chat.clock(r.at)),
+                    ])
+                  False -> element.none()
+                },
+              ],
             ),
-          ]),
-        ]),
+            room_actions(m, r),
+          ],
+        ),
       ])
     })
   [
-    ui.page_title("Chat", "chat-title"),
+    ui.flex_between(
+      ui.page_title("Chat", "chat-title"),
+      case
+        m.can_invite
+        && m.picker == ""
+        && m.pending == ""
+        && m.status == chat.Online
+      {
+        True ->
+          ui.button_on_click(
+            "New chat",
+            ui.ColorTeal,
+            ui.ButtonStateNormal,
+            chat.NewChat,
+          )
+        False -> element.none()
+      },
+    ),
     feedback(m),
     case m.can_request {
+      True if m.can_invite && m.picker != "" -> picker(m)
+      True if !m.can_invite ->
+        ui.button_link(
+          "Start a guest chat",
+          routes.to_string(routes.Notifications),
+          ui.ColorTeal,
+          False,
+        )
+      _ -> element.none()
+    },
+    case list.any(m.rooms, fn(r) { r.archived }) || m.archived {
       True ->
-        ui.card_with_title("new-chat", "Start a private conversation", [
-          ui.content_container([
-            ui.help_text(
-              "Only you and the person who answers can read your messages. Messages expire after seven days.",
-            ),
-            composer(m),
-          ]),
-        ])
+        ui.quiet_action(
+          case m.archived {
+            True -> "Back to inbox"
+            False -> "Archived chats"
+          },
+          "Toggle archived chats",
+          chat.ShowArchived,
+        )
       False -> element.none()
     },
     case rooms, m.status {
+      [], _ if m.picker != "" -> element.none()
+      [], chat.Online if m.archived -> ui.help_text("No archived chats.")
       [], chat.Online -> ui.help_text("No conversations yet.")
       _, _ -> html.div([attr.class("space-y-4")], rooms)
     },

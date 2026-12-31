@@ -11,7 +11,14 @@ const visible = (p, text) => p.getByText(text).first().waitFor();
 const absent = async (p, text) => assert.equal(await p.getByText(text).count(), 0, text);
 
 async function call(ctx, path, options = {}, expected = 200) {
-  const response = await ctx.request.fetch(path, options);
+  // Chrome sends secure cookies to the loopback fixture. Playwright's API
+  // client omits them on HTTP, so mirror the isolated browser for this origin.
+  assert.equal(new URL(path, baseURL).origin, baseURL);
+  const fixtureCookies = await (ctx.context?.() ?? ctx).cookies();
+  const response = await ctx.request.fetch(path, {
+    ...options, maxRedirects: 0,
+    headers: { cookie: fixtureCookies.map(c => c.name + "=" + c.value).join("; ") },
+  });
   assert.equal(response.status(), expected, path);
   return response;
 }
@@ -53,7 +60,7 @@ async function login(p, username) {
 async function logout(p) {
   await p.locator("nav button").first().click();
   await button(p, "Logout").click();
-  await visible(p, "Guests can join");
+  await visible(p, "Play as a guest");
   await call(p, "/api/auth", {}, 401);
   await call(p, api + "mine", {}, 401);
   await absent(p, "Your games");
@@ -107,16 +114,27 @@ async function run(browser) {
     p.on("pageerror", e => errors.push(e.message));
   }
   await lobby.goto("/games");
-  await visible(lobby, "Guests can join");
-  await absent(lobby, "Start a game");
+  await visible(lobby, "Play as a guest");
+  await visible(lobby, "Start a game");
   await guest.goto(setup);
-  await visible(guest, "Sign in required");
-  await absent(guest, "Create private game");
+  await visible(guest, "Create private game");
   await post(guest, "session", {}, 204);
   await post(guest, "create", { side: "defenders" }, 403);
   for (const path of ["mine", "members", "members/live"]) await call(guest, api + path, {}, 401);
-  console.log("PASS guest setup, creation and private directories denied");
+  console.log("PASS guest setup and private directory restrictions");
 
+  const newHost=await browser.newPage({baseURL});
+  const newGuest=await browser.newPage({baseURL});
+  const match=await create(newHost);
+  await newGuest.goto(match.join);
+  await button(newGuest,"Join game").click();
+  await visible(newGuest,"Game log");
+  await newHost.reload();
+  await play(newHost,match.id,"E3","D3");
+  await play(newGuest,match.id,"E2","C2");
+  await newHost.close();
+  await newGuest.close();
+  console.log("PASS guest hosting, private guest joins and moves on reload");
   const alice = await login(lobby, "alice");
   await visible(lobby, "No games or invitations");
   const { room, id, join, watch } = await create(board);

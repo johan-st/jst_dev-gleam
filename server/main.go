@@ -19,6 +19,7 @@ import (
 	"jst_dev/server/articles"
 	"jst_dev/server/core"
 	"jst_dev/server/games/hnefatafl"
+	"jst_dev/server/internal/roomspace"
 	"jst_dev/server/jst_log"
 	"jst_dev/server/ntfy"
 	"jst_dev/server/phos"
@@ -221,14 +222,18 @@ func run(
 	}
 	defer articleRepo.Close()
 
-	games, err := hnefatafl.New(ctx, nc)
+	storage, err := roomspace.Open(ctx, nc)
+	if err != nil {
+		return fmt.Errorf("open room storage: %w", err)
+	}
+	games, err := hnefatafl.NewWithStorage(ctx, nc, storage)
 	if err != nil {
 		return fmt.Errorf("start hnefatafl: %w", err)
 	}
 	core.Run(ctx, cleanShutdown, games)
 
 	// Open a previously provisioned authority. Never bootstrap from a login.
-	management := web.Management{Users: whoSvc}
+	management := web.Management{Users: whoSvc, RoomStorage: storage}
 	if encoded := os.Getenv("SCION_KEY"); encoded != "" {
 		key, err := access.Key(encoded)
 		if err != nil {
