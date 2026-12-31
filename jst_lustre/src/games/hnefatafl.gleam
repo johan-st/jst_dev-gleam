@@ -212,6 +212,14 @@ fn invite(
   done: fn(String) -> Nil,
 ) -> Nil
 
+/// Match the eight-character room token used by the game service.
+pub fn valid_room(id: String) -> Bool {
+  string.length(id) == 8
+  && list.all(string.to_graphemes(id), fn(c) {
+    string.contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", c)
+  })
+}
+
 /// Build the page model. Joining a seat requires a deliberate click.
 pub fn init(id: String, fragment: Option(String)) -> Model {
   let invited = case fragment {

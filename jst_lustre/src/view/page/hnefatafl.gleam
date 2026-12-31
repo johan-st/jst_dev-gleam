@@ -241,34 +241,17 @@ fn side_button(
   desc: String,
   model: game.Model,
 ) -> Element(game.Msg) {
-  let defenders = side == "defenders"
-  h.button(
-    [
-      a.type_("button"),
-      a.classes([
-        #("hf-side", True),
-        #("hf-defenders", defenders),
-        #("hf-attackers", !defenders),
-      ]),
-      a.attribute("aria-pressed", case model.side == side {
-        True -> "true"
-        False -> "false"
-      }),
-      event.on_click(game.PickSide(side)),
-      a.disabled(model.pending),
-    ],
-    [
-      board.piece(case defenders {
-        True -> "D"
-        False -> "A"
-      }),
-      h.span([], [
-        h.strong([a.class("block font-semibold")], [
-          text(string.capitalise(side)),
-        ]),
-        h.small([a.class("text-sm text-zinc-300")], [text(desc)]),
-      ]),
-    ],
+  ui.icon_choice(
+    side_icon(side),
+    string.capitalise(side),
+    desc,
+    model.side == side,
+    model.pending,
+    case side {
+      "defenders" -> ui.ColorTeal
+      _ -> ui.ColorPink
+    },
+    game.PickSide(side),
   )
 }
 
@@ -305,9 +288,7 @@ fn member_field(model: game.Model) -> Element(game.Msg) {
     },
     case model.members {
       game.Available([]) ->
-        ui.help_text(
-          "No other members can play yet. You can still invite a friend by link.",
-        )
+        ui.help_text("No opponents are listed. Share a player link instead.")
       game.Unavailable ->
         h.div([a.class("grid gap-2")], [
           ui.help_text(
@@ -390,7 +371,7 @@ fn invite_or_share(
       h.div([a.class("grid gap-2")], [
         member_field(model),
         case model.username {
-          "" -> share(model, "join", token, "Copy player invite", ui.ColorTeal)
+          "" -> share(model, "join", token, "Copy player link", ui.ColorTeal)
           _ ->
             ui.button_on_click(
               "Invite member",
@@ -401,18 +382,22 @@ fn invite_or_share(
         },
       ])
     False, "", token if token != "" ->
-      share(model, "join", token, "Copy player invite", ui.ColorTeal)
-    True, name, _ if name != "" ->
+      share(model, "join", token, "Copy player link", ui.ColorTeal)
+    can_invite, name, _ if name != "" ->
       h.div([a.class("grid gap-3")], [
         ui.help_text(
           "Seat reserved for " <> name <> ". They can accept on Games.",
         ),
-        ui.button_on_click(
-          "Withdraw invitation",
-          ui.ColorNeutral,
-          state,
-          game.Withdraw,
-        ),
+        case can_invite {
+          True ->
+            ui.button_on_click(
+              "Withdraw invitation",
+              ui.ColorNeutral,
+              state,
+              game.Withdraw,
+            )
+          False -> element.none()
+        },
       ])
     _, _, _ -> element.none()
   }
@@ -432,15 +417,15 @@ fn sign_in(model: game.Model) -> Element(game.Msg) {
 }
 
 fn setup(model: game.Model) -> Element(game.Msg) {
-  ui.card("setup", [
+  ui.panel_card("setup", [
     h.section([a.class("grid gap-4")], case model.id, model.invited {
       "", _ -> [
         ui.flex_between(
           heading("Choose your side"),
           ui.sound_toggle("Game sound", model.sound, game.ToggleSound),
         ),
-        h.div([a.class("grid gap-2")], [
-          side_button("defenders", "Protect the king · First move", model),
+        h.div([a.class("grid auto-rows-fr gap-2")], [
+          side_button("defenders", "Guard the king · Go first", model),
           side_button("attackers", "Surround the king", model),
         ]),
         create_game(model),
@@ -478,8 +463,8 @@ fn setup(model: game.Model) -> Element(game.Msg) {
           _ -> notice(model)
         },
         case model.notice {
-          "" | "offline" -> element.none()
-          _ -> sign_in(model)
+          "This game is private." <> _ -> sign_in(model)
+          _ -> element.none()
         },
       ]
     }),
@@ -530,8 +515,11 @@ fn players(room: game.Room, frame: game.Frame) -> Element(msg) {
   }
   let second = case spectator, room.ready, room.opponent {
     True, _, _ -> "Attackers"
-    _, False, _ -> "Waiting…"
-    _, _, "" -> "Opponent"
+    _, False, _ if room.invited_member != "" -> room.invited_member
+    _, False, _ if room.invite_version > 0 -> "Reserved"
+    _, False, _ if room.invite == "" -> "Closed"
+    _, False, _ -> "Open seat"
+    _, _, "" -> "Guest"
     _, _, name -> name
   }
   let seat = fn(role, name) {
@@ -552,7 +540,8 @@ fn players(room: game.Room, frame: game.Frame) -> Element(msg) {
         "grid min-w-0 items-center gap-1 "
         <> case spectator {
           True -> "grid-cols-2"
-          False -> "grid-cols-[3.875rem_minmax(0,1fr)]"
+          False ->
+            "grid-cols-[3.875rem_minmax(0,1fr)] max-[360px]:grid-cols-[3.5rem_minmax(0,1fr)]"
         },
       ),
     ],
@@ -649,7 +638,7 @@ fn status(
 ) -> Element(game.Msg) {
   let description = turn_description(model, room, frame)
   let summary = case model.notice, game.archived(room), model.cursor {
-    reason, _, _ if reason != "" ->
+    reason, _, _ if reason != "" && { room.ready || reason == "offline" } ->
       h.span(
         [
           a.class(
@@ -661,11 +650,15 @@ fn status(
     _, True, _ | _, _, Some(_) ->
       ui.quiet_action(
         case game.archived(room) {
-          True -> "Replay " <> int.to_string(room.round) <> " · Go live"
+          True ->
+            "Replay "
+            <> int.to_string(room.round)
+            <> " · Back to "
+            <> int.to_string(room.current_round)
           False -> "Reviewing · Go to latest"
         },
         case game.archived(room) {
-          True -> "Go to live game"
+          True -> "Back to current game"
           False -> "Go to latest"
         },
         game.Live,
@@ -694,7 +687,7 @@ fn status(
                 invite ->
                   link_field(
                     model,
-                    "Player invite",
+                    "Player link",
                     case room.challenge {
                       True -> "challenge"
                       False -> "join"
@@ -714,7 +707,11 @@ fn status(
 // The log has no moves until the second seat is filled.
 fn waiting(model: game.Model, room: game.Room) -> Element(game.Msg) {
   h.section([a.class("grid grid-cols-1 gap-3 [overflow-wrap:anywhere]")], [
-    heading("Waiting for opponent"),
+    heading(case room.role, room.invite, room.invite_version {
+      "spectator", _, _ -> "Waiting for opponent"
+      _, "", 0 -> "Invitations closed"
+      _, _, _ -> "Waiting for opponent"
+    }),
     case room.invite, room.invited_member {
       _, _ if room.role == "spectator" ->
         note("Play begins when the second player joins.")
@@ -724,6 +721,10 @@ fn waiting(model: game.Model, room: game.Room) -> Element(game.Msg) {
         )
       "", "" -> ui.help_text("Player invitations have been revoked.")
       _, _ -> invite_member(model, room)
+    },
+    case model.notice {
+      "" | "offline" -> element.none()
+      _ -> notice(model)
     },
   ])
 }
@@ -854,12 +855,12 @@ fn round_picker(model: game.Model, room: game.Room) -> Element(game.Msg) {
       let options =
         list.range(room.current_round, 1)
         |> list.map(fn(number) {
-          let suffix = case number == room.current_round {
-            True -> " · Live"
-            False -> ""
-          }
           let value = int.to_string(number)
-          #(value, "Game " <> value <> suffix)
+          let label = case number == room.current_round {
+            True -> "Current · " <> value
+            False -> "Game " <> value
+          }
+          #(value, label)
         })
       ui.compact_select(
         "Game in this room",
@@ -895,7 +896,21 @@ fn timeline(model: game.Model, room: game.Room) -> Element(game.Msg) {
           round_picker(model, room),
         ]),
         ..case latest {
-          0 -> []
+          0 -> [
+            ui.help_text(case room.role, game.frame_at(room, 0).turn {
+              "spectator", _ -> "Defenders move first."
+              side, turn if side == turn ->
+                case game.can_play(model, room) {
+                  True ->
+                    case model.selected {
+                      "" -> "Select a piece to see its legal moves."
+                      _ -> "Choose a highlighted destination."
+                    }
+                  False -> "Defenders move first."
+                }
+              _, _ -> "Waiting for the defenders’ first move."
+            }),
+          ]
           _ -> [
             h.input([
               a.class("w-full shrink-0 accent-teal-400 cursor-pointer"),
@@ -1059,16 +1074,16 @@ fn room_view(
       board.preview(),
       h.aside(
         [
-          a.class(case model.id, model.invited, model.notice {
-            id, False, "" if id != "" -> "min-w-0"
-            _, _, _ -> "min-w-0 max-[821px]:order-first"
+          a.class(case model.id {
+            "" -> "min-w-0 max-[820px]:order-first"
+            _ -> "min-w-0"
           }),
         ],
         [
           element.map(setup(model), map),
           ui.disclosure(
             "How to play",
-            ui.Plain("hf-rules"),
+            ui.Plain("hf-rules mt-4"),
             model.rules_open,
             map(game.ToggleRules),
             [instructions()],
@@ -1091,27 +1106,21 @@ fn room_view(
     )
   }
   h.div([], [
-    ui.flex_between(
-      h.div([], [
-        h.a([a.href("/games"), a.class("hf-link text-sm")], [text("‹ Games")]),
-        ui.page_title("Hnefatafl", "hnefatafl-title"),
-      ]),
+    ui.context_heading(
+      "Games",
+      "/games",
+      "Hnefatafl",
+      "hnefatafl-title",
       case model.id {
         "" ->
           h.p([a.class("italic font-light text-zinc-400 text-sm sm:text-lg")], [
             text("Viking chess · 9 × 9"),
           ])
         id ->
-          h.div([a.class("flex flex-col items-end gap-2")], [
-            ui.status_badge("Room " <> id, ui.ColorNeutral),
-            case game.can_invite(model) {
-              True ->
-                h.a([a.href("/games/hnefatafl"), a.class("hf-link text-sm")], [
-                  text("New game"),
-                ])
-              False -> element.none()
-            },
-          ])
+          case game.valid_room(id) {
+            True -> ui.status_badge("Room " <> id, ui.ColorNeutral)
+            False -> element.none()
+          }
       },
     ),
     h.div([a.class("hf-play")], [element.map(surface, map), sidebar]),

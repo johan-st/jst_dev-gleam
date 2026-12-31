@@ -316,7 +316,7 @@ pub fn game(
   let revoke = session.permission_any(auth, ["hnefatafl.revoke_links"])
   case report, close, revoke {
     True, False, False ->
-      html.div([attr.class("flex items-center justify-between gap-2 mt-2")], [
+      html.div([attr.class("flex flex-row-reverse flex-wrap items-start gap-2 mt-2")], [
         ui.compact_action(
           "Report game",
           "Report game",

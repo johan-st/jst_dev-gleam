@@ -70,15 +70,32 @@ async function create(p) {
   await p.goto(setup);
   await button(p, "Create private game").click();
   await visible(p, "Waiting for opponent");
+  await absent(p, "New game");
   const room = p.url();
   const id = new URL(room).pathname.split("/").pop();
   assert.match(id, /^[A-Z2-7]{8}$/);
   await p.getByText("Share", { exact: true }).click();
-  const join = await p.getByLabel("Player invite", { exact: true }).inputValue();
+  const playerLink = p.getByLabel("Player link", { exact: true });
+  await playerLink.waitFor();
+  assert.equal(await p.getByRole("button", { name: "Copy player link", exact: true }).count(), 1);
+  const join = await playerLink.inputValue();
   const watch = await p.getByLabel("Spectator link", { exact: true }).inputValue();
   assert.ok(join.startsWith(room + "#join=") && watch.startsWith(room + "#watch="));
   await p.keyboard.press("Escape");
+  await playerLink.waitFor({ state: "hidden" });
+  assert.equal(await p.evaluate(() => document.activeElement.id), "game-share");
   return { room, id, join, watch };
+}
+
+// Compare document positions, even if mobile Chrome scrolls to the join button.
+async function roomLayout(p) {
+  return p.evaluate(() => {
+    if (document.documentElement.scrollWidth > innerWidth) throw new Error("Horizontal overflow");
+    return [".hf-rim", '[aria-label="Game sound"]'].map(selector => {
+      const r = document.querySelector(selector).getBoundingClientRect();
+      return [r.left + scrollX, r.top + scrollY, r.width, r.height];
+    });
+  });
 }
 
 async function play(p, id, from, to) {
@@ -143,9 +160,13 @@ async function run(browser) {
   await visible(guest, "This game is private");
   await post(guest, id + "/join", { token: watch.split("=")[1] }, 403);
   await guest.goto(join);
+  await button(guest, "Join game").waitFor();
+  await guest.evaluate(() => document.fonts.ready);
+  const invitationLayout = await roomLayout(guest);
   await button(guest, "Join game").click();
   await visible(guest, "Game log");
   assert.equal(guest.url(), room);
+  assert.deepEqual(await roomLayout(guest), invitationLayout);
   await viewer.goto(watch);
   await visible(viewer, "Game log");
   assert.equal(viewer.url(), room);
