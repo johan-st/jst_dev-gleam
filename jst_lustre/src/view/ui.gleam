@@ -568,7 +568,14 @@ fn field(
     case error {
       Some(error_msg) ->
         html.p(
-          [attr.class("text-red-400 text-sm mt-2 flex items-center gap-1")],
+          [
+            attr.class("text-red-400 text-sm mt-2 flex items-center gap-1"),
+            attr.attribute("aria-live", "polite"),
+            case id {
+              Some(id) -> attr.id(id <> "-error")
+              None -> attr.none()
+            },
+          ],
           [
             html.span([attr.class("text-red-400")], [html.text("⚠ ")]),
             html.text(error_msg),
@@ -589,6 +596,15 @@ fn input_field(
   let identifier = case id {
     Some(id) -> attr.id(id)
     None -> attr.attribute("aria-label", label)
+  }
+  let attributes = case id, error {
+    Some(id), Some(_) -> [
+      attr.attribute("aria-invalid", "true"),
+      attr.attribute("aria-describedby", id <> "-error"),
+      ..attributes
+    ]
+    None, Some(_) -> [attr.attribute("aria-invalid", "true"), ..attributes]
+    _, None -> attributes
   }
   field(
     label,
@@ -615,7 +631,24 @@ pub fn form_field(
   on_input: Option(fn(String) -> msg),
   attributes: List(attr.Attribute(msg)),
 ) -> Element(msg) {
-  input_field(label, Some(id), required, None, [
+  form_field_with_error(
+    label, id, name, kind, required, value, on_input, None, attributes,
+  )
+}
+
+/// Show the model's validation error alongside a named form control.
+pub fn form_field_with_error(
+  label: String,
+  id: String,
+  name: String,
+  kind: String,
+  required: Bool,
+  value: String,
+  on_input: Option(fn(String) -> msg),
+  error: Option(String),
+  attributes: List(attr.Attribute(msg)),
+) -> Element(msg) {
+  input_field(label, Some(id), required, error, [
     attr.name(name),
     attr.type_(kind),
     attr.value(value),

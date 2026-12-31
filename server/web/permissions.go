@@ -13,6 +13,7 @@ import (
 	"jst_dev/server/access"
 	rights "jst_dev/server/access/api"
 	"jst_dev/server/articles"
+	"jst_dev/server/jst_log"
 	"jst_dev/server/who"
 	whoAPI "jst_dev/server/who/api"
 )
@@ -23,6 +24,7 @@ type Management struct {
 	Grants      *access.Store
 	RoomStorage *nats.Conn
 	changes     *directoryChanges
+	inviteLog   *jst_log.Logger
 }
 
 func (m Management) roomStorage(shared *nats.Conn) *nats.Conn {

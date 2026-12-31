@@ -6,7 +6,7 @@ Run `.\review-access.ps1` from the repository root with Go 1.26+, Gleam,
 Node and access to the private Scion module. Add `-Rebuild` after changing Gleam.
 On first setup, include `github.com/johan-st/scion` in `GOPRIVATE`.
 
-1. Open [the local app](http://127.0.0.1:18409/) and sign in with `johan-st` and `local-sample-only`.
+1. Open [the local app](http://127.0.0.1:18409/) and sign in with `johan-st` and `sample+1`.
 2. Select **Users & roles** in the account menu. Open **Actions** to search by name or permission key. Expand **Role templates** to compare roles. Edit grants under **People** and create templates under **Roles**.
 3. Open **Roles → New role**. Expand **URLs**, select **Manage** for **Disable links**, and open **Review Scion grants**. Only `url.disable` should have the broader `url.*` scope. The other five URL actions stay personal.
 4. Save the role. In **Invitations**, enter `member-042` as the **Invitation ID**, select the new role and choose **Create link**. Open the link in a private window and register with a username and password. The user can disable links for any owner and has no delegation. To browse other people's links in the UI they also need **Manage** on **View link details**.
@@ -149,6 +149,7 @@ An authenticated denial never falls back to guest privileges. The socket writer 
 
 Enter a private **Invitation ID** and choose a role. Share the link privately.
 Anyone holding it can create one account within 24 hours using a username and password.
+Use at least eight characters with a number and a special character, such as `!` or `+`.
 Email, first name, last name and birthday are optional at signup. Members can add,
 edit or clear them in **Profile**. People with directory access can see those details
 in **People**. The app does not send mail or verify mailbox ownership. Older links
@@ -168,6 +169,22 @@ private ID with the new account UUID and records the grant before Who saves the 
 If the account write fails, the link and ID stay spent because the write may have
 succeeded. The server attempts to revoke that exact grant. Check **People** before
 issuing another link.
+
+### Diagnosing a rejected signup
+
+Ask for the reference shown with the error. Search the application logs for
+`invitation_failed operation=accept` and that `ref`. The same entry includes
+the HTTP status and a reason such as `username_taken`, `legacy_email_mismatch`,
+`expired` or `invitation_read_timeout`. Creation failures use `operation=create`.
+These events omit submitted values, invitation IDs, link secrets and raw errors.
+Browser validation that prevents a request produces no server event.
+
+A correctable rejection keeps the form in memory and clears the password.
+An expired, revoked or spent invitation closes the form. To distinguish these
+outcomes after removal, the authority keeps the last 128 retired token digests
+and their reasons. Older or unrecognized tokens report `token_unknown`.
+For `account_save` or `account_save_and_grant_cleanup`, check **People** and the
+account's grants before issuing a replacement.
 
 Existing records need no backfill. Finish upgrading all access writers before issuing
 the first custom ID. Older writers can discard the new fields when saving a snapshot.

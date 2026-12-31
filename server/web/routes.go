@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -599,6 +600,16 @@ func handleUserUpdateByID(l *jst_log.Logger, nc *nats.Conn, check authorize) htt
 		}
 		if !check.require(w, r, []string{"profile", id}, reqBytes, actions...) {
 			return
+		}
+		if req.Password != "" {
+			if err := whoApi.ValidateNewPassword(req.Password); err != nil {
+				message := "Choose a different password."
+				if field, ok := errors.AsType[whoApi.RegistrationError](err); ok && registrationMessages[field] != "" {
+					message = registrationMessages[field]
+				}
+				http.Error(w, message, http.StatusBadRequest)
+				return
+			}
 		}
 		msg, err = tracing.Request(r.Context(), nc, whoApi.Subj.UserGroup+"."+whoApi.Subj.UserUpdate, reqBytes, 4*time.Second)
 		if err != nil {

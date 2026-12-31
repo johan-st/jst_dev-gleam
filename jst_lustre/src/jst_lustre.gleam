@@ -40,6 +40,7 @@ import utils/http.{type HttpError}
 import utils/jot_to_lustre
 import utils/mouse
 import utils/notification.{type NotificationResponse}
+import utils/password
 import utils/remote_data.{
   type RemoteData, Errored, Loaded, NotInitialized, Pending,
 } as rd
@@ -2365,13 +2366,14 @@ fn profile_save_state(model: Model) -> ui.ButtonState {
 }
 
 fn password_save_state(model: Model) -> ui.ButtonState {
+  let valid = password.problem(model.profile_form_new_password) == None
   case
     model.password_save,
     session.permission_any(model.session, ["profile.password"])
   {
     Saving, _ -> ui.ButtonStatePending
     _, True
-      if model.profile_form_new_password != ""
+      if valid
       && model.profile_form_old_password != ""
       && model.profile_form_new_password == model.profile_form_confirm_password
     -> ui.ButtonStateNormal
@@ -2512,13 +2514,9 @@ fn view_password_fields(model: Model) -> Element(Msg) {
         None,
         ProfileFormOldPasswordUpdated,
       ),
-      ui.form_input(
+      profile_fields.new_password(
         "New Password",
         model.profile_form_new_password,
-        "New password",
-        "password",
-        False,
-        None,
         ProfileFormNewPasswordUpdated,
       ),
       ui.form_input(
@@ -2526,7 +2524,7 @@ fn view_password_fields(model: Model) -> Element(Msg) {
         model.profile_form_confirm_password,
         "Confirm new password",
         "password",
-        False,
+        True,
         case
           model.profile_form_new_password,
           model.profile_form_confirm_password
@@ -4856,16 +4854,21 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
             None,
             fn(value) { SampleChanged(fn(s) { Samples(..s, email: value) }) },
           ),
-          ui.form_input(
+          ui.form_field_with_error(
             "Error State",
-            samples.error_field,
-            "This field has an error",
+            "sample-required",
+            "sample-required",
             "text",
             True,
-            Some("This field is required"),
-            fn(value) {
+            samples.error_field,
+            Some(fn(value) {
               SampleChanged(fn(s) { Samples(..s, error_field: value) })
+            }),
+            case samples.error_field {
+              "" -> Some("This field is required")
+              _ -> None
             },
+            [attr.placeholder("Type to clear the error")],
           ),
           ui.form_textarea(
             "Description",

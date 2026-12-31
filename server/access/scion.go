@@ -58,12 +58,13 @@ func (t *transaction) assigned(m assignment) api.Role {
 }
 
 type state struct {
-	Authority scion.StateData
-	Schema    int
-	Issued    map[string][]string
-	Roles     map[string]api.Role
-	Members   map[string]assignment
-	Invites   map[string]invite
+	Authority      scion.StateData
+	Schema         int
+	Issued         map[string][]string
+	Roles          map[string]api.Role
+	Members        map[string]assignment
+	Invites        map[string]invite
+	RetiredInvites []retiredInvite `json:",omitempty"`
 	// Retain the invitation reference even if the account loses its last role.
 	InvitationIDs map[string]string `json:",omitempty"`
 	Revision      uint64

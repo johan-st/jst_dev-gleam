@@ -212,7 +212,7 @@ func checkOfflineUpgrade(t *testing.T, withGuests, withChat bool) {
 		t.Fatal("upgrade lost authority, widened another role, or wrote twice")
 	}
 
-	if err := live.Accept(ctx, secret, "different@example.test", nil); !errors.Is(err, api.ErrInvite) {
+	if err := live.Accept(ctx, secret, "different@example.test", nil); !errors.Is(err, api.InviteEmailMismatch) {
 		t.Fatal("legacy link accepted a different email", err)
 	}
 	var redeemed string

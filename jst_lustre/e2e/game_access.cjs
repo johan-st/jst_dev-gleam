@@ -5,7 +5,7 @@ const baseURL = process.argv[2];
 assert.match(baseURL, /^http:\/\/127\.0\.0\.1:\d+$/);
 const api = "/api/games/hnefatafl/";
 const setup = "/games/hnefatafl";
-const password = "local-sample-only";
+const password = "sample+1";
 const button = (p, name) => p.getByRole("button", { name, exact: true });
 const visible = (p, text) => p.getByText(text).first().waitFor();
 const absent = async (p, text) => assert.equal(await p.getByText(text).count(), 0, text);
@@ -77,6 +77,34 @@ async function registerMembers(browser, admin) {
     }
     // Alice joins with credentials alone, then changes every profile field.
     const original = username === "alice" ? "before-rename" : username;
+    const secret = join.locator('[name="password"]');
+    const createAccount = button(guest, "Create account");
+    let submitted = 0;
+    guest.on("request", r => {
+      if (r.url() === baseURL + "/join/accept") submitted++;
+    });
+    assert.ok(await createAccount.isDisabled());
+    await join.locator('[name="username"]').fill("JOHAN-ST");
+    await secret.fill("123456🔑");
+    await visible(guest, "Add 1 more character.");
+    assert.equal(await secret.getAttribute("aria-invalid"), "true");
+    assert.ok(await createAccount.isDisabled());
+    await secret.press("Enter");
+    await join.dispatchEvent("submit", { cancelable: true, bubbles: true });
+    await secret.press("x");
+    await join.locator("#password-error").waitFor({state: "detached"});
+    assert.ok(await createAccount.isEnabled());
+    assert.equal(submitted, 0);
+    await createAccount.press("Enter");
+    const alert = join.getByRole("alert");
+    await alert.waitFor();
+    assert.equal(submitted, 1);
+    assert.ok(await createAccount.isDisabled());
+    assert.match(await alert.innerText(), /username is taken.*Reference [A-Z2-7]{10}/);
+    assert.equal(await join.locator('[name="username"]').inputValue(), "JOHAN-ST");
+    assert.equal(await join.locator('[name="password"]').inputValue(), "");
+    assert.equal(guest.url(), baseURL + "/join");
+    await absent(guest, reference);
     await join.locator('[name="username"]').fill(original);
     if (username === "bob") {
       await join.locator('[name="email"]').fill("bob@example.test");
@@ -87,6 +115,13 @@ async function registerMembers(browser, admin) {
     await join.locator('[name="password"]').fill(password);
     await button(guest, "Create account").press("Enter");
     await visible(guest, "Account created.");
+    await absent(guest, reference);
+    await guest.goto(link);
+    await join.locator('[name="username"]').fill(original);
+    await join.locator('[name="password"]').fill(password);
+    await button(guest, "Create account").press("Enter");
+    await visible(guest, "This invitation has already been used.");
+    assert.equal(await join.count(), 0);
     await absent(guest, reference);
     await visible(page, "No pending invitations.");
     await page.getByRole("link", { name: /^People \(/ }).click();
@@ -99,6 +134,25 @@ async function registerMembers(browser, admin) {
       await login(guest, original);
       await guest.locator("#username").waitFor();
       await absent(guest, reference);
+      const current = guest.getByPlaceholder("Current password", {exact: true});
+      const next = guest.locator("#password");
+      const confirm = guest.getByPlaceholder("Confirm new password", {exact: true});
+      const change = button(guest,"Change Password");
+      await current.fill(password);
+      for (const [invalid, hint] of [["abcde1!", "Add 1 more character."], ["abcdefg1", "Add a special character"], ["abcdefg!", "Add a number."]]) {
+        await next.fill(invalid);
+        await confirm.fill(invalid);
+        await visible(guest, hint);
+        assert.ok(await change.isDisabled());
+      }
+      for (const [before, after] of [[password, "updated1!"], ["updated1!", password]]) {
+        await current.fill(before);
+        await next.fill(after);
+        await confirm.fill(after);
+        await change.press("Enter");
+        await visible(guest, "Password changed successfully.");
+        assert.equal(await next.inputValue(), "");
+      }
       assert.ok(await guest.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await guest.locator("#username").fill(username);
       await guest.locator("#first_name").fill("Alice");
@@ -143,10 +197,10 @@ async function registerMembers(browser, admin) {
 
 async function login(p, username) {
   await button(p, "Sign In").first().click();
-  await p.locator("input[type=text]:visible").first().fill(username);
+  await p.locator("#login-username-input").fill(username);
   await p.locator("input[type=password]").fill(password);
   const response = p.waitForResponse(r => r.url() === baseURL + "/api/auth" && r.request().method() === "POST");
-  await p.keyboard.press("Enter");
+  await p.locator("input[type=password]").press("Enter");
   const result = await response;
   assert.equal(result.status(), 200);
   const { subject } = await result.json();

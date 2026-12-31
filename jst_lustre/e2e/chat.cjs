@@ -34,6 +34,13 @@ async function run(browser) {
     p.on("pageerror", e => console.error(e));
     await p.goto("/ui-components");
     await visible(p,"Tabs and compact chat");
+    const required = p.locator("#sample-required");
+    await p.locator("#sample-required-error").waitFor();
+    assert.equal(await required.getAttribute("aria-describedby"),"sample-required-error");
+    await required.press("a");
+    await p.locator("#sample-required-error").waitFor({state:"detached"});
+    await required.press("Backspace");
+    await p.locator("#sample-required-error").waitFor();
     const privateTab=p.getByRole("tab",{name:"Private",exact:true});
     await privateTab.focus();
     await privateTab.press("ArrowRight");
@@ -80,7 +87,7 @@ async function run(browser) {
   assert.equal(await host.getByText("First message").count(),0);
   await button(host,"Sign In").first().click();
   await host.locator("#login-username-input").fill("johan-st");
-  await host.locator("input[type=password]").fill("local-sample-only");
+  await host.locator("input[type=password]").fill("sample+1");
   await host.keyboard.press("Enter");
   await visible(host,"First message");
   await fits(host);
@@ -306,7 +313,7 @@ async function run(browser) {
   await button(second,"Site menu").click();
   await button(second,"Login").click();
   await second.locator("#login-username-input").fill("johan-st");
-  await second.locator("input[type=password]").fill("local-sample-only");
+  await second.locator("input[type=password]").fill("sample+1");
   await second.keyboard.press("Enter");
   await button(second,"Move chat to my account").waitFor();
   assert.equal(await second.getByText("Keep after login").count(),0);

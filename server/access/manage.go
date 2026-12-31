@@ -27,6 +27,23 @@ type invite struct {
 	Individual *api.Role `json:",omitempty"`
 }
 
+// Keep a bounded diagnostic history, separate from redeemable invitations.
+// No private references, addresses or account IDs survive here.
+type retiredInvite struct {
+	Digest []byte
+	Reason api.InviteFailure
+}
+
+func (t *transaction) retire(id string, reason api.InviteFailure) {
+	i := t.Invites[id]
+	delete(t.Invites, id)
+	const limit = 128
+	t.RetiredInvites = append(t.RetiredInvites, retiredInvite{i.Digest[:], reason})
+	if len(t.RetiredInvites) > limit {
+		t.RetiredInvites = t.RetiredInvites[len(t.RetiredInvites)-limit:]
+	}
+}
+
 // Directory lists grants and active invitations without credentials or link secrets.
 func (s *Store) Directory(ctx context.Context, actor string) (api.Directory, error) {
 	return s.directory(ctx, actor, false)
@@ -140,8 +157,8 @@ func (s *Store) begin(ctx context.Context, actor, action string, revision uint64
 		return nil, api.ErrConflict
 	}
 	for id, i := range t.Invites {
-		if !t.active(i) {
-			delete(t.Invites, id)
+		if reason := t.inactiveReason(i); reason != "" {
+			t.retire(id, reason)
 		}
 	}
 	return t, nil
@@ -216,7 +233,17 @@ func (s *Store) RemoveRole(ctx context.Context, actor string, revision uint64, n
 }
 
 func (t *transaction) active(i invite) bool {
-	return i.Expires > int64(t.at.Latest) && i.Grant != "" && i.Grant == t.Members[i.Issuer].Grant
+	return t.inactiveReason(i) == ""
+}
+
+func (t *transaction) inactiveReason(i invite) api.InviteFailure {
+	if i.Expires <= int64(t.at.Latest) {
+		return api.InviteExpired
+	}
+	if i.Grant == "" || i.Grant != t.Members[i.Issuer].Grant {
+		return api.InviteGrantChanged
+	}
+	return ""
 }
 
 func validInvitationID(id string) bool {
@@ -290,55 +317,73 @@ func (s *Store) Cancel(ctx context.Context, actor string, revision uint64, id st
 	if _, ok := t.Invites[id]; !ok {
 		return api.ErrInvite
 	}
-	delete(t.Invites, id)
+	t.retire(id, api.InviteRevoked)
 	return t.commit(ctx)
 }
 
 // Accept authorizes the invitation again at redemption. Prepare may hash a
 // password but must not persist it. Only the CAS winner can create the new ID.
 func (s *Store) Accept(ctx context.Context, token, email string, prepare func(id, issuer string) (save func() error, err error)) error {
+	if token == "" {
+		return api.InviteMissing
+	}
 	t, err := s.read(ctx)
 	if err != nil {
-		return err
+		return errors.Join(api.ErrInviteRead, err)
 	}
 	digest := sha256.Sum256([]byte(token))
 	for key, i := range t.Invites {
 		if subtle.ConstantTimeCompare(digest[:], i.Digest[:]) != 1 {
 			continue
 		}
-		if !t.active(i) || !t.can(ctx, i.Issuer, api.Invite) {
-			return api.ErrInvite
+		if reason := t.inactiveReason(i); reason != "" {
+			return reason
+		}
+		if !t.can(ctx, i.Issuer, api.Invite) {
+			return api.InvitePermissionLost
 		}
 		// Only older links require a particular address. Who validates any
 		// supplied email and the other account fields before we commit.
-		if (i.Email != "" && email != i.Email) || (i.Email == "" && i.Reference == "") {
-			return api.ErrInvite
+		if i.Email != "" && email != i.Email {
+			return api.InviteEmailMismatch
+		}
+		if i.Email == "" && i.Reference == "" {
+			return api.InviteIncomplete
 		}
 		id := uuid.NewString()
 		// The single-use link authenticates this invitation. Its issuer must
 		// still be able to invite and delegate the exact role at redemption.
 		issuer := opgrant.Principal{SubjectID: i.Issuer, SessionExpiresAt: uint64(i.Expires)}
 		if err = s.Authorize(ctx, issuer, []string{"invitation", i.ID}, []byte(i.ID), api.Invite); err != nil {
-			return api.ErrInvite
+			if errors.Is(err, api.ErrDenied) {
+				return api.InvitePermissionLost
+			}
+			return errors.Join(api.ErrInviteAuthorize, err)
 		}
 		role, ok := t.Roles[i.Role]
 		if i.Individual != nil {
 			role = *i.Individual
 		} else if !ok {
-			return api.ErrInvite
+			return api.InviteRoleMissing
 		}
 		if err = t.replace(ctx, i.Issuer, id, role); err != nil {
-			return api.ErrInvite
+			if errors.Is(err, api.ErrDenied) {
+				return api.InviteRoleDenied
+			}
+			return errors.Join(api.ErrInviteGrant, err)
 		}
 		save, err := prepare(id, i.Issuer)
 		if err != nil {
-			return err
+			return errors.Join(api.ErrInvitePrepare, err)
 		}
 		at, err := t.clock()
-		if err != nil || int64(at.Latest) >= i.Expires {
-			return api.ErrInvite
+		if err != nil {
+			return errors.Join(api.ErrInviteClock, err)
 		}
-		delete(t.Invites, key)
+		if int64(at.Latest) >= i.Expires {
+			return api.InviteExpired
+		}
+		t.retire(key, api.InviteUsed)
 		if i.Reference != "" {
 			if t.InvitationIDs == nil {
 				t.InvitationIDs = make(map[string]string)
@@ -346,26 +391,35 @@ func (s *Store) Accept(ctx context.Context, token, email string, prepare func(id
 			t.InvitationIDs[id] = i.Reference
 		}
 		if err = t.commit(ctx); err != nil {
-			return err
+			return errors.Join(api.ErrInviteCommit, err)
 		}
 		if err = save(); err != nil {
+			err = errors.Join(api.ErrInviteSave, err)
 			// An ambiguous Who write leaves the link and reference spent.
 			// Withdraw only this grant, leaving subsequent changes alone.
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 			defer cancel()
 			current, readErr := s.read(cleanup)
 			if readErr != nil {
-				return errors.Join(err, readErr)
+				return errors.Join(err, api.ErrInviteCleanup, readErr)
 			}
 			if current.Members[id].Grant != t.Members[id].Grant {
 				return err
 			}
 			if revokeErr := current.assign(cleanup, i.Issuer, id, ""); revokeErr != nil {
-				return errors.Join(err, revokeErr)
+				return errors.Join(err, api.ErrInviteCleanup, revokeErr)
 			}
-			return errors.Join(err, current.commit(cleanup))
+			if cleanupErr := current.commit(cleanup); cleanupErr != nil {
+				return errors.Join(err, api.ErrInviteCleanup, cleanupErr)
+			}
+			return err
 		}
 		return nil
 	}
-	return api.ErrInvite
+	for _, retired := range t.RetiredInvites {
+		if subtle.ConstantTimeCompare(digest[:], retired.Digest) == 1 {
+			return retired.Reason
+		}
+	}
+	return api.InviteUnknown
 }

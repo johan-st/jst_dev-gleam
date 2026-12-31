@@ -71,7 +71,7 @@ func TestServiceBoundaries(t *testing.T) {
 		strings.Contains(private.Body.String(), "Private") || strings.Contains(private.Body.String(), "Metadata") || strings.Contains(private.Body.String(), "2000-01-03") {
 		t.Fatal("expected only the submitted preference")
 	}
-	password := `"oldPassword":"` + samplePassword + `","password":"replacement-password"`
+	password := `"oldPassword":"` + samplePassword + `","password":"replacement-password1"`
 	request("PUT", profile, user, `{"username":"updated",`+password+`}`, 403)
 	w := request("PUT", profile, user, `{"username":"updated"}`, 200)
 	if strings.Contains(w.Body.String(), "visitor@example.test") || strings.Contains(w.Body.String(), "unlisted") {
@@ -81,7 +81,13 @@ func TestServiceBoundaries(t *testing.T) {
 	request("PUT", profile, user, `{"unlisted":false,`+password+`}`, 403)
 	request("PUT", profile, user, `{"email":"changed@example.test",`+password+`}`, 403)
 	request("PUT", profile, user, `{"firstName":"New",`+password+`}`, 403)
-	request("PUT", profile, user, `{"oldPassword":"incorrect","password":"other-password"}`, 400)
+	request("PUT", profile, user, `{"oldPassword":"incorrect","password":"other-password1"}`, 400)
+	for candidate, hint := range map[string]string{"small1!": "too short", "abcdefgh!": "one number", "abcdefg1": "one special character"} {
+		w = request("PUT", profile, user, `{"oldPassword":"`+samplePassword+`","password":"`+candidate+`"}`, 400)
+		if !strings.Contains(w.Body.String(), hint) || strings.Contains(w.Body.String(), candidate) {
+			t.Fatal("expected a safe, specific password error")
+		}
+	}
 	w = request("PUT", profile, user, "{"+password+"}", 200)
 	if !strings.Contains(w.Body.String(), `"passwordChanged":true`) || strings.Contains(w.Body.String(), "updated") {
 		t.Fatal("password response")

@@ -10,6 +10,12 @@ birthday are optional. A supplied email must be valid and unique. Birthdays use
 clear optional fields with an empty string. Only the member's profile and the
 authorized People view show personal details. Chat and game pickers use usernames.
 
+New passwords must have at least eight Unicode code points, including a decimal
+digit and a punctuation character or symbol. Spaces do not count as special
+characters. The maximum is 256 UTF-8 bytes. The same rules apply to invitations,
+direct account creation and password changes. Sign-in still accepts existing
+credentials, and editing other profile details requires no password change.
+
 The private invitation ID stays in [Access](../access/README.md#member-invitations)
 under the permanent account UUID. Profile updates cannot change it.
 

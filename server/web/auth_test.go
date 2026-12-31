@@ -133,6 +133,8 @@ func TestLoginHTTP(t *testing.T) {
 		return ""
 	}
 	create := api.UserCreateRequest{Username: "test", Email: "test@example.com", Password: "sample-one"}
+	request("create", create, "INVALID_REQUEST")
+	create.Password = "sample-1"
 	request("create", create, "")
 	// A second worker joining the same KV must see the account immediately.
 	reader, err := who.NewUserRepo(ctx, nc, l)
@@ -156,6 +158,8 @@ func TestLoginHTTP(t *testing.T) {
 		}
 	}
 	change := api.UserUpdateRequest{ID: stale.ID, OldPassword: "wrong", Password: "sample-two"}
+	request("update", change, "INVALID_REQUEST")
+	change.Password = "sample-2"
 	request("update", change, "FORBIDDEN")
 	change.OldPassword = create.Password
 	request("update", change, "")
@@ -165,7 +169,7 @@ func TestLoginHTTP(t *testing.T) {
 	login(create.Password, http.StatusUnauthorized)
 	login(change.Password, http.StatusOK)
 	request("delete", api.UserDeleteRequest{ID: stale.ID}, "")
-	create.Password = "replacement"
+	create.Password = "replacement-1"
 	request("create", create, "")
 	login(change.Password, http.StatusUnauthorized)
 	login(create.Password, http.StatusOK)

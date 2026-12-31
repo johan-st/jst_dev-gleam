@@ -19,7 +19,6 @@ import (
 
 	"jst_dev/server/access"
 	rights "jst_dev/server/access/api"
-	whoAPI "jst_dev/server/who/api"
 )
 
 // The private Lustre model contains only the rows this viewer may read.
@@ -27,6 +26,7 @@ import (
 type managementPage struct {
 	Subject, Tab, Notice, Problem, Link           string
 	IssuedInvitationID                            string `json:",omitempty"`
+	RetryJoin                                     bool   `json:",omitempty"`
 	Revision                                      string
 	CanManage, CanInvite, CanDefine               bool
 	CanAssign, CanRevoke, CanDelete, CanReadRoles bool
@@ -69,7 +69,12 @@ func (m Management) routes(mux *http.ServeMux, nc *nats.Conn) {
 	}))
 	mux.HandleFunc("GET /admin/users/data", m.serve)
 	mux.Handle("POST /admin/users/data", protect.Handler(http.HandlerFunc(m.serve)))
-	mux.Handle("POST /join/accept", protect.Handler(http.HandlerFunc(m.serve)))
+	joinProtection := http.NewCrossOriginProtection()
+	joinProtection.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		privateAccess(w)
+		m.rejectJoin(w, joinProblem{403, "cross_origin", "Open the original invitation in your browser and submit the form there.", false})
+	}))
+	mux.Handle("POST /join/accept", joinProtection.Handler(http.HandlerFunc(m.serve)))
 }
 
 func accessError(w http.ResponseWriter, err error) {
@@ -104,7 +109,15 @@ func (m Management) serve(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	if r.Method == http.MethodPost {
 		r.Body = http.MaxBytesReader(w, r.Body, 8192)
-		if r.ParseForm() != nil {
+		if err := r.ParseForm(); err != nil {
+			if r.URL.Path == "/join/accept" {
+				if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
+					m.rejectJoin(w, joinProblem{400, "form_too_large", "The form is too large. Reopen the link and shorten your entries.", false})
+				} else {
+					m.rejectJoin(w, joinProblem{400, "form_invalid", "We couldn't read the form. Reopen the invitation and try again.", false})
+				}
+				return
+			}
 			http.Error(w, "Invalid form.", 400)
 			return
 		}
@@ -127,6 +140,9 @@ func (m Management) serve(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusOK
 	if r.Method == http.MethodPost {
 		token, err := m.change(ctx, actor, r)
+		if err != nil && r.PostForm.Get("op") == "invite" {
+			m.logIssueFailure(err)
+		}
 		switch {
 		case errors.Is(err, rights.ErrConflict):
 			status, p.Problem = 409, "Access changed while you were editing. Review the current settings and try again."
@@ -449,34 +465,4 @@ func (m Management) change(ctx context.Context, actor string, r *http.Request) (
 		return "", m.Grants.Cancel(ctx, actor, revision, f.Get("id"))
 	}
 	return "", rights.ErrInvalid
-}
-
-func (m Management) join(ctx context.Context, w http.ResponseWriter, r *http.Request) {
-	p := managementPage{Tab: "join"}
-	status := http.StatusOK
-	f := r.PostForm
-	email := strings.ToLower(strings.TrimSpace(f.Get("email")))
-	err := m.Grants.Accept(ctx, f.Get("token"), email, func(id, issuer string) (func() error, error) {
-		if !m.Users.Active(ctx, issuer) {
-			return nil, rights.ErrInvite
-		}
-		return m.Users.PrepareRegistration(ctx, id, whoAPI.UserCreateRequest{
-			Username: f.Get("username"), Email: email, Password: f.Get("password"),
-			FirstName: f.Get("first_name"), LastName: f.Get("last_name"), Birthday: f.Get("birthday"),
-		})
-	})
-	switch {
-	case err == nil:
-		p.Notice = "Account created. You can now sign in."
-	case errors.Is(err, whoAPI.ErrRegistration):
-		status, p.Problem = 400, "Check your details. Your username and any email address you enter must be available. Reopen your invitation to try again."
-	case errors.Is(err, rights.ErrConflict):
-		status, p.Problem = 409, "Access changed. Reopen your invitation and try again."
-	case errors.Is(err, rights.ErrInvite):
-		status, p.Problem = 400, "This link is invalid, expired or already used. If you received an invitation for a specific email address, use that address."
-	default:
-		accessError(w, err)
-		return
-	}
-	writeAccess(w, status, p)
 }

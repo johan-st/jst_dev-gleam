@@ -54,6 +54,39 @@ var (
 	ErrConflict          = errors.New("access changed, reload and retry")
 )
 
+// InviteFailure identifies a rejected link without exposing its secret or label.
+type InviteFailure string
+
+const (
+	InviteMissing        InviteFailure = "token_missing"
+	InviteUnknown        InviteFailure = "token_unknown"
+	InviteUsed           InviteFailure = "already_used"
+	InviteRevoked        InviteFailure = "revoked"
+	InviteExpired        InviteFailure = "expired"
+	InviteGrantChanged   InviteFailure = "issuer_grant_changed"
+	InvitePermissionLost InviteFailure = "issuer_permission_lost"
+	InviteIssuerInactive InviteFailure = "issuer_inactive"
+	InviteEmailMismatch  InviteFailure = "legacy_email_mismatch"
+	InviteIncomplete     InviteFailure = "invitation_incomplete"
+	InviteRoleMissing    InviteFailure = "role_missing"
+	InviteRoleDenied     InviteFailure = "role_denied"
+)
+
+func (e InviteFailure) Error() string { return string(e) }
+func (e InviteFailure) Unwrap() error { return ErrInvite }
+
+// These stages distinguish infrastructure failures from invalid links.
+var (
+	ErrInviteRead      = errors.New("invitation_read")
+	ErrInviteAuthorize = errors.New("issuer_authorization")
+	ErrInviteGrant     = errors.New("grant_assignment")
+	ErrInvitePrepare   = errors.New("account_preparation")
+	ErrInviteClock     = errors.New("clock_check")
+	ErrInviteCommit    = errors.New("invitation_commit")
+	ErrInviteSave      = errors.New("account_save")
+	ErrInviteCleanup   = errors.New("grant_cleanup")
+)
+
 // Role is an immutable template. Only a signed Scion grant conveys authority.
 type Role struct {
 	Name          string

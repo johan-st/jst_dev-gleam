@@ -2,11 +2,12 @@
 
 import birl
 import gleam/list
-import gleam/option.{Some}
+import gleam/option.{None, Some}
 import gleam/string
 import lustre/attribute as attr
 import lustre/element.{type Element}
 import lustre/element/html
+import utils/password
 import utils/user
 import view/ui
 
@@ -30,6 +31,35 @@ pub fn username(
       attr.attribute("maxlength", "40"),
     ],
   )
+}
+
+/// The same live feedback applies at signup and when changing a password.
+pub fn new_password(
+  label: String,
+  value: String,
+  change: fn(String) -> msg,
+) -> Element(msg) {
+  html.div([], [
+    ui.form_field_with_error(
+      label,
+      "password",
+      "password",
+      "password",
+      True,
+      value,
+      Some(change),
+      case value {
+        "" -> None
+        _ -> password.problem(value)
+      },
+      [
+        attr.autocomplete("new-password"),
+        attr.attribute("minlength", "8"),
+        attr.attribute("maxlength", "256"),
+      ],
+    ),
+    ui.help_text(password.requirements),
+  ])
 }
 
 /// Personal details are optional and visible only in private account views.

@@ -85,6 +85,30 @@ type UserFullResponse struct {
 // ErrRegistration covers invalid or already registered account details.
 var ErrRegistration = errors.New("invalid or unavailable registration details")
 
+// RegistrationError identifies a rejected field without including its value.
+type RegistrationError string
+
+const (
+	UsernameRequired     RegistrationError = "username_required"
+	UsernameInvalid      RegistrationError = "username_invalid"
+	UsernameTaken        RegistrationError = "username_taken"
+	PasswordRequired     RegistrationError = "password_required"
+	PasswordShort        RegistrationError = "password_too_short"
+	PasswordLong         RegistrationError = "password_too_long"
+	PasswordNeedsNumber  RegistrationError = "password_missing_number"
+	PasswordNeedsSpecial RegistrationError = "password_missing_special"
+	PasswordNeedsBoth    RegistrationError = "password_missing_number_and_special"
+	EmailInvalid         RegistrationError = "email_invalid"
+	EmailTaken           RegistrationError = "email_taken"
+	FirstNameInvalid     RegistrationError = "first_name_invalid"
+	LastNameInvalid      RegistrationError = "last_name_invalid"
+	BirthdayInvalid      RegistrationError = "birthday_invalid"
+	BirthdayFuture       RegistrationError = "birthday_future"
+)
+
+func (e RegistrationError) Error() string { return string(e) }
+func (e RegistrationError) Unwrap() error { return ErrRegistration }
+
 type UserCreateRequest struct {
 	Username  string `json:"username"`
 	Email     string `json:"email"`
@@ -109,30 +133,67 @@ func validateDetails(email, firstName, lastName, birthday string) error {
 	if email != "" {
 		addr, err := mail.ParseAddress(email)
 		if err != nil || len(email) > 254 || addr.Address != email {
-			return errors.New("invalid email address")
+			return EmailInvalid
 		}
 	}
-	for _, name := range []string{firstName, lastName} {
-		if utf8.RuneCountInString(name) > 100 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
-			return errors.New("invalid name")
-		}
+	invalidName := func(name string) bool {
+		return utf8.RuneCountInString(name) > 100 || strings.IndexFunc(name, unicode.IsControl) >= 0
+	}
+	if invalidName(firstName) {
+		return FirstNameInvalid
+	}
+	if invalidName(lastName) {
+		return LastNameInvalid
 	}
 	if birthday != "" {
 		date, err := time.Parse(time.DateOnly, birthday)
-		if err != nil || date.Year() < 1 || date.After(time.Now()) {
-			return errors.New("invalid birthday")
+		if err != nil || date.Year() < 1 {
+			return BirthdayInvalid
 		}
+		if date.After(time.Now()) {
+			return BirthdayFuture
+		}
+	}
+	return nil
+}
+
+// ValidateNewPassword applies to new credentials only. Existing passwords are
+// verified as supplied, including ones set under an earlier policy.
+func ValidateNewPassword(password string) error {
+	switch {
+	case password == "":
+		return PasswordRequired
+	case len(password) > 256:
+		return PasswordLong
+	case utf8.RuneCountInString(password) < 8:
+		return PasswordShort
+	}
+	var digit, special bool
+	for _, r := range password {
+		digit = digit || unicode.IsDigit(r)
+		special = special || unicode.IsPunct(r) || unicode.IsSymbol(r)
+	}
+	switch {
+	case !digit && !special:
+		return PasswordNeedsBoth
+	case !digit:
+		return PasswordNeedsNumber
+	case !special:
+		return PasswordNeedsSpecial
 	}
 	return nil
 }
 
 // Validate requires login credentials even when all personal details are blank.
 func (u UserCreateRequest) Validate() error {
-	if !usernamePattern.MatchString(u.Username) {
-		return errors.New("invalid username")
+	if u.Username == "" {
+		return UsernameRequired
 	}
-	if u.Password == "" {
-		return errors.New("password is required")
+	if !usernamePattern.MatchString(u.Username) {
+		return UsernameInvalid
+	}
+	if err := ValidateNewPassword(u.Password); err != nil {
+		return err
 	}
 	return validateDetails(u.Email, u.FirstName, u.LastName, u.Birthday)
 }
@@ -186,11 +247,16 @@ func (u UserUpdateRequest) Validate() error {
 	if u.ID == "" {
 		return fmt.Errorf("id is required")
 	}
-	if u.ProfileChanges == (ProfileChanges{}) && u.Password == "" {
+	if u.ProfileChanges == (ProfileChanges{}) && u.Password == "" && u.OldPassword == "" {
 		return fmt.Errorf("nothing to update")
 	}
 	if u.Password != "" && u.OldPassword == "" {
 		return fmt.Errorf("old password is required when password is provided")
+	}
+	if u.Password != "" || u.OldPassword != "" {
+		if err := ValidateNewPassword(u.Password); err != nil {
+			return err
+		}
 	}
 	if u.Username != nil && !usernamePattern.MatchString(*u.Username) {
 		return errors.New("invalid username")

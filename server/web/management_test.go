@@ -36,7 +36,7 @@ import (
 	whoAPI "jst_dev/server/who/api"
 )
 
-const samplePassword = "local-sample-only"
+const samplePassword = "sample+1"
 
 func accessSite(t *testing.T) (*httpServer, Management, string) {
 	t.Helper()
@@ -430,8 +430,8 @@ func TestInvitationTracksAccountAcrossProfileChanges(t *testing.T) {
 	}
 	request("PUT", profile, user, `{"email":"","firstName":"","lastName":"","birthday":""}`, 200)
 	request("PUT", profile, user, `{"unlisted":true}`, 200)
-	request("PUT", profile, user, `{"oldPassword":"`+samplePassword+`","password":"changed-local-password"}`, 200)
-	auth := request("POST", "/api/auth", nil, `{"username":"renamed","password":"changed-local-password"}`, 200)
+	request("PUT", profile, user, `{"oldPassword":"`+samplePassword+`","password":"changed-local-password1"}`, 200)
+	auth := request("POST", "/api/auth", nil, `{"username":"renamed","password":"changed-local-password1"}`, 200)
 	var session whoAPI.AuthResponse
 	if json.Unmarshal(auth.Body.Bytes(), &session) != nil || session.Subject != id {
 		t.Fatal("password change lost account identity")

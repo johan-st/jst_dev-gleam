@@ -71,15 +71,27 @@ func (w *Who) Username(ctx context.Context, id string) (string, error) {
 
 // Active checks a subject against Who rather than relying on an old login.
 func (w *Who) Active(ctx context.Context, id string) bool {
+	active, err := w.AccountActive(ctx, id)
+	return err == nil && active
+}
+
+// AccountActive distinguishes a missing account from a failed directory read.
+func (w *Who) AccountActive(ctx context.Context, id string) (bool, error) {
 	if id == "" {
-		return false
+		return false, nil
 	}
 	entry, err := w.userRepo.kv.Get(ctx, id)
+	if errors.Is(err, jetstream.ErrKeyNotFound) {
+		return false, nil
+	}
 	if err != nil {
-		return false
+		return false, err
 	}
 	var u struct{ ID string }
-	return json.Unmarshal(entry.Value(), &u) == nil && u.ID == id
+	if json.Unmarshal(entry.Value(), &u) != nil || u.ID != id {
+		return false, errors.New("invalid account")
+	}
+	return true, nil
 }
 
 // Check the shared directory, including unlisted accounts. Empty addresses
@@ -93,8 +105,11 @@ func (w *Who) checkIdentity(ctx context.Context, exceptID, username, email strin
 		if u.ID == exceptID {
 			continue
 		}
-		if (email != "" && strings.EqualFold(u.Email, email)) || (username != "" && strings.EqualFold(u.Username, username)) {
-			return api.ErrRegistration
+		if username != "" && strings.EqualFold(u.Username, username) {
+			return api.UsernameTaken
+		}
+		if email != "" && strings.EqualFold(u.Email, email) {
+			return api.EmailTaken
 		}
 	}
 	return nil
@@ -104,8 +119,8 @@ func (w *Who) checkIdentity(ctx context.Context, exceptID, username, email strin
 // ID comes from the invitation transaction, never the submitted form.
 func (w *Who) PrepareRegistration(ctx context.Context, id string, req api.UserCreateRequest) (func() error, error) {
 	req.Normalize()
-	if req.Validate() != nil || len(req.Password) < 12 || len(req.Password) > 256 {
-		return nil, api.ErrRegistration
+	if err := req.Validate(); err != nil {
+		return nil, err
 	}
 	if err := w.checkIdentity(ctx, "", req.Username, req.Email); err != nil {
 		return nil, err

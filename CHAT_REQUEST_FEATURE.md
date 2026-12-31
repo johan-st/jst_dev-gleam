@@ -66,7 +66,7 @@ notification subscriber.
 1. Visit /push-me. Switch tabs with the arrow keys, start a chat and send
    a message. Reopen the room in the same browser.
 2. In a separate browser sign in with the local account `johan-st` and
-   password `local-sample-only`. The uninvited account cannot read the room.
+   password `sample+1`. The uninvited account cannot read the room.
 3. Run the browser tests below to check notification links, group invitations,
    accepting and declining, file access after departure and guest game play.
    The test-only notification subscriber keeps all deliveries on loopback.

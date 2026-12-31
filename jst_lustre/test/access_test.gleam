@@ -7,6 +7,7 @@ import gleeunit/should
 import lustre/element
 import routes
 import session
+import utils/http
 import utils/user
 import view/page/access
 import view/ui
@@ -429,6 +430,81 @@ pub fn private_join_fields_clear_with_the_screen_test() {
     ],
     fn(value) { string.contains(cleared, value) |> should.be_false },
   )
+}
+
+pub fn short_password_blocks_join_until_corrected_test() {
+  let #(initial, _) =
+    access.invitation(access.empty("http://localhost"), Some("SECRET"))
+  let named = initial |> send(access.JoinField(user.Username("typed-name")))
+  let html = fn(model) { render(model, session.Unauthenticated) }
+  string.contains(html(named), "disabled") |> should.be_true
+  list.each(
+    [
+      #("short", "Add 3 more characters"),
+      #("12345!å", "Add 1 more character."),
+      #("123456🔑", "Add 1 more character."),
+      #("abcdefgh", "Add a number and a special character."),
+      #("abcdefg!", "Add a number."),
+      #("abcdefg1", "Add a special character"),
+      #("abcdef 1", "Add a special character"),
+      #(string.repeat("å", 129), "Password too long"),
+    ],
+    fn(pair) {
+      let #(value, problem) = pair
+      let edited = named |> send(access.Password(value))
+      let markup = html(edited)
+      string.contains(markup, problem) |> should.be_true
+      string.contains(markup, "aria-describedby=\"password-error\"")
+      |> should.be_true
+      string.contains(markup, "disabled") |> should.be_true
+      send(edited, access.Accept) |> should.equal(edited)
+      let corrected = send(edited, access.Password("123456+å"))
+      string.contains(html(corrected), "disabled") |> should.be_false
+      string.contains(html(corrected), "password-error") |> should.be_false
+      string.contains(html(send(corrected, access.Accept)), "disabled")
+      |> should.be_true
+    },
+  )
+}
+
+pub fn join_retry_clears_password_and_terminal_errors_clear_the_form_test() {
+  let #(initial, _) =
+    access.invitation(access.empty("http://localhost"), Some("SECRET"))
+  let rejected = fn(model, status, retry) {
+    let response =
+      page
+      |> string.replace("\"people\"", "\"join\"")
+      |> string.replace(
+        "\"Problem\":\"\"",
+        "\"Problem\":\"Try again. Reference ABC123.\",\"RetryJoin\":" <> retry,
+      )
+    model
+    |> send(access.Password("one-use-only1"))
+    |> send(access.Accept)
+    |> send(access.Received(
+      1,
+      "",
+      None,
+      Error(http.OtherError(status, response)),
+    ))
+    |> render(session.Unauthenticated)
+  }
+  let edited = initial |> send(access.JoinField(user.Username("typed-name")))
+  list.each([400, 409, 503], fn(status) {
+    let html = rejected(edited, status, "true")
+    string.contains(html, "Reference ABC123") |> should.be_true
+    string.contains(html, "typed-name") |> should.be_true
+    string.contains(html, "Create account") |> should.be_true
+    string.contains(html, "one-use-only1") |> should.be_false
+  })
+  list.each([400, 403, 503], fn(status) {
+    let html = rejected(edited, status, "false")
+    string.contains(html, "Reference ABC123") |> should.be_true
+    list.each(
+      ["SECRET", "typed-name", "one-use-only", "Create account"],
+      fn(text) { string.contains(html, text) |> should.be_false },
+    )
+  })
 }
 
 pub fn form_encoding_keeps_literal_plus_signs_and_repeated_choices_test() {

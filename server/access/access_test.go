@@ -264,7 +264,7 @@ func TestSingleUse(t *testing.T) {
 	if a != nil || !errors.Is(b, api.ErrConflict) || saved.Load() != 1 {
 		t.Fatal(a, b, saved.Load())
 	}
-	if err = s.Accept(ctx, token, email, nil); !errors.Is(err, api.ErrInvite) {
+	if err = s.Accept(ctx, token, email, nil); !errors.Is(err, api.InviteUsed) || !errors.Is(err, api.ErrInvite) {
 		t.Fatal(err)
 	}
 }
@@ -280,18 +280,21 @@ func TestExpiredAndCancelled(t *testing.T) {
 	for key := range d.Invitations {
 		check(t, s.Cancel(ctx, id, 2, key))
 	}
-	if err = s.Accept(ctx, link, email, nil); !errors.Is(err, api.ErrInvite) {
+	if err = s.Accept(ctx, link, email, nil); !errors.Is(err, api.InviteRevoked) {
 		t.Fatal(err)
 	}
 	link, err = s.Invite(ctx, id, 3, "fresh-01", "User")
 	check(t, err)
 	now := time.Now().Add(24 * time.Hour)
 	s.now = func() time.Time { return now }
-	if err = s.Accept(ctx, link, email, nil); !errors.Is(err, api.ErrInvite) {
+	if err = s.Accept(ctx, link, email, nil); !errors.Is(err, api.InviteExpired) {
 		t.Fatal(err)
 	}
 	_, err = s.Invite(ctx, id, 4, "Fresh-01", "User")
 	check(t, err)
+	if err = s.Accept(ctx, link, email, nil); !errors.Is(err, api.InviteExpired) {
+		t.Fatal("lost expiry reason after reissue", err)
+	}
 	now = now.Add(-time.Hour)
 	if _, err = s.Permissions(ctx, id); err == nil {
 		t.Fatal("clock rollback accepted")
@@ -310,7 +313,7 @@ func TestFailedRegistrationDoesNotRetainGrant(t *testing.T) {
 		account = newID
 		return func() error { return failure }, nil
 	})
-	if !errors.Is(err, failure) {
+	if !errors.Is(err, failure) || !errors.Is(err, api.ErrInviteSave) {
 		t.Fatal(err)
 	}
 	p, err := s.Permissions(ctx, account)

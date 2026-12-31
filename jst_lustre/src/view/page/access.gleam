@@ -22,6 +22,7 @@ import routes
 import session
 import utils/dom_utils
 import utils/http
+import utils/password
 import utils/user
 import view/profile_fields
 import view/ui
@@ -87,6 +88,7 @@ type Page {
     subject: String,
     revision: String,
     problem: String,
+    retry_join: Bool,
     notice: String,
     link: String,
     issued_invitation_id: String,
@@ -125,7 +127,12 @@ pub opaque type Model {
 }
 
 type JoinDraft {
-  JoinDraft(token: String, profile: user.Fields, password: String)
+  JoinDraft(
+    token: String,
+    profile: user.Fields,
+    password: String,
+    problem: String,
+  )
 }
 
 type InviteDraft {
@@ -211,7 +218,7 @@ pub fn invitation(
     Model(
       ..clear(model),
       tab: "join",
-      screen: Invitation(JoinDraft(token, user.empty_fields, "")),
+      screen: Invitation(JoinDraft(token, user.empty_fields, "", "")),
     ),
     effect.from(fn(_) { strip_invite() }),
   )
@@ -460,8 +467,14 @@ fn receive(
 ) -> Model {
   let response = from_response(data, model.origin)
   case response.screen {
-    Screen(page:, ..) if page.tab == "join" && model.tab == "join" ->
-      Model(..model, screen: response.screen)
+    Screen(page:, ..) if page.tab == "join" && model.tab == "join" -> {
+      let screen = case model.screen {
+        Invitation(fields) if page.retry_join && page.problem != "" ->
+          Invitation(JoinDraft(..fields, password: "", problem: page.problem))
+        _ -> response.screen
+      }
+      Model(..model, screen:)
+    }
     Screen(page:, ..) if page.subject == id && page.tab != "join" -> {
       let next = select_tab(Model(..model, screen: response.screen), model.tab)
       Model(..next, screen: refresh(model.screen, next.screen, saved))
@@ -638,6 +651,7 @@ fn page_decoder() -> Decoder(Page) {
   use subject <- decode.field("Subject", decode.string)
   use revision <- decode.field("Revision", decode.string)
   use problem <- decode.field("Problem", decode.string)
+  use retry_join <- decode.optional_field("RetryJoin", False, decode.bool)
   use notice <- decode.field("Notice", decode.string)
   use link <- decode.field("Link", decode.string)
   use issued_invitation_id <- decode.optional_field(
@@ -668,6 +682,7 @@ fn page_decoder() -> Decoder(Page) {
     subject,
     revision,
     problem,
+    retry_join,
     notice,
     link,
     issued_invitation_id,
@@ -721,6 +736,9 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       let model = Model(..model, pending: False)
       let next = case result {
         Ok(data) -> receive(model, subject, data, change)
+        Error(http.OtherError(status, data))
+          if model.tab == "join" && { status == 403 || status == 503 }
+        -> receive(model, subject, data, None)
         Error(http.OtherError(400, data)) | Error(http.OtherError(409, data)) ->
           receive(model, subject, data, None)
         Error(http.Unauthorized) | Error(http.OtherError(403, _)) ->
@@ -729,16 +747,20 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       }
       #(next, effect.none())
     }
-    Accept, Invitation(fields) if !model.pending && fields.token != "" ->
-      submit(model, "", None, [
-        #("token", fields.token),
-        #("username", fields.profile.username),
-        #("email", fields.profile.email),
-        #("first_name", fields.profile.first_name),
-        #("last_name", fields.profile.last_name),
-        #("birthday", fields.profile.birthday),
-        #("password", fields.password),
-      ])
+    Accept, Invitation(fields) ->
+      case join_button_state(fields, model.pending) {
+        ui.ButtonStateNormal ->
+          submit(model, "", None, [
+            #("token", fields.token),
+            #("username", fields.profile.username),
+            #("email", fields.profile.email),
+            #("first_name", fields.profile.first_name),
+            #("last_name", fields.profile.last_name),
+            #("birthday", fields.profile.birthday),
+            #("password", fields.password),
+          ])
+        _ -> #(model, effect.none())
+      }
     Submit(change, revision), Screen(page:, ..)
       if !model.pending && revision == page.revision
     ->
@@ -949,11 +971,16 @@ pub fn view(model: Model, auth: session.Session) -> List(Element(Msg)) {
         Some(Retry),
       ),
     ]
-    Invitation(fields) -> join("", "", fields)
+    Invitation(fields) -> join("", "", fields, model.pending)
     Screen(page:, query:, selected:, invite:, builder:, expanded:, copied:) ->
       case page.tab {
         "join" ->
-          join(page.notice, page.problem, JoinDraft("", user.empty_fields, ""))
+          join(
+            page.notice,
+            page.problem,
+            JoinDraft("", user.empty_fields, "", ""),
+            False,
+          )
         _ ->
           case auth, session.subject(auth) == Some(page.subject) {
             session.Pending, _ -> [
@@ -1799,10 +1826,23 @@ fn roles(
   ]
 }
 
+fn join_button_state(fields: JoinDraft, pending: Bool) -> ui.ButtonState {
+  let valid =
+    fields.token != ""
+    && string.trim(fields.profile.username) != ""
+    && password.problem(fields.password) == None
+  case pending, valid {
+    True, _ -> ui.ButtonStatePending
+    False, False -> ui.ButtonStateDisabled
+    False, True -> ui.ButtonStateNormal
+  }
+}
+
 fn join(
   message: String,
   problem: String,
   fields: JoinDraft,
+  pending: Bool,
 ) -> List(Element(Msg)) {
   case message, problem, fields.token {
     "", "", "" -> [
@@ -1824,24 +1864,23 @@ fn join(
       ui.card("join", [
         ui.post_form("/join/accept", [#("token", fields.token)], Accept, [
           profile_fields.username(fields.profile.username, True, JoinField),
-          ui.form_field(
-            "Password",
-            "password",
-            "password",
-            "password",
-            True,
-            fields.password,
-            Some(Password),
-            [
-              attr.autocomplete("new-password"),
-              attr.attribute("minlength", "12"),
-              attr.attribute("maxlength", "256"),
-            ],
+          ui.help_text(
+            "Use 2–40 letters (A–Z), digits, dots, hyphens or underscores. Start with a letter or digit.",
           ),
+          profile_fields.new_password("Password", fields.password, Password),
           ui.content_container([
-            ui.help_text("Use at least 12 characters for your password."),
+            case fields.password, fields.problem {
+              "", reason if reason != "" ->
+                ui.help_text("Re-enter your password to try again.")
+              _, _ -> element.none()
+            },
             profile_fields.optional(fields.profile, JoinField),
-            ui.submit("Create account", ui.ColorTeal, ui.ButtonStateNormal),
+            notice(fields.problem, ""),
+            ui.submit(
+              "Create account",
+              ui.ColorTeal,
+              join_button_state(fields, pending),
+            ),
           ]),
         ]),
       ]),

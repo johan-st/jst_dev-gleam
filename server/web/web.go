@@ -60,6 +60,7 @@ func New(ctx context.Context, nc *nats.Conn, jwtSecret string, l *jst_log.Logger
 	}
 	// Session checks, admin tabs and open invitation pickers share two KV watchers.
 	management.changes = &bridge.changes
+	management.inviteLog = l.WithBreadcrumb("invitation")
 	bridge.articles, bridge.management = articleRepo, management
 	updates := newGameUpdates()
 	if err := (gameBoundary{management, nc, jwtSecret}).routes(ctx, s.mux, updates); err != nil {

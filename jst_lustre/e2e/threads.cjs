@@ -17,7 +17,7 @@ async function run(browser) {
     const p = await browser.newPage({baseURL,viewport:{width,height:720}});
     p.setDefaultTimeout(7500);
     if (username) {
-      const session = await p.request.post("/api/auth",{data:{username,password:"local-sample-only"}});
+      const session = await p.request.post("/api/auth",{data:{username,password:"sample+1"}});
       assert.equal(session.status(),200);
       await p.goto("/chat");
       await button(p,"New chat").waitFor();
@@ -105,7 +105,7 @@ async function run(browser) {
   await text(other,"Sign in required").waitFor();
   await button(other,"Sign In").first().click();
   await other.locator("#login-username-input").fill("alice");
-  await other.locator("input[type=password]").fill("local-sample-only");
+  await other.locator("input[type=password]").fill("sample+1");
   await other.keyboard.press("Enter");
   await button(other,"Join game").click();
   await other.waitForURL(baseURL+challenge.pathname);
