@@ -11,6 +11,15 @@ import routes
 import session
 import view/page/hnefatafl as room_view
 
+fn creator() -> session.Session {
+  let assert Ok(auth) =
+    json.parse(
+      "{\"subject\":\"player\",\"expiresAt\":1900000000,\"permissions\":[\"hnefatafl.live\",\"hnefatafl.create\"]}",
+      session.session_decoder(),
+    )
+  auth
+}
+
 pub fn guests_can_host_without_member_access_test() {
   let guest = game.init("", None)
   let render = fn(model) {
@@ -22,6 +31,19 @@ pub fn guests_can_host_without_member_access_test() {
   send(guest, game.Create).pending |> should.be_true
   string.contains(render(guest), "Challenge jst") |> should.be_true
   string.contains(render(guest), "Create private game") |> should.be_true
+  string.contains(render(guest), "value=\"computer\"") |> should.be_false
+  send(guest, game.PickOpponent(game.Computer)) |> should.equal(guest)
+  let stale = game.Model(..guest, opponent: game.Computer)
+  send(stale, game.Create).pending |> should.be_false
+  game.create_body(guest)
+  |> json.to_string
+  |> should.equal("{\"side\":\"defenders\",\"mode\":\"link\"}")
+  let issuing = send(guest, game.PickOpponent(game.Challenge))
+  string.contains(render(issuing), "Send challenge") |> should.be_true
+  send(issuing, game.Create).pending |> should.be_true
+  game.create_body(issuing)
+  |> json.to_string
+  |> should.equal("{\"side\":\"defenders\",\"mode\":\"challenge\"}")
   let challenge = game.init("ABCD2345", Some("challenge=token"))
   string.contains(render(challenge), "Sign In") |> should.be_true
   send(challenge, game.Join) |> should.equal(challenge)
@@ -31,11 +53,7 @@ pub fn guests_can_host_without_member_access_test() {
   let watch = game.init("ABCD2345", Some("watch=secret"))
   game.can_open(watch) |> should.be_true
   string.contains(render(watch), "Create private game") |> should.be_false
-  let assert Ok(auth) =
-    json.parse(
-      "{\"subject\":\"player\",\"expiresAt\":1900000000,\"permissions\":[\"hnefatafl.live\",\"hnefatafl.create\"]}",
-      session.session_decoder(),
-    )
+  let auth = creator()
   let member = game.Model(..guest, auth:)
   string.contains(render(member), "Create private game") |> should.be_true
   send(member, game.Create).pending |> should.be_true
@@ -349,11 +367,7 @@ pub fn changed_session_clears_the_board_before_rechecking_test() {
 }
 
 pub fn member_form_survives_live_snapshots_and_clears_on_logout_test() {
-  let assert Ok(auth) =
-    json.parse(
-      "{\"subject\":\"player\",\"expiresAt\":1900000000,\"permissions\":[\"hnefatafl.live\",\"hnefatafl.create\"]}",
-      session.session_decoder(),
-    )
+  let auth = creator()
   let assert game.Snapshot(raw) = snapshot(start)
   let open =
     raw
@@ -373,35 +387,41 @@ pub fn member_form_survives_live_snapshots_and_clears_on_logout_test() {
     |> send(game.Members("ABCD2345", options))
     |> send(game.ToggleRules)
     |> send(open)
-    |> send(game.Username("Ola"))
-  host.username |> should.equal("Ola")
+    |> send(game.PickOpponent(game.InviteMember("Ola")))
+  host.opponent |> should.equal(game.InviteMember("Ola"))
+  send(host, game.PickOpponent(game.Computer)) |> should.equal(host)
+  send(host, game.PickOpponent(game.Challenge)) |> should.equal(host)
+  string.contains(render_room(host), "Play against computer") |> should.be_false
+  string.contains(render_room(host), "value=\"computer\"") |> should.be_false
   host.members |> should.equal(game.Available([game.Member("Ola", "choice")]))
   let #(same, _) = game.sync_members(host, host, True)
   same |> should.equal(host)
   send(host, game.Members("ABCD2345", options)) |> should.equal(host)
   let private = send(host, game.Members("ABCD2345", "[]"))
-  private.username |> should.equal("")
+  private.opponent |> should.equal(game.PlayerLink)
   private.members |> should.equal(game.Available([]))
   send(private, game.Invite).inviting |> should.be_false
   let renamed = string.replace(options, "choice", "new-key")
-  send(host, game.Members("ABCD2345", renamed)).username |> should.equal("")
+  send(host, game.Members("ABCD2345", renamed)).opponent
+  |> should.equal(game.PlayerLink)
   let #(left, _) = game.sync_members(host, host, False)
   left.members |> should.equal(game.Unloaded)
-  left.username |> should.equal("")
+  left.opponent |> should.equal(game.PlayerLink)
   let pending = send(host, game.Invite)
   pending.inviting |> should.be_true
   send(pending, game.Invite) |> should.equal(pending)
-  send(pending, game.InvitationResult("Try again")).username
-  |> should.equal("Ola")
-  send(pending, game.InvitationResult("")).username |> should.equal("")
+  send(pending, game.InvitationResult("Try again")).opponent
+  |> should.equal(game.InviteMember("Ola"))
+  send(pending, game.InvitationResult("")).opponent
+  |> should.equal(game.PlayerLink)
   let invalid = send(pending, game.InvitationResult("invalid invitation"))
   invalid.members |> should.equal(game.Unloaded)
-  invalid.username |> should.equal("")
+  invalid.opponent |> should.equal(game.PlayerLink)
   invalid.inviting |> should.be_false
   let reset = game.clear_session(pending)
   reset.members |> should.equal(game.Unloaded)
   send(reset, game.Members("ABCD2345", options)) |> should.equal(reset)
-  reset.username |> should.equal("")
+  reset.opponent |> should.equal(game.PlayerLink)
   reset.inviting |> should.be_false
   game.can_invite(reset) |> should.be_false
   game.can_invite(game.init("", None)) |> should.be_false
@@ -436,6 +456,106 @@ pub fn room_tabs_do_not_change_the_board_or_open_a_new_session_test() {
 fn render_room(model: game.Model) -> String {
   room_view.view(model, fn(msg) { msg }, Some(element.text("Chat")), 0)
   |> element.to_string
+}
+
+pub fn computer_choice_is_independent_of_live_members_test() {
+  let setup = game.Model(..game.init("", None), auth: creator())
+  let #(loading, _) = game.sync_members(setup, setup, True)
+  let chosen = send(loading, game.PickOpponent(game.Computer))
+  chosen
+  |> send(game.PickSide("attackers"))
+  |> game.create_body
+  |> json.to_string
+  |> should.equal("{\"side\":\"attackers\",\"computer\":true}")
+  let empty = send(chosen, game.Members("", "[]"))
+  let unavailable = send(empty, game.Members("", ""))
+  let retry = send(unavailable, game.RetryMembers)
+  let #(retrying, _) = game.sync_members(retry, retry, True)
+  let available =
+    send(
+      retrying,
+      game.Members("", "[{\"username\":\"Computer\",\"key\":\"choice\"}]"),
+    )
+  list.each([chosen, empty, unavailable, retrying, available], fn(model) {
+    model.opponent |> should.equal(game.Computer)
+    let html = render_room(model)
+    string.contains(html, "Play against computer") |> should.be_true
+    string.contains(html, "value=\"computer\" selected") |> should.be_true
+    let assert Ok(#(_, field)) = string.split_once(html, "id=\"game-member\"")
+    let assert Ok(#(field, _)) = string.split_once(field, "</select>")
+    string.contains(field, "disabled") |> should.be_false
+    send(model, game.Create).pending |> should.be_true
+  })
+  let human = send(available, game.PickOpponent(game.InviteMember("Computer")))
+  string.contains(render_room(human), "Computer (member)") |> should.be_true
+  string.contains(render_room(human), "Create and invite") |> should.be_true
+  game.create_body(human)
+  |> json.to_string
+  |> should.equal(
+    "{\"side\":\"defenders\",\"username\":\"Computer\",\"member_key\":\"choice\"}",
+  )
+  let issuing = send(human, game.PickOpponent(game.Challenge))
+  send(issuing, game.Members("", "[]")).opponent |> should.equal(game.Challenge)
+  string.contains(render_room(issuing), "value=\"@jst\" selected")
+  |> should.be_true
+  game.clear_session(available).opponent |> should.equal(game.PlayerLink)
+}
+
+fn against_computer(msg: game.Msg) -> game.Msg {
+  let assert game.Snapshot(raw) = msg
+  string.replace(
+    raw,
+    "\"ready\":true",
+    "\"ready\":true,\"computer\":true,\"opponent\":\"Computer\"",
+  )
+  |> game.Snapshot
+}
+
+pub fn computer_turn_keeps_warnings_without_browser_receipts_test() {
+  let opening =
+    game.init("ABCD2345", None) |> send(against_computer(snapshot(start)))
+  let sending = opening |> send(game.Square("E3")) |> send(game.Square("D3"))
+  sending.delivery |> should.equal(game.Sending(game.Move("E3", "D3")))
+  let warning =
+    moved
+    |> string.replace("\"targets\":[]", "\"targets\":[\"C1\"]")
+    |> string.replace("\"warning\":\"\"", "\"warning\":\"Raichi\"")
+  let history = start <> "," <> warning
+  let assert game.Snapshot(raw) = against_computer(snapshot(history))
+  let waiting =
+    send(
+      sending,
+      game.Snapshot(string.replace(
+        raw,
+        "[{\"from\":\"E3\",\"to\":\"D3\"}]",
+        "[]",
+      )),
+    )
+  let assert Some(room) = waiting.room
+  room.computer |> should.be_true
+  game.can_play(waiting, room) |> should.be_false
+  waiting.delivery |> should.equal(game.NoDelivery)
+  send(waiting, game.Receipt(1, 1)) |> should.equal(waiting)
+  let html = render_room(waiting)
+  string.contains(html, "Raichi · C1 · Computer is thinking…") |> should.be_true
+  string.contains(html, "Waiting for delivery") |> should.be_false
+  string.contains(html, "Delivered to opponent") |> should.be_false
+  let replay =
+    send(waiting, against_computer(round_snapshot(history, 1, 2, "", 0)))
+  let assert Some(archived) = replay.room
+  archived.computer |> should.be_true
+  string.contains(render_room(replay), "Computer is thinking…")
+  |> should.be_false
+
+  // The socket may deliver the human move and the computer reply together.
+  let next = against_computer(snapshot(history <> "," <> start))
+  let replied = send(sending, next)
+  let assert Some(latest) = replied.room
+  game.latest(latest) |> should.equal(2)
+  game.can_play(replied, latest) |> should.be_true
+  replied.delivery |> should.equal(game.NoDelivery)
+  string.contains(render_room(replied), "Computer is thinking…")
+  |> should.be_false
 }
 
 pub fn turn_and_receipt_updates_keep_the_same_player_slots_test() {

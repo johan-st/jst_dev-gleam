@@ -146,3 +146,52 @@ func TestRepetition(t *testing.T) {
 		t.Fatal("different warnings must not repeat")
 	}
 }
+
+func TestVariationHistory(t *testing.T) {
+	g := setup(Defenders, "KE5 DD7 DB4 AC4 AG7")
+	capture := play(t, g, "D7", "D4")
+	for range 3 {
+		reply := play(t, capture, "G7", "G6")
+		if reply.End != "" || !reflect.DeepEqual(reply, Restore([]Frame{g.Frame, capture.Frame, reply.Frame})) {
+			t.Fatal("moves in another variation changed repetition history")
+		}
+	}
+}
+
+func TestKingOptions(t *testing.T) {
+	g := setup(Attackers, "KC3 AD2", "C1")
+	if _, escapes, blocked := g.KingOptions(); escapes != 1 || blocked != 0 {
+		t.Fatalf("expected one open announced route, got %d routes, %d blocked sides", escapes, blocked)
+	}
+	g = play(t, g, "D2", "C2")
+	if _, escapes, blocked := g.KingOptions(); escapes != 0 || blocked != 1 {
+		t.Fatalf("expected a blocked route, got %d routes, %d blocked sides", escapes, blocked)
+	}
+	if _, _, blocked := setup(Attackers, "KD2 AC2 AD6").KingOptions(); blocked != 3 {
+		t.Fatalf("expected attacker and two camp squares, got %d blocked sides", blocked)
+	}
+}
+
+func TestMoveGeneration(t *testing.T) {
+	opening := New()
+	if moves := opening.AppendLegalMoves([]Move{{}}); len(moves) != 57 || moves[0] != (Move{}) {
+		t.Fatalf("expected prefix followed by 56 opening moves, got %v", moves)
+	}
+	for _, game := range []Game{
+		opening, setup(Defenders, "KC3 AD2 DD5", "C1"), setup(Attackers, "KE5 AE2 AD1"),
+	} {
+		moves := game.LegalMoves()
+		for _, from := range squareNames {
+			for _, to := range squareNames {
+				move := Move{From: from, To: to}
+				next, err := game.Apply(move)
+				if (err == nil) != slices.Contains(moves, move) {
+					t.Fatalf("generated moves disagree with Apply for %v", move)
+				}
+				if err == nil && next.End == "" && len(next.LegalMoves()) == 0 {
+					t.Fatalf("missed stalemate after %v", move)
+				}
+			}
+		}
+	}
+}

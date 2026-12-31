@@ -82,6 +82,7 @@ type Request struct {
 	InviteVersion int
 	UserID        string `json:",omitempty"`
 	Side          rules.Side
+	Computer      bool `json:",omitempty"`
 	InviteHash    string
 	WatchHash     string
 	RoleOnly      bool
@@ -110,6 +111,7 @@ type View struct {
 	Invited        string        `json:"invited,omitempty"`
 	InviteVersion  int           `json:"invite_version,omitempty"`
 	Opponent       string        `json:"opponent,omitempty"`
+	Computer       bool          `json:"computer,omitempty"`
 	Host           bool          `json:"host"`
 	Ready          bool          `json:"ready"`
 	History        []rules.Frame `json:"history"`

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -22,8 +23,8 @@ import (
 
 // Service owns the private event stream and the NATS command handlers.
 type Service struct {
-	nc    *nats.Conn
-	rooms *projection.Runner[room, event]
+	nc, storage *nats.Conn
+	rooms       *projection.Runner[room, event]
 }
 
 // New opens durable storage. Refuse new writes at capacity instead of evicting
@@ -36,14 +37,14 @@ func New(ctx context.Context, nc *nats.Conn) (*Service, error) {
 // updates and notifications when preview shares a production account.
 func NewWithStorage(ctx context.Context, nc, storage *nats.Conn) (*Service, error) {
 	rooms, err := projection.Open(ctx, storage, projection.Model[room, event]{
-		Stream: stream, Prefix: subject, Schema: 2,
+		Stream: stream, Prefix: subject, Schema: 3,
 		JournalBytes: 128 << 20, CacheBytes: 8 << 20, CheckpointEvery: 12,
 		Size: roomBytes, Apply: apply,
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &Service{nc: nc, rooms: rooms}, nil
+	return &Service{nc: nc, storage: storage, rooms: rooms}, nil
 }
 
 // Name implements core.Service.
@@ -80,8 +81,7 @@ func (s *Service) Run(ctx context.Context) error {
 			return err
 		}
 	}
-	<-ctx.Done()
-	return nil
+	return s.runComputer(ctx)
 }
 
 func (r seats) role(player string, round int) rules.Side {
@@ -132,6 +132,7 @@ func (r room) view(req api.Request) api.Response {
 		Host:         r.Creation.Player == req.Principal,
 		Role:         string(role),
 		Ready:        r.Opponent != "",
+		Computer:     r.Creation.Computer,
 		History:      r.History,
 		Legal:        []rules.Move{},
 	}
@@ -266,7 +267,7 @@ func (r room) seat(req api.Request) (event, string) {
 
 func (r room) decide(op string, req api.Request) (event, string) {
 	if op == api.Create {
-		guest := req.UserID == "" && req.GuestHost && len(req.Principal) == 43 && req.Invitation == nil
+		guest := req.UserID == "" && req.GuestHost && len(req.Principal) == 43 && req.Invitation == nil && !req.Computer
 		account := req.UserID != "" && !req.GuestHost && req.Principal == api.Member(req.UserID)
 		if !guest && !account || req.Challenge && req.Invitation != nil {
 			return event{}, "private game"
@@ -282,7 +283,10 @@ func (r room) decide(op string, req api.Request) (event, string) {
 		}
 	}
 	if op == api.Create {
-		if req.Side != rules.Attackers && req.Side != rules.Defenders || req.InviteHash == "" || req.WatchHash == "" {
+		if req.Side != rules.Attackers && req.Side != rules.Defenders || req.WatchHash == "" {
+			return event{}, "invalid setup"
+		}
+		if req.Computer && (req.Challenge || req.Invitation != nil || req.InviteHash != "") || !req.Computer && req.InviteHash == "" {
 			return event{}, "invalid setup"
 		}
 		g := rules.New()
@@ -290,6 +294,7 @@ func (r room) decide(op string, req api.Request) (event, string) {
 			Kind:       created,
 			GuestHost:  req.GuestHost,
 			Challenge:  req.Challenge,
+			Computer:   req.Computer,
 			Name:       req.Name,
 			Invitation: req.Invitation,
 			Player:     req.Principal,
@@ -405,12 +410,19 @@ func (s *Service) get(ctx context.Context, req api.Request) (api.Response, error
 }
 
 func (s *Service) execute(ctx context.Context, op string, req api.Request) (api.Response, error) {
-	if !api.ValidID(req.ID) || req.Principal == "" {
+	// Only the local worker may act for the computer or reserve its command IDs.
+	if !api.ValidID(req.ID) || req.Principal == "" || req.Principal == computer ||
+		req.Browser == computer || req.Legacy == computer || req.Computer && op != api.Create ||
+		strings.HasPrefix(req.CommandID, computer+"/") {
 		return api.Response{Error: "invalid request"}, nil
 	}
 	if op == api.Get {
 		return s.get(ctx, req)
 	}
+	return s.write(ctx, op, req)
+}
+
+func (s *Service) write(ctx context.Context, op string, req api.Request) (api.Response, error) {
 	for attempt := 0; attempt < 2; attempt++ {
 		var e event
 		var reason string
@@ -427,8 +439,13 @@ func (s *Service) execute(ctx context.Context, op string, req api.Request) (api.
 			if e.Kind == "" {
 				return nil, nil
 			}
+			// Every computer room event can be the latest event when the
+			// worker recovers, including a spectator admission.
+			if current.State.Creation.Computer {
+				e.Computer = true
+			}
 			// Bind a guest seat only on its first signed-in command.
-			if (e.Kind == created || e.Kind == joined || op == api.Move || op == api.Rematch) && current.State.NotifyUsers[e.Player] == "" {
+			if !e.Computer && (e.Kind == created || e.Kind == joined || op == api.Move || op == api.Rematch) && current.State.NotifyUsers[e.Player] == "" {
 				e.NotifyUserID = req.UserID
 			}
 			e.Previous = current.Version
@@ -482,6 +499,9 @@ func (s *Service) execute(ctx context.Context, op string, req api.Request) (api.
 
 // Use the committed projection, including any rematch side swap.
 func (s *Service) notifyPlayers(id string, r room, e event, sequence uint64) error {
+	if r.Creation.Computer {
+		return nil
+	}
 	if e.Invitation != nil {
 		return s.notify(e.Invitation.ID, sequence, "You have a new Hnefatafl invitation.", "/games")
 	}

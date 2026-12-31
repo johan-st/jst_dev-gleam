@@ -49,11 +49,9 @@ export function members(receive) {
   };
 }
 
-export function create(side, username, member_key, created, failed) {
+export function create(body, created, failed) {
   const request = {};
   current = request;
-  const mode = username === "@jst" ? "challenge" : username ? "" : "link";
-  const body = mode ? {side, mode} : {side, username, member_key};
   ensureSession().then(() => request === current ? post("create", body) : null).then(result => {
     if (request === current && result) created(result.id, result.notified !== false);
   }).catch(error => {

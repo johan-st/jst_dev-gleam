@@ -15,6 +15,9 @@ import (
 var stream = roomspace.Name("GAMES_HNEFATAFL")
 var subject = roomspace.Subject("game.hnefatafl.")
 
+// This seat is outside both the member and browser identity namespaces.
+const computer = "computer/hnefatafl"
+
 const (
 	reported     = "GameReported"
 	terminated   = "GameTerminated"
@@ -38,6 +41,7 @@ type event struct {
 	Kind         string
 	Previous     uint64
 	Player       string
+	Computer     bool            `json:",omitempty"`
 	Name         string          `json:",omitempty"`
 	Invitation   *api.Invitation `json:",omitempty"`
 	NotifyUserID string          `json:",omitempty"`
@@ -63,6 +67,9 @@ func (s *seats) change(e event) {
 	case created:
 		s.Creation = e
 		s.Creation.Invitation = nil
+		if e.Computer {
+			s.Opponent, s.OpponentName = computer, "Computer"
+		}
 	case joined:
 		s.Opponent, s.OpponentName = e.Player, e.Name
 		s.Invitation = nil
@@ -123,7 +130,7 @@ func apply(item projection.Item[room], e event) (room, error) {
 	r := item.State
 	switch e.Kind {
 	case created:
-		if item.Version != 0 || e.Frame == nil {
+		if item.Version != 0 || e.Frame == nil || e.Computer && (e.GuestHost || e.Challenge || e.Invitation != nil || e.InviteHash != "") {
 			return room{}, errors.New("bad creation event")
 		}
 		r.Commands = make(map[string]int)

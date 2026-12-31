@@ -1,0 +1,133 @@
+package hnefatafl
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"strings"
+	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
+
+	"jst_dev/server/games/hnefatafl/ai"
+	"jst_dev/server/games/hnefatafl/api"
+	"jst_dev/server/games/hnefatafl/rules"
+)
+
+// Each instance pulls one turn at a time from the same durable consumer.
+// The journal itself is the queue, so a crash after a move cannot lose the
+// request for a reply. Recreating the consumer needs only the latest room events.
+func (s *Service) runComputer(ctx context.Context) error {
+	js, err := jetstream.New(s.storage)
+	if err != nil {
+		return err
+	}
+	for ctx.Err() == nil {
+		if err := s.consumeTurns(ctx, js); err != nil && ctx.Err() == nil {
+			log.Printf("hnefatafl computer consumer: %v", err)
+			select {
+			case <-ctx.Done():
+			case <-time.After(2 * time.Second):
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Service) consumeTurns(ctx context.Context, js jetstream.JetStream) error {
+	consumer, err := js.CreateOrUpdateConsumer(ctx, stream, jetstream.ConsumerConfig{
+		Durable: "HNEFATAFL_COMPUTER", FilterSubject: subject + "*",
+		DeliverPolicy: jetstream.DeliverLastPerSubjectPolicy,
+		AckPolicy:     jetstream.AckExplicitPolicy, AckWait: 6 * time.Second,
+	})
+	if err != nil {
+		return err
+	}
+	messages, err := consumer.Messages(jetstream.PullMaxMessages(1))
+	if err != nil {
+		return err
+	}
+	defer messages.Stop()
+	for {
+		msg, err := messages.Next(jetstream.NextContext(ctx))
+		if err != nil {
+			return err
+		}
+		meta, err := msg.Metadata()
+		if err != nil {
+			return err
+		}
+		turn, cancel := context.WithTimeout(ctx, 4*time.Second)
+		err = s.computerTurn(turn, msg, meta.Sequence.Stream)
+		cancel()
+		if err != nil {
+			// A full journal can persist. Limit repeat searches while still
+			// letting a replacement worker resume promptly after shutdown.
+			delay := time.Second
+			if ctx.Err() == nil {
+				delay <<= min(meta.NumDelivered-1, 6)
+				log.Printf("hnefatafl computer %s: %v", msg.Subject(), err)
+			}
+			err = msg.NakWithDelay(delay)
+		} else {
+			err = msg.Ack()
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func (s *Service) computerTurn(ctx context.Context, msg jetstream.Msg, sequence uint64) error {
+	var e event
+	if err := json.Unmarshal(msg.Data(), &e); err != nil {
+		return err
+	}
+	if !e.Computer || e.Kind == moved && e.Player == computer || e.Frame != nil && e.Frame.End != "" {
+		return nil
+	}
+	id := strings.TrimPrefix(msg.Subject(), subject)
+	item, err := s.rooms.Current(ctx, id)
+	if err != nil {
+		return err
+	}
+	r := item.State
+	if item.Version != sequence || r.Terminated || !r.Creation.Computer {
+		return nil
+	}
+	req := api.Request{ID: id, Principal: computer, Round: r.round()}
+	op := api.Move
+	if r.OfferedBy != "" {
+		op, req.Action, req.RematchVersion = api.Rematch, "accept", r.RematchVersion
+	} else {
+		ply := len(r.History) - 1
+		last := r.History[ply]
+		if last.End != "" || last.Turn != r.role(computer, req.Round) {
+			return nil
+		}
+		// Search an immutable snapshot outside the projection lock. The
+		// normal command path checks round, ply, role and legality again.
+		req.ExpectedMove = &ply
+		req.CommandID = fmt.Sprintf("%s/%d/%d", computer, req.Round, ply)
+		req.Move, err = ai.Choose(ctx, rules.Restore(r.History))
+		if err != nil {
+			return err
+		}
+	}
+	result, err := s.write(ctx, op, req)
+	if err != nil {
+		return err
+	}
+	if result.Error != "" {
+		// A cancelled offer, closure or racing worker supersedes this job.
+		head, err := s.rooms.Current(ctx, id)
+		if err != nil {
+			return err
+		}
+		if head.Version == item.Version {
+			return fmt.Errorf("%s refused: %s", op, result.Error)
+		}
+	}
+	return nil
+}

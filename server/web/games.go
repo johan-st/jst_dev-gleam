@@ -52,6 +52,7 @@ type gameCommand struct {
 	Username       string     `json:"username"`
 	InviteVersion  int        `json:"invite_version"`
 	Side           rules.Side `json:"side"`
+	Computer       bool       `json:"computer,omitempty"`
 	Token          string     `json:"token"`
 	CommandID      string     `json:"command_id"`
 	ExpectedMove   *int       `json:"expected_move"`
@@ -333,7 +334,7 @@ func (b gameBoundary) call(r *http.Request, op string, req *api.Request, input g
 	if req.UserID == "" {
 		switch op {
 		case api.Create:
-			if input.Mode != "link" && input.Mode != "challenge" || username != "" || input.MemberKey != "" || req.Principal == "" {
+			if input.Computer || input.Mode != "link" && input.Mode != "challenge" || username != "" || input.MemberKey != "" || req.Principal == "" {
 				return api.Response{}, rights.ErrDenied
 			}
 			req.GuestHost = true
@@ -347,6 +348,9 @@ func (b gameBoundary) call(r *http.Request, op string, req *api.Request, input g
 	}
 	if memberOnly && !api.ValidID(req.ID) {
 		return api.Response{Error: "invalid request"}, nil
+	}
+	if input.Computer && (op != api.Create || input.Mode != "" || username != "" || input.MemberKey != "" || input.Token != "") {
+		return api.Response{Error: "invalid setup"}, nil
 	}
 	req.InviteVersion = input.InviteVersion
 	if req.UserID != "" && (op == api.Create || op == api.Join || op == api.Accept || op == api.Invite) {
@@ -406,6 +410,7 @@ func (b gameBoundary) call(r *http.Request, op string, req *api.Request, input g
 	switch op {
 	case api.Create:
 		req.Side = input.Side
+		req.Computer = input.Computer
 		req.Challenge = input.Mode == "challenge"
 		if input.Mode != "" && (input.Mode != "link" && !req.Challenge || username != "" || input.MemberKey != "") {
 			return api.Response{Error: "invalid setup"}, nil
@@ -417,7 +422,9 @@ func (b gameBoundary) call(r *http.Request, op string, req *api.Request, input g
 				return api.Response{}, err
 			}
 			req.ID = base32.StdEncoding.EncodeToString(id[:])
-			req.InviteHash = digest(linkToken(key, req.ID, "join"))
+			if !req.Computer {
+				req.InviteHash = digest(linkToken(key, req.ID, "join"))
+			}
 			req.WatchHash = digest(linkToken(key, req.ID, "watch"))
 			response, err := dispatch(rights.GameCreate)
 			if err != nil || response.Error != "room exists" {
@@ -483,7 +490,7 @@ type gameReceipt struct {
 // Use the previous position's turn, including for game-ending moves where
 // the turn may not change. Never trust a browser to identify its own seat.
 func (s gameSnapshot) matchesReceipt(receipt gameReceipt, mover bool) bool {
-	return s.View != nil && s.Round == s.CurrentRound && s.Round == receipt.Round &&
+	return s.View != nil && !s.Computer && s.Round == s.CurrentRound && s.Round == receipt.Round &&
 		receipt.Ply > 0 && receipt.Ply == len(s.History)-1 &&
 		(s.Role == string(rules.Attackers) || s.Role == string(rules.Defenders)) &&
 		(s.Role == string(s.History[receipt.Ply-1].Turn)) == mover

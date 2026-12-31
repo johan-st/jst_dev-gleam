@@ -38,6 +38,7 @@ pub type Room {
     invite_version: Int,
     challenge: Bool,
     opponent: String,
+    computer: Bool,
     watch: String,
     round: Int,
     current_round: Int,
@@ -64,6 +65,14 @@ pub type Delivery {
 
 pub type Member {
   Member(username: String, key: String)
+}
+
+/// Only a member invitation depends on the live member directory.
+pub type Opponent {
+  PlayerLink
+  Computer
+  Challenge
+  InviteMember(String)
 }
 
 pub type Picker {
@@ -100,7 +109,7 @@ pub type Model {
     copied: String,
     motion: Motion,
     sound: Bool,
-    username: String,
+    opponent: Opponent,
     members: Picker,
     inviting: Bool,
     panel: Panel,
@@ -112,7 +121,7 @@ pub type Model {
 pub type Msg {
   SignIn
   PickSide(String)
-  Username(String)
+  PickOpponent(Opponent)
   Members(String, String)
   RetryMembers
   Invite
@@ -170,9 +179,7 @@ fn leave() -> Nil
 
 @external(javascript, "./hnefatafl.ffi.mjs", "create")
 fn create(
-  side: String,
-  username: String,
-  member_key: String,
+  body: json.Json,
   created: fn(String, Bool) -> Nil,
   failed: fn(String) -> Nil,
 ) -> Nil
@@ -251,7 +258,7 @@ pub fn init(id: String, fragment: Option(String)) -> Model {
     copied: "",
     motion: Still,
     sound: sound_enabled(),
-    username: "",
+    opponent: PlayerLink,
     members: Unloaded,
     inviting: False,
     panel: GameLog,
@@ -297,6 +304,16 @@ pub fn can_invite(model: Model) -> Bool {
   allowed(model, "create") && allowed(model, "live")
 }
 
+/// Guests can host by link or challenge. Only setup offers a computer or challenge.
+pub fn can_choose(model: Model, opponent: Opponent) -> Bool {
+  case opponent {
+    PlayerLink -> can_host(model)
+    Challenge -> model.id == "" && can_host(model)
+    Computer -> model.id == "" && can_invite(model)
+    InviteMember(_) -> can_invite(model)
+  }
+}
+
 @external(javascript, "./hnefatafl.ffi.mjs", "members")
 fn members(receive: fn(String) -> Nil) -> Nil
 
@@ -330,11 +347,35 @@ pub fn sync_members(
       }),
     )
     False, _ if previous.members != Unloaded -> #(
-      Model(..model, members: Unloaded, username: ""),
+      Model(..model, members: Unloaded, opponent: PlayerLink),
       effect.from(fn(_) { stop_members() }),
     )
     _, _ -> #(model, effect.none())
   }
+}
+
+fn selected_member(model: Model) -> String {
+  case model.opponent {
+    InviteMember(name) -> string.trim(name)
+    _ -> ""
+  }
+}
+
+/// Encode only the fields belonging to the selected kind of game.
+pub fn create_body(model: Model) -> json.Json {
+  let fields = case model.opponent {
+    PlayerLink -> [#("mode", json.string("link"))]
+    Challenge -> [#("mode", json.string("challenge"))]
+    Computer -> [#("computer", json.bool(True))]
+    InviteMember(_) -> {
+      let name = selected_member(model)
+      [
+        #("username", json.string(name)),
+        #("member_key", json.string(member_key(model, name))),
+      ]
+    }
+  }
+  json.object([#("side", json.string(model.side)), ..fields])
 }
 
 fn member_key(model: Model, name: String) -> String {
@@ -409,6 +450,7 @@ fn room_decoder() -> decode.Decoder(Room) {
   use invite_version <- decode.optional_field("invite_version", 0, decode.int)
   use challenge <- decode.optional_field("challenge", False, decode.bool)
   use opponent <- decode.optional_field("opponent", "", decode.string)
+  use computer <- decode.optional_field("computer", False, decode.bool)
   use watch <- decode.field("watch", decode.string)
   use round <- decode.field("round", decode.int)
   use current_round <- decode.field("current_round", decode.int)
@@ -424,6 +466,7 @@ fn room_decoder() -> decode.Decoder(Room) {
     invite_version,
     challenge,
     opponent,
+    computer,
     watch,
     round,
     current_round,
@@ -659,14 +702,11 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       effect.from(fn(_) { set_sound(!model.sound) }),
     )
     PickSide(side) -> #(Model(..model, side:), sound(model, "select"))
-    RetryMembers -> #(
-      Model(..model, members: Unloaded, username: ""),
-      effect.none(),
-    )
+    RetryMembers -> #(Model(..model, members: Unloaded), effect.none())
     Status("invalid invitation") | InvitationResult("invalid invitation") -> #(
       Model(
         ..model,
-        username: "",
+        opponent: PlayerLink,
         members: Unloaded,
         pending: False,
         inviting: False,
@@ -680,12 +720,12 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         Error(_) -> Unavailable
       }
       let next = Model(..model, members:)
-      let name = model.username
+      let name = selected_member(model)
       case name != "" && member_key(next, name) != member_key(model, name) {
         True -> #(
           Model(
             ..next,
-            username: "",
+            opponent: PlayerLink,
             notice: "That member is no longer available. Choose another player.",
           ),
           effect.none(),
@@ -694,12 +734,13 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       }
     }
     Members(_, _) -> #(model, effect.none())
-    Username(value) -> #(
-      Model(..model, username: value, notice: ""),
-      effect.none(),
-    )
+    PickOpponent(opponent) ->
+      case can_choose(model, opponent) {
+        True -> #(Model(..model, opponent:, notice: ""), effect.none())
+        False -> #(model, effect.none())
+      }
     Invite | Withdraw -> {
-      let name = string.trim(model.username)
+      let name = selected_member(model)
       case
         model.room,
         can_invite(model) && model.online && !model.inviting,
@@ -713,20 +754,15 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       }
     }
     InvitationResult(reason) -> #(
-      Model(..model, inviting: False, notice: reason, username: case reason {
-        "" -> ""
-        _ -> model.username
+      Model(..model, inviting: False, notice: reason, opponent: case reason {
+        "" -> PlayerLink
+        _ -> model.opponent
       }),
       effect.none(),
     )
     Create ->
       case
-        model.pending
-        || model.id != ""
-        || !can_host(model)
-        || {
-          !can_invite(model) && model.username != "" && model.username != "@jst"
-        }
+        model.pending || model.id != "" || !can_choose(model, model.opponent)
       {
         True -> #(model, effect.none())
         False -> #(
@@ -735,9 +771,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             sound(model, "select"),
             effect.from(fn(dispatch) {
               create(
-                model.side,
-                string.trim(model.username),
-                member_key(model, model.username),
+                create_body(model),
                 fn(id, ok) { dispatch(Created(id, ok)) },
                 fn(reason) { dispatch(Status(reason)) },
               )
@@ -789,7 +823,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       }
     Receipt(round, ply) -> {
       let delivery = case model.room, model.delivery {
-        Some(room), Saved if room.round == round ->
+        Some(room), Saved if !room.computer && room.round == round ->
           case ply == latest(room) {
             True -> Delivered
             False -> Saved
@@ -825,7 +859,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
 // makes no claim that the person is looking at it or has left the timeline.
 fn receipt(id: String, room: Room) -> Effect(Msg) {
   let ply = latest(room)
-  case archived(room) || room.role == "spectator" || ply < 1 {
+  case room.computer || archived(room) || room.role == "spectator" || ply < 1 {
     True -> effect.none()
     False ->
       case frame_at(room, ply - 1).turn == room.role {
@@ -875,8 +909,8 @@ fn received(model: Model, room: Room) -> #(Model, Effect(Msg)) {
         Some(old) if room.round == old.round ->
           case latest(room) == latest(old), confirms(model, room) {
             True, _ -> model.delivery
-            False, True -> Saved
-            False, False -> NoDelivery
+            False, True if !room.computer -> Saved
+            False, _ -> NoDelivery
           }
         _ -> NoDelivery
       }

@@ -3,7 +3,7 @@ package rules
 
 import (
 	"errors"
-	"maps"
+	"iter"
 	"slices"
 	"strings"
 )
@@ -39,10 +39,17 @@ type Frame struct {
 	Warning  string   `json:"warning"`
 }
 
-// Game includes the occurrence counters needed to adjudicate repetition.
+// Game includes the history needed to adjudicate repetition.
 type Game struct {
 	Frame
-	seen map[key]int
+	seen *occurrence
+}
+
+// Each move shares immutable history with its parent and sibling variations.
+// Once a piece is captured, no earlier board can occur again.
+type occurrence struct {
+	key
+	previous *occurrence
 }
 
 type key struct {
@@ -53,6 +60,27 @@ type key struct {
 
 func (p Position) key() key {
 	return key{p.Board, p.Turn, strings.Join(p.Targets, "")}
+}
+
+func (g *Game) record(f Frame) {
+	if len(f.Captures) > 0 {
+		g.seen = nil
+	}
+	g.Frame = f
+	g.seen = &occurrence{key: f.key(), previous: g.seen}
+}
+
+func (o *occurrence) repeated() bool {
+	count := 1
+	for prev := o.previous; prev != nil; prev = prev.previous {
+		if prev.key == o.key {
+			count++
+			if count == 3 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // New starts a game with the defenders to move.
@@ -73,11 +101,11 @@ func New() Game {
 	return Restore([]Frame{{Position: start, Captures: []string{}}})
 }
 
-// Restore rebuilds the counters from a nonempty sequence starting at move zero.
+// Restore rebuilds repetition history from a nonempty sequence starting at move zero.
 func Restore(history []Frame) Game {
-	g := Game{Frame: history[len(history)-1], seen: make(map[key]int)}
+	var g Game
 	for _, f := range history {
-		g.seen[f.key()]++
+		g.record(f)
 	}
 	return g
 }
@@ -93,8 +121,16 @@ func parse(s string) square {
 
 func (s square) valid() bool         { return s.x >= 0 && s.x < 9 && s.y >= 0 && s.y < 9 }
 func (s square) index() int          { return s.y*9 + s.x }
-func (s square) name() string        { return string([]byte{byte('A' + s.x), byte('1' + s.y)}) }
+func (s square) name() string        { return squareNames[s.index()] }
 func (s square) add(d square) square { return square{s.x + d.x, s.y + d.y} }
+
+var squareNames = func() [81]string {
+	var names [81]string
+	for i := range names {
+		names[i] = string([]byte{byte('A' + i%9), byte('1' + i/9)})
+	}
+	return names
+}()
 
 var directions = [...]square{{0, -1}, {1, 0}, {0, 1}, {-1, 0}}
 var throne = square{4, 4}
@@ -128,32 +164,38 @@ func side(piece byte) Side {
 
 // destinations walks unobstructed rays. Announcements examine the same rays
 // without requiring an earlier announcement or checking whose turn is next.
-func (p Position) destinations(from square, announcing bool) []square {
-	var result []square
-	piece := p.Board[from.index()]
-	for _, d := range directions {
-		camp := from.camp()
-		for to := from.add(d); to.valid(); to = to.add(d) {
-			if p.Board[to.index()] != '.' || to == throne {
-				break
+func (p Position) destinations(from square, announcing bool) iter.Seq[square] {
+	return func(yield func(square) bool) {
+		piece := p.Board[from.index()]
+		for _, d := range directions {
+			camp := from.camp()
+			for to := from.add(d); to.valid(); to = to.add(d) {
+				if p.Board[to.index()] != '.' || to == throne {
+					break
+				}
+				nextCamp := to.camp()
+				if nextCamp != 0 && (piece != 'A' || nextCamp != camp) {
+					break
+				}
+				camp = nextCamp
+				if piece == 'K' && to.edge() && !announcing && !slices.Contains(p.Targets, to.name()) {
+					continue
+				}
+				if !yield(to) {
+					return
+				}
 			}
-			nextCamp := to.camp()
-			if nextCamp != 0 && (piece != 'A' || nextCamp != camp) {
-				break
-			}
-			camp = nextCamp
-			if piece == 'K' && to.edge() && !announcing && !slices.Contains(p.Targets, to.name()) {
-				continue
-			}
-			result = append(result, to)
 		}
 	}
-	return result
 }
 
 // LegalMoves lists exactly the moves accepted by Apply.
 func (p Position) LegalMoves() []Move {
-	moves := []Move{}
+	return p.AppendLegalMoves([]Move{})
+}
+
+// AppendLegalMoves allows callers exploring variations to reuse a move buffer.
+func (p Position) AppendLegalMoves(moves []Move) []Move {
 	if p.End != "" {
 		return moves
 	}
@@ -162,11 +204,31 @@ func (p Position) LegalMoves() []Move {
 			continue
 		}
 		from := square{i % 9, i / 9}
-		for _, to := range p.destinations(from, false) {
+		for to := range p.destinations(from, false) {
 			moves = append(moves, Move{from.name(), to.name()})
 		}
 	}
 	return moves
+}
+
+func (p Position) canMove(from, to square) bool {
+	for dest := range p.destinations(from, false) {
+		if dest == to {
+			return true
+		}
+	}
+	return false
+}
+
+func (p Position) hasLegalMove() bool {
+	for i := range len(p.Board) {
+		if side(p.Board[i]) == p.Turn {
+			for range p.destinations(square{i % 9, i / 9}, false) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func captures(board []byte, to square, mover Side) []string {
@@ -188,23 +250,41 @@ func captures(board []byte, to square, mover Side) []string {
 	return taken
 }
 
-func (p Position) enclosed(king square) bool {
+func (p Position) blockedSides(king square) int {
+	blocked := 0
 	for _, d := range directions {
 		s := king.add(d)
 		if !s.valid() {
-			return false
+			continue
 		}
 		piece := p.Board[s.index()]
-		if piece != 'A' && !(piece == '.' && (s == throne || s.camp() != 0)) {
-			return false
+		if piece == 'A' || piece == '.' && (s == throne || s.camp() != 0) {
+			blocked++
 		}
 	}
-	return true
+	return blocked
+}
+
+// KingOptions counts legal king destinations, the subset that are escapes,
+// and sides blocked by attackers or hostile squares, regardless of turn.
+func (p Position) KingOptions() (moves, escapes, blocked int) {
+	i := strings.IndexByte(p.Board, 'K')
+	if i < 0 || p.End != "" {
+		return 0, 0, 0
+	}
+	king := square{i % 9, i / 9}
+	for to := range p.destinations(king, false) {
+		moves++
+		if to.edge() {
+			escapes++
+		}
+	}
+	return moves, escapes, p.blockedSides(king)
 }
 
 func (f *Frame) announce(king square) {
 	f.Targets = []string{}
-	for _, to := range f.destinations(king, true) {
+	for to := range f.destinations(king, true) {
 		if to.edge() {
 			f.Targets = append(f.Targets, to.name())
 		}
@@ -227,7 +307,7 @@ func (g Game) Apply(move Move) (Game, error) {
 		return g, errors.New("invalid square")
 	}
 	piece := g.Board[from.index()]
-	if side(piece) != g.Turn || !slices.Contains(g.destinations(from, false), to) {
+	if side(piece) != g.Turn || !g.canMove(from, to) {
 		return g, errors.New("illegal move")
 	}
 	board := []byte(g.Board)
@@ -239,7 +319,7 @@ func (g Game) Apply(move Move) (Game, error) {
 	switch {
 	case piece == 'K' && to.edge():
 		f.End, f.Winner = "escape", Defenders
-	case g.Turn == Attackers && f.enclosed(king):
+	case g.Turn == Attackers && f.blockedSides(king) == 4:
 		f.End, f.Winner = "enclosure", Attackers
 	case g.Turn == Defenders:
 		f.announce(king)
@@ -247,12 +327,12 @@ func (g Game) Apply(move Move) (Game, error) {
 	default:
 		f.Turn = Defenders
 	}
-	next := Game{Frame: f, seen: maps.Clone(g.seen)}
-	next.seen[f.key()]++
+	next := g
+	next.record(f)
 	if next.End == "" {
-		if len(f.LegalMoves()) == 0 {
+		if !f.hasLegalMove() {
 			next.End, next.Winner = "no_legal_moves", g.Turn
-		} else if next.seen[f.key()] >= 3 {
+		} else if next.seen.repeated() {
 			next.End = "repetition"
 		}
 	}

@@ -105,6 +105,72 @@ async function play(p, id, from, to) {
   assert.equal((await result).status(), 200);
 }
 
+async function computerGames(board, lobby, guest) {
+  const opponent = board.getByRole("combobox", { name: "Opponent" });
+  const start = button(board, "Play against computer");
+  await board.goto(setup);
+  await opponent.selectOption({ label: "Challenge jst" });
+  await button(board, "Send challenge").waitFor();
+  await opponent.selectOption({ label: "Computer" });
+  const [creation] = await Promise.all([
+    board.waitForRequest(r => r.url() === baseURL + api + "create" && r.method() === "POST"),
+    start.press("Enter"),
+  ]);
+  assert.deepEqual(creation.postDataJSON(), { side: "defenders", computer: true });
+  await board.getByTitle("You · Defenders to move").waitFor();
+  const room = board.url();
+  const id = new URL(room).pathname.split("/").pop();
+  await visible(lobby, "Hnefatafl · Computer");
+  await visible(lobby, id);
+  await guest.goto(room);
+  await visible(guest, "This game is private");
+  await board.getByText("Share", { exact: true }).click();
+  const watch = await board.getByLabel("Spectator link", { exact: true }).inputValue();
+  assert.ok(watch.startsWith(room + "#watch="));
+  assert.equal(await board.getByLabel("Player link", { exact: true }).count(), 0);
+  await board.keyboard.press("Escape");
+  await guest.goto(watch);
+  await visible(guest, "Game log");
+  assert.ok(await button(guest, "E3 defender").isDisabled());
+
+  await play(board, id, "E3", "D3");
+  // The socket may send both moves together. Read the turn and label in one render.
+  const turn = await board.getByLabel("Review move").evaluate(slider => {
+    const computer = document.querySelector('[title="Computer · Attackers to move"]');
+    return {
+      ply: slider.value,
+      thinking: computer?.textContent,
+      clipped: Array.from(computer?.querySelectorAll("span") ?? []).some(s => s.scrollWidth > s.clientWidth),
+      receipt: document.querySelector('[title*="Waiting for delivery"]') !== null,
+    };
+  });
+  if (turn.ply === "1") {
+    assert.match(turn.thinking, /Computer is thinking/);
+    assert.equal(turn.clipped, false);
+  }
+  assert.equal(turn.receipt, false);
+  await visible(board, "Move 2 of 2");
+  await visible(guest, "Move 2 of 2");
+  await button(board, "Previous move").press("Enter");
+  await visible(board, "Move 1 of 2");
+  await board.reload();
+  await visible(board, "Move 2 of 2");
+  await board.getByTitle("You · Defenders to move").waitFor();
+
+  const wide = board.viewportSize();
+  await board.setViewportSize({ width: 390, height: 844 });
+  await board.goto(setup);
+  await board.getByRole("button", { name: /^Attackers/ }).click();
+  await opponent.selectOption({ label: "Computer" });
+  await start.click();
+  await visible(board, "Move 1 of 1");
+  await board.getByTitle("You · Attackers to move").waitFor();
+  assert.ok(await board.getByRole("button", { name: /^[A-I][1-9] attacker$/, disabled: false }).count());
+  await roomLayout(board);
+  await board.setViewportSize(wide);
+  console.log("PASS computer opening, reply, replay, refresh, private spectator link and mobile setup");
+}
+
 async function run(browser) {
   const admin = await browser.newContext({ baseURL });
   await call(admin, "/api/auth", { method: "POST", data: { username: "johan-st", password } });
@@ -135,8 +201,13 @@ async function run(browser) {
   await visible(lobby, "Start a game");
   await guest.goto(setup);
   await visible(guest, "Create private game");
+  const guestOpponent = guest.getByRole("combobox", { name: "Opponent" });
+  assert.equal(await guestOpponent.locator('option[value="computer"]').count(), 0);
+  await guestOpponent.selectOption({ label: "Challenge jst" });
+  await button(guest, "Send challenge").waitFor();
   await post(guest, "session", {}, 204);
   await post(guest, "create", { side: "defenders" }, 403);
+  await post(guest, "create", { side: "attackers", computer: true }, 403);
   for (const path of ["mine", "members", "members/live"]) await call(guest, api + path, {}, 401);
   console.log("PASS guest setup and private directory restrictions");
 
@@ -154,6 +225,7 @@ async function run(browser) {
   console.log("PASS guest hosting, private guest joins and moves on reload");
   const alice = await login(lobby, "alice");
   await visible(lobby, "No games or invitations");
+  await computerGames(board, lobby, guest);
   const { room, id, join, watch } = await create(board);
   await visible(lobby, id);
   await guest.goto(room);

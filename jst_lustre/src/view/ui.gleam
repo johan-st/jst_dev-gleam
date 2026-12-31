@@ -1695,12 +1695,14 @@ pub fn icon_choice(
   )
 }
 
-/// Highlight the active participant without resizing the name or icon.
+/// Highlight the active participant. A short status fits below the name
+/// without changing the toolbar height.
 pub fn participant(
   icon: Element(msg),
   name: String,
   description: String,
   active: Bool,
+  status: Option(String),
 ) -> Element(msg) {
   html.span(
     [
@@ -1716,7 +1718,16 @@ pub fn participant(
     ],
     [
       html.span([attr.class("grid place-items-center w-5 shrink-0")], [icon]),
-      html.span([attr.class("truncate")], [html.text(name)]),
+      case status {
+        None -> html.span([attr.class("truncate")], [html.text(name)])
+        Some(message) ->
+          html.span([attr.class("grid min-w-0 leading-4")], [
+            html.span([attr.class("truncate")], [html.text(name)]),
+            html.span([attr.class("truncate text-xs font-normal")], [
+              html.text(" " <> message),
+            ]),
+          ])
+      },
     ],
   )
 }

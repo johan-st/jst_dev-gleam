@@ -4,6 +4,7 @@ Open **Games** and choose **Start a game**. Choose a side and an opponent.
 
 - **Share a player link** allows two unregistered guests to play, chat and rematch. Save the game URL in the original browser to resume a guest seat. A spectator link only grants viewing and game chat.
 - **Challenge jst** notifies the topic once the room exists. The first signed-in player who accepts the link takes the seat. The challenger can stay anonymous.
+- **Computer** lets a signed-in player play either side against the server.
 - Signed-in members can reserve a seat for a public account. Account invitations and saved games appear in Games. Guest seats stay private to their original browser.
 
 Games created before guest hosting was enabled retain the original login checks. A notification address never grants a seat.
@@ -17,7 +18,7 @@ Paths are relative to `/api/games/hnefatafl/`. Permission names below omit the `
 | POST `session` | Establishes or migrates a browser cookie. Grants no room access. |
 | GET `mine` | Account with `live`. Only its own seats and incoming invitations. |
 | GET `members`, `members/live` | Account with `create` and `live`. Both lists show only eligible opponents whose **Public account** setting is on. |
-| POST `create` | Account with `create`. Addressing a member also requires `live`. Guest hosts need a browser seat, join, live and move grants, plus explicit `mode` of `link` or `challenge`. |
+| POST `create` | Account with `create`, including for computer games. Addressing a member also requires `live`. Guest hosts need a browser seat, join, live and move grants, plus explicit `mode` of `link` or `challenge`. |
 | POST `{id}/invite`, `{id}/withdraw` | Signed-in host with `create`. Sending requires `live`. Withdrawal requires the sender and current invitation version. |
 | POST `{id}/accept`, `{id}/decline` | Addressed account with `join` and the current invitation version. |
 | POST `{id}/join` | `join` and a valid player link. A reservation blocks link claims. |
@@ -27,6 +28,14 @@ Paths are relative to `/api/games/hnefatafl/`. Permission names below omit the `
 | POST `{id}/close`, `{id}/revoke_links` | Account with `close` or `revoke_links` respectively. Closing requires a report. |
 
 Game chat checks the same room access as the live board, plus `chat.read` and, for posting, `chat.send`.
+
+## Play against the computer
+
+Sign in, choose your side, select **Computer** under **Opponent** and press **Play against computer**. Defenders move first. If you choose attackers, the computer opens. Its moves appear automatically, even if you leave the board.
+
+The room stays in Games and supports spectator links, chat and replay. There is no player link, browser delivery receipt or turn notification. The computer accepts rematches automatically and swaps sides with you.
+
+Send `{"side":"attackers","computer":true}` or `{"side":"defenders","computer":true}` to `create`. Omit `mode`, member and link credentials. The authorized snapshot includes `computer: true` for these rooms. Omitting the flag on creation keeps the existing multiplayer behavior.
 
 ## Invite a player
 
@@ -99,6 +108,16 @@ The existing config loader expects the NATS variables even in local mode. The lo
 - The receiving browser acknowledges the round and move number after decoding the live position. The gateway checks the seat against the turn before the move and only forwards the receipt to the mover.
 - Moves carry the round number. Rematch commands carry both the round and the offer version. A single accepted rematch event starts the next game with fresh move counters, command IDs and repetition tracking.
 - The starting position is move 0. Joining leaves the counter unchanged. A viewer can review earlier frames while the server advances. The live move number and command ID guard against stale and duplicate moves.
+
+### Computer turns
+
+Each game service runs one worker on the durable JetStream consumer `HNEFATAFL_COMPUTER` shared by all instances serving the same game journal. Allow one additional pull subscription per instance on the room storage connection. In preview this uses the local `PREVIEW_GAMES_HNEFATAFL` stream. Commands and live updates still use the application bus.
+
+The worker checks the latest committed room before acting. A fresh consumer starts at the last event per room, including spectator admissions. Interrupted work is redelivered. No browser connection is needed.
+
+The Go engine restores the current round and searches legal moves with iterative deepening and alpha-beta pruning. It has a 400 ms search budget per turn. Queueing and storage can add latency. The search runs outside the room lock. The service rechecks the move against the round, move number, turn and rules before saving it. Replays use saved moves.
+
+Upgrade all game service instances and gateways together before creating computer rooms. Older readers cannot reconstruct the reserved seat. Existing multiplayer games need no migration.
 
 ## Shared sessions and replay
 

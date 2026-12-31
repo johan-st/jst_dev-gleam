@@ -159,8 +159,8 @@ func testGameGateway(t *testing.T, nc *nats.Conn) *httptest.Server {
 // Two service instances share a constrained connection. More open tabs than
 // subscription slots must still leave capacity for JetStream to read real events.
 func TestGameSocketSubscriptionLimit(t *testing.T) {
-	const limit = 40
-	srv, _ := gameServerWithLimit(t, t.TempDir(), limit)
+	const limit = 40 + 2 // One fixed pull subscription per game service.
+	srv, nc := gameServerWithLimit(t, t.TempDir(), limit)
 	host, other := gameHost(t, srv), guest(t, srv)
 	var room struct{ ID string }
 	if err := json.Unmarshal([]byte(host.post(t, "create", `{"side":"defenders"}`, 200)), &room); err != nil {
@@ -168,6 +168,7 @@ func TestGameSocketSubscriptionLimit(t *testing.T) {
 	}
 	var tabs []*websocket.Conn
 	var invite string
+	var subscriptions int
 	for range limit + 1 {
 		tab := host.connect(t, room.ID)
 		tabs = append(tabs, tab)
@@ -176,6 +177,12 @@ func TestGameSocketSubscriptionLimit(t *testing.T) {
 			t.Fatal("could not load the opening")
 		}
 		invite = v.Invite
+		if len(tabs) == 1 {
+			subscriptions = nc.NumSubscriptions()
+		}
+	}
+	if got := nc.NumSubscriptions(); got > subscriptions {
+		t.Fatalf("opening extra tabs increased subscriptions from %d to %d", subscriptions, got)
 	}
 	other.post(t, room.ID+"/join", `{"token":"`+invite+`"}`, 200)
 	for _, tab := range tabs {

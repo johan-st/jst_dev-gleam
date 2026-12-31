@@ -4421,7 +4421,24 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
           "Panel examples",
           html.div([attr.class("flex w-full items-center gap-1")], [
             html.div([attr.class("min-w-0 flex-1")], [
-              ui.participant(board.piece("D"), "You", "You · Defenders", samples.panel == "chat"),
+              case samples.panel {
+                "private" ->
+                  ui.participant(
+                    board.piece("A"),
+                    "Computer",
+                    "Computer · Attackers to move",
+                    True,
+                    Some("is thinking…"),
+                  )
+                _ ->
+                  ui.participant(
+                    board.piece("D"),
+                    "You",
+                    "You · Defenders",
+                    samples.panel == "chat",
+                    None,
+                  )
+              },
             ]),
             ui.quiet_action(
               "Reset",

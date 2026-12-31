@@ -155,7 +155,7 @@ fn directory(model: game.Model, games: lobby.Model) -> Element(lobby.Msg) {
     Some([]) ->
       ui.help_text(case game.allowed(model, "create") {
         True ->
-          "No games or invitations yet. Start a game and choose a member or share a private link."
+          "No games or invitations yet. Play against the computer, invite a member or share a private link."
         False -> "No games or invitations yet."
       })
     Some(rows) -> {
@@ -221,7 +221,7 @@ pub fn new_game() -> Element(game.Msg) {
           ]),
         ]),
         h.div([a.class("flex gap-2")], [
-          ui.status_badge("2 players", ui.ColorTeal),
+          ui.status_badge("1–2 players", ui.ColorTeal),
           ui.status_badge("9 × 9", ui.ColorNeutral),
         ]),
         h.p([a.class("text-zinc-300")], [
@@ -255,30 +255,56 @@ fn side_button(
   )
 }
 
-fn member_field(model: game.Model) -> Element(game.Msg) {
+fn opponent_field(model: game.Model) -> Element(game.Msg) {
   let options = case model.members {
     game.Available(members) ->
-      list.map(members, fn(m) { #(m.username, m.username) })
+      list.map(members, fn(m) {
+        let label = case string.lowercase(m.username) {
+          "computer" -> m.username <> " (member)"
+          _ -> m.username
+        }
+        #("member/" <> m.username, label)
+      })
     _ -> []
+  }
+  let selected = case model.opponent {
+    game.PlayerLink -> ""
+    game.Computer -> "computer"
+    game.Challenge -> "@jst"
+    game.InviteMember(name) -> "member/" <> name
+  }
+  let pick = fn(value) {
+    game.PickOpponent(case value {
+      "computer" -> game.Computer
+      "@jst" -> game.Challenge
+      "member/" <> name -> game.InviteMember(name)
+      _ -> game.PlayerLink
+    })
   }
   h.div([a.class("grid gap-2 min-w-0")], [
     case model.room {
-      None ->
+      None -> {
+        let choices = [#("@jst", "Challenge jst"), ..options]
+        let choices = case game.can_choose(model, game.Computer) {
+          True -> [#("computer", "Computer"), ..choices]
+          False -> choices
+        }
         ui.form_select(
           "Opponent",
           "game-member",
           "username",
-          [#("", "Share a player link"), #("@jst", "Challenge jst"), ..options],
-          model.username,
-          game.Username,
+          [#("", "Share a player link"), ..choices],
+          selected,
+          pick,
           [a.disabled(model.pending || model.inviting)],
         )
+      }
       Some(_) ->
         ui.compact_form_select(
           "Opponent",
           [#("", "Share a player link"), ..options],
-          model.username,
-          game.Username,
+          selected,
+          pick,
           [
             a.id("game-member"),
             a.name("username"),
@@ -287,7 +313,7 @@ fn member_field(model: game.Model) -> Element(game.Msg) {
         )
     },
     case model.members {
-      game.Available([]) ->
+      game.Available([]) if model.id != "" ->
         ui.help_text("No opponents are listed. Share a player link instead.")
       game.Unavailable ->
         h.div([a.class("grid gap-2")], [
@@ -309,13 +335,14 @@ fn member_field(model: game.Model) -> Element(game.Msg) {
 fn create_game(model: game.Model) -> Element(game.Msg) {
   ui.action_form(game.Create, [
     h.div([a.class("grid gap-3")], [
-      member_field(model),
+      opponent_field(model),
       ui.submit(
-        case model.pending, string.trim(model.username) {
+        case model.pending, model.opponent {
           True, _ -> "Creating…"
-          False, "@jst" -> "Send challenge"
-          False, "" -> "Create private game"
-          False, _ -> "Create and invite"
+          False, game.PlayerLink -> "Create private game"
+          False, game.Computer -> "Play against computer"
+          False, game.Challenge -> "Send challenge"
+          False, game.InviteMember(_) -> "Create and invite"
         },
         ui.ColorTeal,
         case model.pending {
@@ -323,14 +350,16 @@ fn create_game(model: game.Model) -> Element(game.Msg) {
           False -> ui.ButtonStateNormal
         },
       ),
-      ui.help_text(case model.username, model.auth {
-        "@jst", _ ->
+      ui.help_text(case model.opponent, model.auth {
+        game.Challenge, _ ->
           "Notify the jst topic. The first signed-in player to accept takes the seat."
-        "", session.Unauthenticated ->
+        game.Computer, _ ->
+          "The computer plays the other side. Defenders move first."
+        game.PlayerLink, session.Unauthenticated ->
           "Anyone with your player link can join. Save the game URL to return in this browser."
-        "", _ ->
+        game.PlayerLink, _ ->
           "Share the player link after creating the game. Your opponent can play as a guest."
-        _, _ -> "Only the selected member can take the seat."
+        game.InviteMember(_), _ -> "Only the selected member can take the seat."
       }),
     ]),
   ])
@@ -369,16 +398,16 @@ fn invite_or_share(
   case game.can_invite(model), room.invited_member, room.invite {
     True, "", token if token != "" ->
       h.div([a.class("grid gap-2")], [
-        member_field(model),
-        case model.username {
-          "" -> share(model, "join", token, "Copy player link", ui.ColorTeal)
-          _ ->
+        opponent_field(model),
+        case model.opponent {
+          game.InviteMember(_) ->
             ui.button_on_click(
               "Invite member",
               ui.ColorTeal,
               state,
               game.Invite,
             )
+          _ -> share(model, "join", token, "Copy player link", ui.ColorTeal)
         },
       ])
     False, "", token if token != "" ->
@@ -498,6 +527,12 @@ fn side_icon(side: String) -> Element(msg) {
   }
 }
 
+const thinking = "is thinking…"
+
+fn computer_turn(room: game.Room, frame: game.Frame) -> Bool {
+  room.computer && room.role != "spectator" && frame.turn != room.role
+}
+
 // A fixed first seat keeps the opponent's icon and name anchored across turns.
 fn players(room: game.Room, frame: game.Frame) -> Element(msg) {
   let spectator = room.role == "spectator"
@@ -532,7 +567,11 @@ fn players(room: game.Room, frame: game.Frame) -> Element(msg) {
         True -> " to move"
         False -> ""
       }
-    ui.participant(side_icon(role), name, description, active)
+    let activity = case active && computer_turn(room, frame) {
+      True -> Some(thinking)
+      False -> None
+    }
+    ui.participant(side_icon(role), name, description, active, activity)
   }
   h.div(
     [
@@ -608,6 +647,10 @@ fn turn_description(
   room: game.Room,
   frame: game.Frame,
 ) -> String {
+  let turn = case computer_turn(room, frame) {
+    True -> "Computer " <> thinking
+    False -> outcome(frame)
+  }
   case model.notice, room.ready, model.cursor, frame.end, model.delivery {
     "offline", _, _, _, _ -> "Reconnecting… Checking the latest board."
     notice, _, _, _, _ if notice != "" -> notice
@@ -623,11 +666,11 @@ fn turn_description(
       <> " · "
       <> string.join(frame.targets, ", ")
       <> " · "
-      <> outcome(frame)
+      <> turn
     _, _, _, _, _ if room.role == "spectator" ->
       "Spectating · " <> outcome(frame)
     _, _, _, _, _ if frame.turn == room.role -> "Your move"
-    _, _, _, _, _ -> outcome(frame)
+    _, _, _, _, _ -> turn
   }
 }
 
