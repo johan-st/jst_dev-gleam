@@ -8,6 +8,8 @@ import (
 
 	"scion/opgrant"
 
+	"github.com/nats-io/nats.go"
+
 	"jst_dev/server/access"
 	rights "jst_dev/server/access/api"
 	"jst_dev/server/articles"
@@ -17,9 +19,17 @@ import (
 
 // Management ties authentication to a separate, current Scion authority.
 type Management struct {
-	Users   *who.Who
-	Grants  *access.Store
-	changes *directoryChanges
+	Users       *who.Who
+	Grants      *access.Store
+	RoomStorage *nats.Conn
+	changes     *directoryChanges
+}
+
+func (m Management) roomStorage(shared *nats.Conn) *nats.Conn {
+	if m.RoomStorage != nil {
+		return m.RoomStorage
+	}
+	return shared
 }
 
 type permissionLookup func(context.Context, string) (whoAPI.Permissions, []string, error)

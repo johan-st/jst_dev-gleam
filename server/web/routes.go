@@ -1418,7 +1418,7 @@ func handleNotificationSend(l *jst_log.Logger, nc *nats.Conn, check authorize) h
 			accessError(w, rights.ErrDenied)
 			return
 		}
-		if !acceptingNotifications(nc) {
+		if !acceptingNotifications(r.Context(), nc) {
 			http.Error(w, "Inbox unavailable", http.StatusServiceUnavailable)
 			return
 		}

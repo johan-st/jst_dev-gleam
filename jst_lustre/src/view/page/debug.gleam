@@ -231,7 +231,7 @@ pub fn view(
       total_stats,
       article_stats,
       url_stats,
-      ui.help_text("Chat connects only while a conversation or the chat list is open."),
+      ui.help_text("The inbox stays connected. Opening a conversation connects its message feed."),
       time_stats,
     ])
   [

@@ -15,10 +15,9 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-)
 
-// SnapshotBucket contains private server state, including authorization data.
-const SnapshotBucket = "PROJECTION_SNAPSHOTS"
+	"jst_dev/server/internal/sitekv"
+)
 
 // Event links a fact to the last committed stream sequence for this key.
 type Event interface{ Base() uint64 }
@@ -85,9 +84,7 @@ func Open[S any, E Event](ctx context.Context, nc *nats.Conn, m Model[S, E]) (*R
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", m.Stream, err)
 	}
-	kv, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{
-		Bucket: SnapshotBucket, Storage: jetstream.FileStorage, MaxBytes: 64 << 20, History: 1, Compression: true,
-	})
+	kv, err := sitekv.Open(ctx, js, sitekv.Internal)
 	if err != nil {
 		return nil, fmt.Errorf("open checkpoints: %w", err)
 	}

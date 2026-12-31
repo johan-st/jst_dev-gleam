@@ -2,8 +2,10 @@ package projection
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -20,6 +22,20 @@ type increment struct {
 }
 
 func (e increment) Base() uint64 { return e.Previous }
+
+func TestMigratedCheckpointIdentity(t *testing.T) {
+	p := &Runner[int, increment]{model: counter(), generation: "original"}
+	key := fmt.Sprintf("COUNTERS.%x.1.x", sha256.Sum256([]byte("original")))
+	raw := []byte(`{"Key":"x","State":37,"Version":4}`)
+	encoded, err := json.Marshal(checkpoint{Data: raw, Digest: sha256.Sum256(append([]byte(key+"\n"), raw...))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, ok := p.decode("x", encoded)
+	if p.snapshotKey("x") != "snapshot."+key || !ok || item.State != 37 || item.Version != 4 {
+		t.Fatal("checkpoint moved without preserving its identity")
+	}
+}
 
 func counter() Model[int, increment] {
 	return Model[int, increment]{

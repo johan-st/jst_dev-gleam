@@ -52,11 +52,14 @@ export function members(receive) {
 export function create(side, username, member_key, created, failed) {
   const request = {};
   current = request;
-  post("create", { side, username, member_key }).then(({id}) => {
-    if (request === current) created(id);
+  const mode = username === "@jst" ? "challenge" : username ? "" : "link";
+  const body = mode ? {side, mode} : {side, username, member_key};
+  ensureSession().then(() => request === current ? post("create", body) : null).then(result => {
+    if (request === current && result) created(result.id, result.notified !== false);
   }).catch(error => {
     if (request !== current) return;
     if (error.message === "invalid invitation") return failed(error.message);
+    if (error.message === "rate limited") return failed("Please wait a minute before starting another game.");
     failed(error.message === "access denied"
       ? "Your role cannot create games."
       : "Could not start a game. Check your connection and try again.");
@@ -80,9 +83,9 @@ export function connect(id, round, receive, delivered, status) {
       await ensureSession();
       if (current !== room) return;
       const params = new URLSearchParams(location.hash.slice(1));
-      const kind = params.has("join") ? "join" : params.has("watch") ? "watch" : "";
+      const kind = params.has("join") || params.has("challenge") ? "join" : params.has("watch") ? "watch" : "";
       if (kind) {
-        await post(id + "/" + kind, { token: params.get(kind) });
+        await post(id + "/" + kind, { token: params.get("challenge") ?? params.get(kind) });
         if (current !== room) return;
         history.replaceState(history.state, "", location.pathname);
       }
@@ -93,6 +96,7 @@ export function connect(id, round, receive, delivered, status) {
         "seat taken": "Another player has already joined this game.",
         "private game": "This invitation is invalid. Ask the host for a new link.",
         "access denied": "Your role cannot use this game invitation.",
+        "room closed": "This game has been closed.",
       }[e.message];
       return message ? status(message) : retry();
     }

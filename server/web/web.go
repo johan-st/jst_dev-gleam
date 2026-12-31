@@ -66,7 +66,7 @@ func New(ctx context.Context, nc *nats.Conn, jwtSecret string, l *jst_log.Logger
 		return nil, err
 	}
 	if management.Grants != nil {
-		if err := management.chatRoutes(ctx, s.mux, nc, updates); err != nil {
+		if err := management.chatRoutes(ctx, s.mux, nc, updates, jwtSecret); err != nil {
 			return nil, err
 		}
 	}

@@ -36,6 +36,7 @@ pub type Room {
     invite: String,
     invited_member: String,
     invite_version: Int,
+    challenge: Bool,
     opponent: String,
     watch: String,
     round: Int,
@@ -93,6 +94,8 @@ pub type Model {
     pending: Bool,
     delivery: Delivery,
     invited: Bool,
+    challenge_link: Bool,
+    unconfirmed: Bool,
     notice: String,
     copied: String,
     motion: Motion,
@@ -116,7 +119,7 @@ pub type Msg {
   Withdraw
   InvitationResult(String)
   Create
-  Created(String)
+  Created(String, Bool)
   Join
   Snapshot(String)
   Receipt(round: Int, ply: Int)
@@ -170,7 +173,7 @@ fn create(
   side: String,
   username: String,
   member_key: String,
-  created: fn(String) -> Nil,
+  created: fn(String, Bool) -> Nil,
   failed: fn(String) -> Nil,
 ) -> Nil
 
@@ -209,10 +212,18 @@ fn invite(
   done: fn(String) -> Nil,
 ) -> Nil
 
+/// Match the eight-character room token used by the game service.
+pub fn valid_room(id: String) -> Bool {
+  string.length(id) == 8
+  && list.all(string.to_graphemes(id), fn(c) {
+    string.contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", c)
+  })
+}
+
 /// Build the page model. Joining a seat requires a deliberate click.
 pub fn init(id: String, fragment: Option(String)) -> Model {
   let invited = case fragment {
-    Some("join=" <> _) -> True
+    Some("join=" <> _) | Some("challenge=" <> _) -> True
     _ -> False
   }
   Model(
@@ -231,6 +242,11 @@ pub fn init(id: String, fragment: Option(String)) -> Model {
     pending: False,
     delivery: NoDelivery,
     invited:,
+    challenge_link: case fragment {
+      Some("challenge=" <> _) -> True
+      _ -> False
+    },
+    unconfirmed: fragment == Some("unconfirmed"),
     notice: "",
     copied: "",
     motion: Still,
@@ -251,6 +267,7 @@ pub fn clear_session(model: Model) -> Model {
     ..init(model.id, None),
     auth: session.Pending,
     invited: model.invited,
+    challenge_link: model.challenge_link,
     watch_link: model.watch_link,
   )
 }
@@ -270,7 +287,12 @@ pub fn allowed(model: Model, action: String) -> Bool {
   }
 }
 
-/// Creating a room and inviting members require access to the board.
+/// Visitors can start a game by link or challenge with their browser seat.
+pub fn can_host(model: Model) -> Bool {
+  model.auth == session.Unauthenticated || can_invite(model)
+}
+
+/// Targeted invitations and the member directory require account permissions.
 pub fn can_invite(model: Model) -> Bool {
   allowed(model, "create") && allowed(model, "live")
 }
@@ -295,7 +317,7 @@ pub fn sync_members(
 ) -> #(Model, Effect(Msg)) {
   let choosing = case model.room {
     None -> model.id == ""
-    Some(room) -> room.invite != "" && !room.ready
+    Some(room) -> room.invite != "" && !room.ready && !room.challenge
   }
   case
     active && choosing && can_invite(model) && can_open(model),
@@ -385,6 +407,7 @@ fn room_decoder() -> decode.Decoder(Room) {
   use invite <- decode.field("invite", decode.string)
   use invited_member <- decode.optional_field("invited", "", decode.string)
   use invite_version <- decode.optional_field("invite_version", 0, decode.int)
+  use challenge <- decode.optional_field("challenge", False, decode.bool)
   use opponent <- decode.optional_field("opponent", "", decode.string)
   use watch <- decode.field("watch", decode.string)
   use round <- decode.field("round", decode.int)
@@ -399,6 +422,7 @@ fn room_decoder() -> decode.Decoder(Room) {
     invite,
     invited_member,
     invite_version,
+    challenge,
     opponent,
     watch,
     round,
@@ -696,7 +720,14 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       effect.none(),
     )
     Create ->
-      case model.pending || model.id != "" || !can_invite(model) {
+      case
+        model.pending
+        || model.id != ""
+        || !can_host(model)
+        || {
+          !can_invite(model) && model.username != "" && model.username != "@jst"
+        }
+      {
         True -> #(model, effect.none())
         False -> #(
           Model(..model, pending: True, notice: ""),
@@ -707,14 +738,18 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                 model.side,
                 string.trim(model.username),
                 member_key(model, model.username),
-                fn(id) { dispatch(Created(id)) },
+                fn(id, ok) { dispatch(Created(id, ok)) },
                 fn(reason) { dispatch(Status(reason)) },
               )
             }),
           ]),
         )
       }
-    SignIn | Created(_) -> #(model, effect.none())
+    SignIn | Created(_, _) -> #(model, effect.none())
+    Join if model.challenge_link && model.auth == session.Unauthenticated -> #(
+      model,
+      effect.none(),
+    )
     Join -> {
       let next = Model(..model, invited: False, notice: "")
       #(next, effect.batch([sound(model, "select"), start(next)]))

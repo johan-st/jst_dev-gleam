@@ -1,5 +1,13 @@
 # AGENTS.md - Guidelines for Agentic Coding
 
+## Standard production release
+
+1. Commit the intended code, tests and documentation. Keep local credentials, build output and chat attachments out of Git.
+2. Merge the work into the repository's mainline, currently `master` on `origin`. Preserve unrelated work in other checkouts.
+3. Test the merged commit and build the production image from a clean export of that commit. Check the latest Git tags and Fly release number.
+4. Create an annotated `v<number>` tag on the merge commit matching the next production release. Include the immutable image digest in the tag message. Push the mainline and tag together.
+5. Deploy that exact image to `jst-dev` with `fly.toml`. Verify the remote tag, running image, health checks and affected pages on `https://jst.dev`.
+
 ## Build/Test Commands
 - **Go Server**:
   - Build: `go build ./server`

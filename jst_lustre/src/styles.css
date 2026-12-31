@@ -54,17 +54,7 @@ select[data-ui="select"]:disabled { @apply cursor-not-allowed text-zinc-400; }
   align-items: start;
   gap: 2rem;
 }
-.hf-play aside > .card:first-child { margin-top: 0; }
 .hf-rules summary { @apply cursor-pointer text-zinc-300 text-base hover:text-pink-400 transition-colors; }
-
-.hf-side {
-  @apply flex items-center gap-3 p-3 border-l-4 border-zinc-600 bg-zinc-500/10 text-left transition-colors;
-}
-.hf-side .hf-piece { width: 1.75rem; flex-shrink: 0; }
-.hf-side:hover { @apply bg-zinc-700/40 border-zinc-400; }
-.hf-side[aria-pressed=true]::after { content: "✓"; margin-left: auto; }
-.hf-defenders[aria-pressed=true] { @apply text-teal-300 border-teal-500 bg-teal-500/10; }
-.hf-attackers[aria-pressed=true] { @apply text-pink-400 border-pink-500 bg-pink-500/10; }
 
 /* The catalog thumbnail and the interactive board share the same grid. */
 .hf-rim {
@@ -110,6 +100,7 @@ select[data-ui="select"]:disabled { @apply cursor-not-allowed text-zinc-400; }
 .hf-top { bottom: 114%; }
 .hf-left { right: 118%; }
 .hf-piece { position: relative; width: 66%; aspect-ratio: 1; }
+[data-ui=icon-choice] .hf-piece { width: 100%; }
 .hf-cell:enabled { cursor: pointer; }
 .hf-cell:enabled:hover, .hf-cell:focus-visible {
   outline: max(2px, .55cqw) solid theme(colors.teal.300);
@@ -131,10 +122,10 @@ select[data-ui="select"]:disabled { @apply cursor-not-allowed text-zinc-400; }
 .hf-finish { @apply ring-inset ring-2 ring-orange-300; }
 
 @media (prefers-reduced-motion: no-preference) {
-  .hf-cell .hf-piece, .hf-side .hf-piece {
+  .hf-cell .hf-piece, [data-ui=icon-choice] .hf-piece {
     transition: scale 130ms ease-out, filter 130ms ease-out;
   }
-  .hf-side[aria-pressed=true] .hf-piece, .hf-cell:enabled:hover .hf-piece { scale: 1.08; }
+  [data-ui=icon-choice][aria-pressed=true] .hf-piece, .hf-cell:enabled:hover .hf-piece { scale: 1.08; }
   .hf-cell.hf-selected .hf-piece { scale: 1.17; filter: drop-shadow(0 2px 6px currentColor); }
   .hf-possible::after { animation: hf-pop 160ms ease-out; }
   .hf-slide { animation: hf-slide 250ms both; }
@@ -192,14 +183,12 @@ select[data-ui="select"]:disabled { @apply cursor-not-allowed text-zinc-400; }
 @media (min-width: 821px) and (max-height: 860px) {
   /* Include room for the header, title, padding, and controls beside the board. */
   .hf-game { max-width: clamp(850px, calc(100vh + 248px), 1032px); }
-  .hf-play aside > .card { padding-block: 1rem; }
 }
 @media (max-width: 820px) {
   .hf-game { max-width: 600px; }
   .hf-play { grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
   .hf-rim { padding: 5.7%; }
   .hf-left { right: 122%; }
-  .hf-play aside > .card { padding-block: 1rem; }
 }
 @media (max-width: 540px) {
   .hf-feature { grid-template-columns: 1fr; gap: 1.5rem; }

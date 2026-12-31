@@ -11,7 +11,14 @@ const visible = (p, text) => p.getByText(text).first().waitFor();
 const absent = async (p, text) => assert.equal(await p.getByText(text).count(), 0, text);
 
 async function call(ctx, path, options = {}, expected = 200) {
-  const response = await ctx.request.fetch(path, options);
+  // Chrome sends secure cookies to the loopback fixture. Playwright's API
+  // client omits them on HTTP, so mirror the isolated browser for this origin.
+  assert.equal(new URL(path, baseURL).origin, baseURL);
+  const fixtureCookies = await (ctx.context?.() ?? ctx).cookies();
+  const response = await ctx.request.fetch(path, {
+    ...options, maxRedirects: 0,
+    headers: { cookie: fixtureCookies.map(c => c.name + "=" + c.value).join("; ") },
+  });
   assert.equal(response.status(), expected, path);
   return response;
 }
@@ -53,7 +60,7 @@ async function login(p, username) {
 async function logout(p) {
   await p.locator("nav button").first().click();
   await button(p, "Logout").click();
-  await visible(p, "Guests can join");
+  await visible(p, "Play as a guest");
   await call(p, "/api/auth", {}, 401);
   await call(p, api + "mine", {}, 401);
   await absent(p, "Your games");
@@ -63,15 +70,32 @@ async function create(p) {
   await p.goto(setup);
   await button(p, "Create private game").click();
   await visible(p, "Waiting for opponent");
+  await absent(p, "New game");
   const room = p.url();
   const id = new URL(room).pathname.split("/").pop();
   assert.match(id, /^[A-Z2-7]{8}$/);
   await p.getByText("Share", { exact: true }).click();
-  const join = await p.getByLabel("Player invite", { exact: true }).inputValue();
+  const playerLink = p.getByLabel("Player link", { exact: true });
+  await playerLink.waitFor();
+  assert.equal(await p.getByRole("button", { name: "Copy player link", exact: true }).count(), 1);
+  const join = await playerLink.inputValue();
   const watch = await p.getByLabel("Spectator link", { exact: true }).inputValue();
   assert.ok(join.startsWith(room + "#join=") && watch.startsWith(room + "#watch="));
   await p.keyboard.press("Escape");
+  await playerLink.waitFor({ state: "hidden" });
+  assert.equal(await p.evaluate(() => document.activeElement.id), "game-share");
   return { room, id, join, watch };
+}
+
+// Compare document positions, even if mobile Chrome scrolls to the join button.
+async function roomLayout(p) {
+  return p.evaluate(() => {
+    if (document.documentElement.scrollWidth > innerWidth) throw new Error("Horizontal overflow");
+    return [".hf-rim", '[aria-label="Game sound"]'].map(selector => {
+      const r = document.querySelector(selector).getBoundingClientRect();
+      return [r.left + scrollX, r.top + scrollY, r.width, r.height];
+    });
+  });
 }
 
 async function play(p, id, from, to) {
@@ -107,16 +131,27 @@ async function run(browser) {
     p.on("pageerror", e => errors.push(e.message));
   }
   await lobby.goto("/games");
-  await visible(lobby, "Guests can join");
-  await absent(lobby, "Start a game");
+  await visible(lobby, "Play as a guest");
+  await visible(lobby, "Start a game");
   await guest.goto(setup);
-  await visible(guest, "Sign in required");
-  await absent(guest, "Create private game");
+  await visible(guest, "Create private game");
   await post(guest, "session", {}, 204);
   await post(guest, "create", { side: "defenders" }, 403);
   for (const path of ["mine", "members", "members/live"]) await call(guest, api + path, {}, 401);
-  console.log("PASS guest setup, creation and private directories denied");
+  console.log("PASS guest setup and private directory restrictions");
 
+  const newHost=await browser.newPage({baseURL});
+  const newGuest=await browser.newPage({baseURL});
+  const match=await create(newHost);
+  await newGuest.goto(match.join);
+  await button(newGuest,"Join game").click();
+  await visible(newGuest,"Game log");
+  await newHost.reload();
+  await play(newHost,match.id,"E3","D3");
+  await play(newGuest,match.id,"E2","C2");
+  await newHost.close();
+  await newGuest.close();
+  console.log("PASS guest hosting, private guest joins and moves on reload");
   const alice = await login(lobby, "alice");
   await visible(lobby, "No games or invitations");
   const { room, id, join, watch } = await create(board);
@@ -125,9 +160,13 @@ async function run(browser) {
   await visible(guest, "This game is private");
   await post(guest, id + "/join", { token: watch.split("=")[1] }, 403);
   await guest.goto(join);
+  await button(guest, "Join game").waitFor();
+  await guest.evaluate(() => document.fonts.ready);
+  const invitationLayout = await roomLayout(guest);
   await button(guest, "Join game").click();
   await visible(guest, "Game log");
   assert.equal(guest.url(), room);
+  assert.deepEqual(await roomLayout(guest), invitationLayout);
   await viewer.goto(watch);
   await visible(viewer, "Game log");
   assert.equal(viewer.url(), room);

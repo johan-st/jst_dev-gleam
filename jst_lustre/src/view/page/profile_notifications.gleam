@@ -165,7 +165,7 @@ fn form(saved: Preferences, draft: String, status: Status) -> Element(Msg) {
   html.div([attr.class("max-w-xl space-y-4")], [
     html.p([attr.class("text-zinc-300")], [
       html.text(
-        "Play Hnefatafl while signed in to get an alert when it’s your turn.",
+        "Get alerts for game invitations, turns and private chat replies. Mute individual chats in Conversation options.",
       ),
     ]),
     ui.form_field(

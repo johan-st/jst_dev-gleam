@@ -1,9 +1,60 @@
-# Chat
+# Chat and Push Me
 
-Open `/chat` and request a private conversation. The requester can send the first
-message immediately. A responder sees the name and a Join chat button. Only
-the person who claims the request can read and reply to those messages. Either
-member can close the chat. The last 50 messages remain readable for up to seven days.
+## Start a conversation
+
+- On `/push-me`, **Chat** opens a guest conversation with an optional name.
+  The requester can send immediately. One notification goes to the `jst`
+  topic. Its link lets signed-in participants join and read retained history.
+  The plain room URL alone grants no access. Closing invalidates the link,
+  including if the requester later reopens the conversation.
+- **Push message** sends a one-way message on `jst`. Administrators can pause
+  or resume the contact inbox from Profile.
+- On `/chat`, select **New chat** and choose one to seven public accounts.
+  One person opens a direct thread, reusing an existing active conversation.
+  Several people start a separate group. Recipients can accept or decline
+  independently. Only accepted participants receive history, files, presence
+  and unread counts. Private alerts use the recipient's personal preferences.
+  Leaving a group revokes access. The last departure closes the room.
+- Existing two-person requests retain their original responder and transfer
+  rules. A transfer requires requester approval and revokes the old responder.
+
+The inbox shows previews, times and unread counts. The navigation badge includes
+new requests and unread messages outside muted or archived chats. Signed-in
+accounts with notifications enabled also receive a best-effort alert for each
+new private reply, unless muted. Alerts omit message content. Archiving only
+changes inbox visibility. Guests need the site open to receive live alerts.
+
+Sign in on a guest chat link in the same browser and choose **Move chat to my
+account** to transfer that conversation. This ends guest access. Signing in
+alone never moves messages. Drafts and unconfirmed sends stay in memory while
+switching private rooms and clear on refresh, sign-out or access changes.
+
+The conversation scrolls between the header and the composer. Open **Options**
+to search loaded messages, insert emoji, mute, archive, report, close or block.
+Blocking a direct contact closes that room and stops private communication between those identities.
+A new guest browser identity counts as a different participant. The closer can
+reopen an unreported chat.
+
+Choose the paperclip to check the file name, size and image preview before
+sending. The file stays local until you choose **Send file**. Sending or
+cancelling restores your text draft. You can retry an interrupted upload.
+Select a thumbnail to open the full image. **Download** saves the file
+without leaving the chat.
+
+Open a message's menu to copy, quote, react, report, edit or delete. Editing
+uses the composer and keeps the unsent draft separate. Press Enter to save,
+Shift+Enter for another line or Escape to cancel. **Edited** shows earlier
+versions with their timestamps, newest first. Only current members
+can request them. Deleting your message leaves **Message deleted** in its place
+with the author and original time. It clears access to that message's history,
+reactions and file. Moderator removals and deletions made before tombstones were
+introduced stay hidden. Quotes are copies and keep their original wording.
+
+Private history loads 50 messages at a time, up to 500 within seven days.
+Game chat keeps the latest 50 messages within seven days. Either supports
+reporting a message. The moderation queue contains IDs only. Hiding or deleting
+removes access, including download access. Stored originals and file bytes
+expire according to their seven-day TTL. Room metadata remains durable.
 
 ## Local review
 
@@ -12,18 +63,19 @@ Set `$env:JST_REVIEW_PORT` to choose another port. The test server runs for up t
 two hours with disposable accounts, an in-process NATS broker and a local
 notification subscriber.
 
-1. Visit `http://127.0.0.1:18409/chat` and request a chat. Send a message.
-2. Open `http://localhost:18409/chat` in a separate session. Sign in as
-   `johan-st` with the local fixture password `local-sample-only`.
-3. Check that the request is visible and the first message stays hidden until
-   you join. Type in both windows, send a reply and reload.
-4. Leave an unsent draft in the responder tab. Open
-   `http://localhost:18409/admin/users?tab=roles` in another tab and sign out.
-   The responder should lose the messages, draft and composer without a reload.
-   The guest on `127.0.0.1` should stay connected.
-5. Sign back in on Roles. Check that the responder sees the saved messages
-   with an empty composer. Sign out from chat and verify that Roles asks for
-   sign-in immediately. Sign back in, close the chat and check both windows.
+1. Visit /push-me. Switch tabs with the arrow keys, start a chat and send
+   a message. Reopen the room in the same browser.
+2. In a separate browser sign in with the local account `johan-st` and
+   password `local-sample-only`. The uninvited account cannot read the room.
+3. Run the browser tests below to check notification links, group invitations,
+   accepting and declining, file access after departure and guest game play.
+   The test-only notification subscriber keeps all deliveries on loopback.
+
+For automated browser coverage, set `JST_CHAT_E2E` and `JST_GAME_E2E` to the
+absolute path of the built static folder. Install Chrome and make
+`playwright-core` available to Node. From `server` run
+`go test -count=1 ./web -run "Test(Chat|Game|Thread)Browser"`. The tests use loopback
+fixtures with disposable accounts.
 
 From `server` run `go test ./convo ./web ./access -run 'Test(Chat|CommittedRoom|OperationGrants|OfflineUpgrade|PrivateAccessStream|RealtimeSubscriptionsSharedWithGame)'`.
 From `jst_lustre` run `gleam test`.
@@ -32,9 +84,12 @@ From `jst_lustre` run `gleam test`.
 
 | Subject | Transport | Payload |
 | --- | --- | --- |
-| `chat.<uuid>` | JetStream `CHAT`, seven-day TTL per message | `{id,sender,text}` |
-| `chat.<uuid>.meta` | JetStream `CHAT`, durable | `{name,members,public,closed}` |
+| `chat.<uuid>` | JetStream `CHAT`, seven-day TTL per message | Text, edits, file references and game display roles |
+| `chat.<uuid>.meta` | JetStream `CHAT`, durable | Membership, names, preferences, reactions, moderation and room state |
 | `chat.<uuid>.typing` | Core NATS | Sender identifier only |
+| `chat.<uuid>.presence` | Core NATS | Participant activity while joined |
+| `CHAT_DATA` | Private KV, 36 MiB, seven-day TTL | `read.*` holds read positions and game moderation flags. `file.*` holds attachments. |
+| `INTERNAL_STATE` | Private KV, 64 MiB + 64 KiB, permanent | `snapshot.*` holds rebuildable checkpoints. `settings.contact` controls the shared inbox. |
 
 [The store](server/convo/convo.go) captures exactly `chat.*` and `chat.*.meta`.
 One ordered feed per server builds the room directory and each room's recent
@@ -49,25 +104,48 @@ and applies membership checks to history, updates and typing. Guests never
 receive the responder grant. The browser receives no membership IDs.
 
 - `POST /api/chat/session` establishes a browser identity.
-- `POST /api/chat/request` commits the request before notifying the responder.
+- `POST /api/chat/request` commits the request before notifying jst.
   A failed notification leaves the room usable and shows a warning.
+- `POST /api/chat/{room}/join` redeems the notification fragment after login.
+  The server stores its digest and retries concurrent admissions.
+- `GET /api/chat/members` lists eligible public names with opaque keys.
+  `POST /api/chat/threads` takes an ID and selected keys, revalidating each
+  account. Use `POST /api/chat/{room}/accept`, `/decline` or `/leave` for membership.
 - `GET /api/chat/live` opens the filtered directory. Add `?room=<uuid>&after=<sequence>`
   for one conversation. The server sends an explicit ready frame for empty rooms.
   A missing or expired cursor replaces the window. Sequence gaps between rooms
   are normal. Acknowledgements follow the local projection of a committed write.
-- [The client](jst_lustre/src/chat.gleam) preserves the draft until acknowledgement
-  and clears the typing indicator after three seconds of silence. Leaving chat
-  closes the socket.
+  A member's `history` command sends the target sequence in `target` and an
+  optional page cursor in `text`. The response includes up to 50 prior versions,
+  the current revision and a `next` cursor when another page exists. History
+  expires with the original message. Edits never extend its lifetime.
+- `POST /api/chat/{room}/file` accepts JPEG, PNG, PDF and plain text up to
+  512 KiB. Images are limited to 4096 pixels per side. The client confirms
+  the file before sending. `GET /api/chat/{room}/file/{message}` checks the
+  current member and visible message again for every download.
+- [The client](jst_lustre/src/chat.gleam) tracks optimistic sends by ID.
+  The inbox connection lives for the session. Leaving a thread closes its
+  separate connection. Read positions advance in a foreground room at the
+  newest messages. Presence expires after 25 seconds without a pulse.
+  Typing clears after three seconds. No presence history is persisted.
+- [Rate limits](server/web/chat_limits.go) share per-identity budgets across
+  connections to one app instance. Guest traffic also has a per-address cap.
+  A multi-instance rollout should account for the per-process limits.
 
-## Before production
+## Deployment
 
-- Back up the realm and both legacy stores. Use the offline [Scion upgrade](server/access/README.md#provisioning-a-persistent-realm)
-  for existing realms. Review previously assigned roles separately.
-- Verify per-message TTL and conditional writes against the metadata subject
-  on the target broker. `CHAT` uses file storage and rejects new writes at
-  50 MiB to protect durable metadata. Monitor capacity.
-- The new store starts empty. It leaves `convo_room` and `convo_message` untouched.
-  No automatic import runs. Before cutover, stop legacy writers, review old room
-  membership and visibility, and migrate any retained data separately. Preserve
-  room IDs and remaining message lifetimes. Avoid converting a legacy single-member
-  room into an open request without confirming that intent.
+- The single preview machine uses an in-process JetStream broker for chat,
+  files, receipts and game journals. These reset when the machine is replaced.
+  Preview uses separate game service subjects and the shared contact setting.
+- Follow the [KV consolidation runbook](server/cmd/kv-consolidate/README.md)
+  before upgrading a deployment with separate legacy buckets. The chat
+  read feed subscribes only to `$KV.CHAT_DATA.read.>`. File references in
+  existing messages stay unchanged. Uploads check the 32 MiB threshold
+  before writing, leaving headroom for receipts and moderation.
+- Production uses the existing CHAT journal and KV buckets. Deploy compatible
+  readers before enabling multi-user writes, or stop older instances during
+  cutover. Older readers reject rooms with more than two members. Keep a
+  compatible build for rollback. Existing two-person rooms need no rewrite.
+- CHAT uses file storage and rejects new writes at 50 MiB. Check stream
+  capacity and the shared chat data bucket before release. The older
+  convo_room and convo_message stores are untouched.

@@ -94,12 +94,12 @@ pub fn loading_state(
 
 // PAGE HEADERS ---------------------------------------------------------------
 
-const title_style = "bg-gradient-to-tr from-pink-800 via-pink-700 to-pink-500 bg-clip-text text-transparent text-3xl sm:text-4xl md:text-5xl font-light leading-tight mb-4 [overflow-wrap:anywhere]"
+const title_style = "bg-gradient-to-tr from-pink-800 via-pink-700 to-pink-500 bg-clip-text text-transparent text-3xl sm:text-4xl md:text-5xl font-light leading-tight [overflow-wrap:anywhere]"
 
 /// Render a full page heading with optional supporting text.
 pub fn page_header(title: String, subtitle: Option(String)) -> Element(msg) {
   html.header([attr.class("py-12 md:py-16")], [
-    html.h1([attr.class(title_style)], [html.text(title)]),
+    html.h1([attr.class(title_style <> " mb-4")], [html.text(title)]),
     case subtitle {
       Some(sub) ->
         html.p([attr.class("text-lg text-zinc-400 font-light italic mb-8")], [
@@ -112,7 +112,32 @@ pub fn page_header(title: String, subtitle: Option(String)) -> Element(msg) {
 
 /// Use the same wrapping heading inside compact layouts and article previews.
 pub fn page_title(title: String, id: String) -> Element(msg) {
-  html.h1([attr.id(id), attr.class(title_style)], [html.text(title)])
+  html.h1([attr.id(id), attr.class(title_style <> " mb-4")], [html.text(title)])
+}
+
+/// Keep page context aligned with the title at all viewport widths.
+pub fn context_heading(
+  parent: String,
+  href: String,
+  title: String,
+  id: String,
+  context: Element(msg),
+) -> Element(msg) {
+  html.header([attr.class("mb-4")], [
+    html.a(
+      [
+        attr.href(href),
+        attr.class(
+          "inline-flex items-center min-h-7 text-sm text-pink-500 hover:text-pink-400 underline decoration-pink-500/30 underline-offset-2 focus-visible:text-pink-400",
+        ),
+      ],
+      [html.text("‹ " <> parent)],
+    ),
+    html.div([attr.class("flex items-center justify-between gap-2")], [
+      html.h1([attr.id(id), attr.class(title_style)], [html.text(title)]),
+      context,
+    ]),
+  ])
 }
 
 // ERROR STATES ---------------------------------------------------------------
@@ -600,6 +625,140 @@ pub fn form_field(
     },
     ..attributes
   ])
+}
+
+/// Keep the selected file in the caller's model until they confirm the upload.
+pub fn file_picker(choose: fn(Dynamic, String, Int) -> msg) -> Element(msg) {
+  let change =
+    event.on("change", fn(ev) {
+      let file = decode.at(["target", "files", "0"], decode.dynamic)
+      case decode.run(ev, file) {
+        Ok(f) ->
+          case
+            decode.run(f, decode.at(["name"], decode.string)),
+            decode.run(f, decode.at(["size"], decode.int))
+          {
+            Ok(name), Ok(size) -> Ok(choose(f, name, size))
+            _, _ -> Error([])
+          }
+        _ -> Error([])
+      }
+    })
+  html.label(
+    [
+      attr.class(
+        "relative grid place-items-center shrink-0 w-11 h-11 bg-zinc-800 text-teal-300 hover:bg-teal-500/10 focus-within:ring-2 focus-within:ring-teal-400",
+      ),
+      attr.title("Attach a file · JPEG, PNG, PDF or TXT up to 512 KiB"),
+    ],
+    [
+      html.input([
+        attr.type_("file"),
+        attr.attribute("aria-label", "Attach a file"),
+        attr.attribute("accept", ".jpg,.jpeg,.png,.pdf,.txt"),
+        attr.class("absolute inset-0 w-full h-full opacity-0 cursor-pointer"),
+        change,
+      ]),
+      html.svg(
+        [
+          attr.attribute("aria-hidden", "true"),
+          attr.attribute("viewBox", "0 0 24 24"),
+          attr.class("w-5 h-5"),
+          attr.attribute("fill", "none"),
+          attr.attribute("stroke", "currentColor"),
+          attr.attribute("stroke-width", "1.8"),
+          attr.attribute("stroke-linecap", "round"),
+        ],
+        [
+          svg.path([
+            attr.attribute(
+              "d",
+              "M21 11 12 20a6 6 0 0 1-8.5-8.5L13 2a4 4 0 0 1 5.7 5.7l-9.5 9.5a2 2 0 0 1-2.8-2.8L15 5.8",
+            ),
+          ]),
+        ],
+      ),
+    ],
+  )
+}
+
+/// Confirm one attachment without showing a second send control. The caller
+/// keeps a separate text draft and restores it after sending or cancelling.
+pub fn attachment_confirmation(
+  name: String,
+  detail: String,
+  preview: String,
+  error: String,
+  label: String,
+  state: ButtonState,
+  cancel: msg,
+  send: msg,
+) -> Element(msg) {
+  html.div(
+    [
+      attr.role("group"),
+      attr.attribute("aria-label", "Selected file"),
+      attr.attribute("data-ui", "attachment-confirmation"),
+      attr.attribute("tabindex", "-1"),
+      attr.class(
+        "min-w-0 bg-zinc-800 border-l-2 border-teal-600 px-2 py-2 focus:outline-none",
+      ),
+      event.on("keydown", fn(ev) {
+        case decode.run(ev, decode.at(["key"], decode.string)), state {
+          Ok("Escape"), status if status != ButtonStatePending -> {
+            event.prevent_default(ev)
+            Ok(cancel)
+          }
+          _, _ -> Error([])
+        }
+      }),
+    ],
+    [
+      html.div([attr.class("flex items-center gap-2 min-w-0")], [
+        case preview {
+          "" -> element_none()
+          _ ->
+            html.img([
+              attr.src(preview),
+              attr.alt("Selected image"),
+              attr.class("w-12 h-12 shrink-0 object-contain bg-zinc-900"),
+            ])
+        },
+        html.div([attr.class("flex-1 min-w-0")], [
+          html.p(
+            [attr.class("truncate text-sm font-medium"), attr.title(name)],
+            [html.text(name)],
+          ),
+          html.p([attr.class("text-xs text-zinc-400 tabular-nums")], [
+            html.text(detail),
+          ]),
+        ]),
+        case state {
+          ButtonStatePending -> element_none()
+          _ ->
+            compact_action(
+              "Cancel",
+              "Cancel attachment",
+              ColorNeutral,
+              ButtonStateNormal,
+              cancel,
+            )
+        },
+        case label {
+          "" -> element_none()
+          _ -> compact_action(label, label, ColorTeal, state, send)
+        },
+      ]),
+      case error {
+        "" -> element_none()
+        _ ->
+          html.p(
+            [attr.role("alert"), attr.class("pt-1 text-sm text-orange-300")],
+            [html.text(error)],
+          )
+      },
+    ],
+  )
 }
 
 /// A native dropdown with the shared field style and an opaque option palette.
@@ -1196,6 +1355,12 @@ pub fn link_primary(text: String, onclick: msg) -> Element(msg) {
   )
 }
 
+type InlineMode {
+  SingleLine
+  ComposeMessage
+  EditMessage
+}
+
 /// Single-line form with the same validation, focus and submit states as larger fields.
 pub fn inline_form(
   label: String,
@@ -1206,7 +1371,119 @@ pub fn inline_form(
   state: ButtonState,
   submit: msg,
 ) -> Element(msg) {
-  inline_field(label, hint, value, Some(change), action, state, submit)
+  inline_field(
+    label,
+    hint,
+    value,
+    Some(change),
+    action,
+    state,
+    submit,
+    SingleLine,
+  )
+}
+
+/// Multiline chat input. Enter submits, Shift+Enter and IME composition stay native.
+pub fn message_form(
+  hint: String,
+  value: String,
+  change: fn(String) -> msg,
+  state: ButtonState,
+  submit: msg,
+) -> Element(msg) {
+  inline_field(
+    "Message",
+    hint,
+    value,
+    Some(change),
+    "Send",
+    state,
+    submit,
+    ComposeMessage,
+  )
+}
+
+/// Edit in the composer. Escape returns to the untouched draft.
+pub fn edit_message_form(
+  value: String,
+  change: fn(String) -> msg,
+  state: ButtonState,
+  save: msg,
+  cancel: msg,
+) -> Element(msg) {
+  html.div(
+    [
+      event.on("keydown", fn(ev) {
+        case
+          decode.run(ev, decode.at(["key"], decode.string)),
+          decode.run(ev, decode.at(["isComposing"], decode.bool))
+        {
+          Ok("Escape"), Ok(False) if state != ButtonStatePending -> {
+            event.prevent_default(ev)
+            Ok(cancel)
+          }
+          _, _ -> Error([])
+        }
+      }),
+    ],
+    [
+      html.div(
+        [
+          attr.class(
+            "flex items-center justify-between gap-2 pl-2 text-sm text-teal-300 border-l-2 border-teal-600 bg-teal-500/5",
+          ),
+        ],
+        [
+          html.span([attr.role("status")], [html.text("Editing message")]),
+          case string.byte_size(string.trim(value)) > 4096 {
+            True ->
+              html.span(
+                [attr.role("alert"), attr.class("text-xs text-orange-300")],
+                [html.text("Over 4096 B")],
+              )
+            False -> element_none()
+          },
+          compact_action(
+            "Cancel",
+            "Cancel edit",
+            ColorNeutral,
+            case state {
+              ButtonStatePending -> ButtonStateDisabled
+              _ -> ButtonStateNormal
+            },
+            cancel,
+          ),
+        ],
+      ),
+      inline_field(
+        "Edit message",
+        "Write a message",
+        value,
+        Some(change),
+        "Save edit",
+        state,
+        save,
+        EditMessage,
+      ),
+    ],
+  )
+}
+
+fn send_on_enter(submit: msg) -> attr.Attribute(msg) {
+  use ev <- event.on("keydown")
+  let key = decode.run(ev, decode.at(["key"], decode.string))
+  let modified =
+    list.any(
+      ["shiftKey", "ctrlKey", "altKey", "metaKey", "isComposing", "repeat"],
+      fn(name) { decode.run(ev, decode.at([name], decode.bool)) == Ok(True) },
+    )
+  case key, modified {
+    Ok("Enter"), False -> {
+      event.prevent_default(ev)
+      Ok(submit)
+    }
+    _, _ -> Error([])
+  }
 }
 
 /// Read-only counterpart to the compact composer, with a copy action.
@@ -1227,6 +1504,7 @@ pub fn copy_field(
     },
     ButtonStateNormal,
     copy,
+    SingleLine,
   )
 }
 
@@ -1238,39 +1516,76 @@ fn inline_field(
   action: String,
   state: ButtonState,
   submit: msg,
+  mode: InlineMode,
 ) -> Element(msg) {
-  let color = case change {
-    Some(_) -> ColorPink
-    None -> ColorTeal
+  let multiline = mode != SingleLine
+  let color = case change, mode {
+    None, _ | _, EditMessage -> ColorTeal
+    _, _ -> ColorPink
   }
+  let attrs = [
+    attr.attribute("aria-label", label),
+    attr.placeholder(hint),
+    attr.attribute("autocomplete", "off"),
+    attr.attribute("enterkeyhint", case mode {
+      EditMessage -> "done"
+      _ -> "send"
+    }),
+    attr.class(
+      "min-w-0 flex-1 px-2.5 py-2 text-base sm:text-sm " <> field_colors(None),
+    ),
+    attr.value(value),
+    attr.required(change != None && multiline),
+    case change {
+      Some(on_input) -> event.on_input(on_input)
+      None -> attr.readonly(True)
+    },
+  ]
   action_form(submit, [
     html.div(
       [
-        attr.class("flex items-stretch gap-2 min-w-0 p-0.5"),
+        attr.class(case multiline {
+          True -> "flex items-end gap-1 min-w-0 p-0.5"
+          False -> "flex items-stretch gap-2 min-w-0 p-0.5"
+        }),
         attr.attribute("data-ui", "inline-form"),
       ],
       [
-        html.input([
-          attr.type_("text"),
-          attr.attribute("aria-label", label),
-          attr.placeholder(hint),
-          attr.attribute("autocomplete", "off"),
-          attr.attribute("enterkeyhint", "send"),
-          attr.class(
-            "min-w-0 flex-1 px-2.5 py-2 text-base sm:text-sm "
-            <> field_colors(None),
-          ),
-          attr.value(value),
-          attr.required(change != None),
-          case change {
-            Some(on_input) -> event.on_input(on_input)
-            None -> attr.readonly(True)
-          },
-        ]),
+        case multiline {
+          True ->
+            html.textarea(
+              [
+                attr.attribute("rows", "1"),
+                attr.title(case mode {
+                  EditMessage -> "Enter to save · Shift+Enter for a new line"
+                  _ -> "Enter to send · Shift+Enter for a new line"
+                }),
+                attr.readonly(
+                  state == ButtonStatePending && mode == EditMessage,
+                ),
+                attr.class(
+                  "resize-none min-h-11 max-h-28 [field-sizing:content]",
+                ),
+                send_on_enter(submit),
+                ..attrs
+              ],
+              value,
+            )
+          False -> html.input([attr.type_("text"), ..attrs])
+        },
         html.button(
           [
             attr.type_("submit"),
             attr.disabled(state != ButtonStateNormal),
+            case multiline {
+              True ->
+                event.on("mousedown", fn(ev) {
+                  // Preserve the text selection and mobile keyboard until click.
+                  event.prevent_default(ev)
+                  Error([])
+                })
+              False -> attr.none()
+            },
             case change {
               None ->
                 attr.attribute("aria-label", "Copy " <> string.lowercase(label))
@@ -1333,6 +1648,53 @@ pub fn sound_toggle(label: String, enabled: Bool, toggle: msg) -> Element(msg) {
   )
 }
 
+/// Reserve the check mark's column for both states of a choice.
+pub fn icon_choice(
+  icon: Element(msg),
+  label: String,
+  hint: String,
+  selected: Bool,
+  disabled: Bool,
+  color: Color,
+  action: msg,
+) -> Element(msg) {
+  html.button(
+    [
+      attr.type_("button"),
+      attr.disabled(disabled),
+      attr.attribute("data-ui", "icon-choice"),
+      attr.attribute("aria-pressed", case selected {
+        True -> "true"
+        False -> "false"
+      }),
+      attr.class(
+        "grid grid-cols-[1.75rem_minmax(0,1fr)_1rem] gap-2 items-center p-3 border-l-4 text-left transition-colors hover:bg-zinc-700/40 focus-visible:outline-teal-400 "
+        <> case selected, color {
+          False, _ -> "border-zinc-600 bg-zinc-500/10"
+          True, ColorPink -> "text-pink-400 border-pink-500 bg-pink-500/10"
+          True, _ -> "text-teal-300 border-teal-500 bg-teal-500/10"
+        },
+      ),
+      event.on_click(action),
+    ],
+    [
+      html.span([attr.class("grid place-items-center")], [icon]),
+      html.span([], [
+        html.strong([attr.class("block font-semibold")], [html.text(label)]),
+        html.small([attr.class("block text-sm text-zinc-300")], [
+          html.text(hint),
+        ]),
+      ]),
+      html.span([attr.attribute("aria-hidden", "true")], [
+        html.text(case selected {
+          True -> "✓"
+          False -> ""
+        }),
+      ]),
+    ],
+  )
+}
+
 /// Highlight the active participant without resizing the name or icon.
 pub fn participant(
   icon: Element(msg),
@@ -1345,7 +1707,7 @@ pub fn participant(
       attr.title(description),
       attr.attribute("data-ui", "participant"),
       attr.class(
-        "flex items-center min-w-0 h-8 gap-1 px-1 border-l-2 text-sm font-medium "
+        "flex items-center min-w-0 h-8 gap-1 px-1 max-[360px]:gap-0.5 max-[360px]:px-0.5 border-l-2 text-sm font-medium "
         <> case active {
           True -> "bg-zinc-700/50 text-zinc-100 border-zinc-200"
           False -> "border-transparent text-zinc-400"
@@ -1396,11 +1758,311 @@ pub fn quiet_action(
       attr.title(description),
       event.on_click(action),
       attr.class(
-        "shrink-0 min-h-7 text-xs font-medium text-zinc-400 hover:text-pink-400 underline underline-offset-2 decoration-zinc-600 hover:decoration-pink-400 focus-visible:text-pink-400",
+        "shrink-0 min-w-7 min-h-7 text-xs font-medium text-zinc-400 hover:text-pink-400 underline underline-offset-2 decoration-zinc-600 hover:decoration-pink-400 focus-visible:text-pink-400",
       ),
     ],
     [html.text(label)],
   )
+}
+
+// Render literal text except for complete HTTP(S) words. Never interpret markup.
+fn linked_text(body: String) -> List(Element(msg)) {
+  case string.contains(body, "http") {
+    False -> [html.text(body)]
+    True ->
+      body
+      |> string.split("\n")
+      |> list.map(fn(line) {
+        line
+        |> string.split(" ")
+        |> list.map(fn(word) {
+          case
+            string.starts_with(word, "https://")
+            || string.starts_with(word, "http://")
+          {
+            True ->
+              html.a(
+                [
+                  attr.href(word),
+                  attr.attribute("target", "_blank"),
+                  attr.attribute("rel", "noopener noreferrer"),
+                  attr.class("text-teal-300 underline"),
+                ],
+                [html.text(word)],
+              )
+            False -> html.text(word)
+          }
+        })
+        |> list.intersperse(html.text(" "))
+        |> element.fragment
+      })
+      |> list.intersperse(html.text("\n"))
+  }
+}
+
+/// One row of navigation, context and secondary controls for a conversation.
+pub fn conversation_header(
+  inbox: String,
+  title: String,
+  status: String,
+  color: Color,
+  open: Bool,
+  toggle: Option(msg),
+) -> Element(msg) {
+  html.div([attr.class("flex items-center gap-2 min-w-0 font-sans")], [
+    html.a(
+      [
+        attr.href(inbox),
+        attr.attribute("aria-label", "All chats"),
+        attr.class(
+          "inline-flex items-center gap-1 shrink-0 h-11 px-1 text-sm text-teal-300 hover:text-teal-200 focus-visible:underline",
+        ),
+      ],
+      [
+        html.span(
+          [attr.attribute("aria-hidden", "true"), attr.class("text-lg")],
+          [html.text("←")],
+        ),
+        html.text("Chats"),
+      ],
+    ),
+    html.h1(
+      [
+        attr.class("flex-1 min-w-0 text-center leading-tight"),
+        attr.id("chat-room-title"),
+      ],
+      [
+        case title {
+          "" -> element_none()
+          _ ->
+            html.span(
+              [
+                attr.class("block truncate text-sm font-semibold text-zinc-100"),
+                attr.title(title),
+              ],
+              [html.text(title)],
+            )
+        },
+        case status {
+          "" -> element_none()
+          _ ->
+            html.span(
+              [
+                attr.class(
+                  "block truncate text-xs "
+                  <> case color {
+                    ColorGreen -> "text-green-400"
+                    ColorOrange -> "text-orange-400"
+                    ColorTeal -> "text-teal-300"
+                    _ -> "text-zinc-400"
+                  },
+                ),
+              ],
+              [html.text(status)],
+            )
+        },
+      ],
+    ),
+    html.button(
+      [
+        attr.type_("button"),
+        attr.id("chat-options-trigger"),
+        attr.attribute("aria-label", "Conversation options"),
+        attr.attribute("aria-expanded", case open {
+          True -> "true"
+          False -> "false"
+        }),
+        attr.class(
+          "h-11 shrink-0 px-2 text-sm font-medium hover:text-pink-400 focus-visible:underline disabled:opacity-40 "
+          <> case open {
+            True -> "text-pink-400"
+            False -> "text-zinc-300"
+          },
+        ),
+        case toggle {
+          Some(msg) -> event.on_click(msg)
+          None -> attr.disabled(True)
+        },
+        case open, toggle {
+          True, Some(msg) -> dismiss_on_escape("chat-options-trigger", msg)
+          _, _ -> attr.none()
+        },
+      ],
+      [
+        html.text(case open {
+          True -> "Done"
+          False -> "Options"
+        }),
+      ],
+    ),
+  ])
+}
+
+/// Keep a long options panel scrollable without pushing the composer off screen.
+pub fn conversation_options(
+  close: msg,
+  content: List(Element(msg)),
+) -> Element(msg) {
+  html.section(
+    [
+      attr.attribute("aria-label", "Conversation options"),
+      attr.class(
+        "shrink-0 max-h-[45dvh] overflow-y-auto overscroll-contain space-y-2 bg-zinc-800 p-3 border-b border-zinc-700",
+      ),
+      dismiss_on_escape("chat-options-trigger", close),
+    ],
+    content,
+  )
+}
+
+/// A compact message menu trigger with a larger hit area than its glyph.
+pub fn message_menu(id: String, open: Bool, toggle: msg) -> Element(msg) {
+  html.button(
+    [
+      attr.type_("button"),
+      attr.id("message-trigger-" <> id),
+      case open {
+        True -> attr.attribute("aria-controls", "message-panel-" <> id)
+        False -> attr.none()
+      },
+      attr.attribute("aria-label", "Message actions"),
+      attr.title("Message actions"),
+      attr.attribute("aria-expanded", case open {
+        True -> "true"
+        False -> "false"
+      }),
+      attr.class(
+        "shrink-0 h-8 w-10 tracking-wider hover:bg-zinc-700/50 focus-visible:outline-teal-300 "
+        <> case open {
+          True -> "bg-zinc-700/50 text-pink-400"
+          False -> "text-zinc-400 hover:text-teal-300"
+        },
+      ),
+      event.on_click(toggle),
+    ],
+    [html.text("•••")],
+  )
+}
+
+/// Keep the controls next to the selected message, inside the scrollable log.
+pub fn message_actions(
+  id: String,
+  close: msg,
+  content: List(Element(msg)),
+) -> Element(msg) {
+  html.div(
+    [
+      attr.role("group"),
+      attr.attribute("aria-label", "Actions for this message"),
+      attr.id("message-panel-" <> id),
+      attr.attribute("tabindex", "-1"),
+      attr.class(
+        "bg-zinc-800 p-1 border-l-2 border-teal-600 space-y-1 focus:outline-none",
+      ),
+      dismiss_on_escape("message-trigger-" <> id, close),
+    ],
+    content,
+  )
+}
+
+/// Touch and keyboard choices for inserting emoji or toggling a reaction.
+pub fn emoji_bar(
+  choices: List(String),
+  reaction: Option(String),
+  choose: fn(String) -> msg,
+) -> Element(msg) {
+  html.div(
+    [attr.class("flex gap-0.5 sm:gap-1")],
+    list.map(choices, fn(emoji) {
+      let selected = reaction == Some(emoji)
+      let label = case reaction, selected {
+        None, _ -> "Insert " <> emoji
+        _, True -> "Remove " <> emoji
+        _, False -> "React " <> emoji
+      }
+      html.button(
+        [
+          attr.type_("button"),
+          attr.title(label),
+          attr.attribute("aria-label", label),
+          case reaction, selected {
+            None, _ -> attr.none()
+            _, True -> attr.attribute("aria-pressed", "true")
+            _, False -> attr.attribute("aria-pressed", "false")
+          },
+          attr.class(
+            "h-10 min-w-0 flex-1 text-base hover:bg-zinc-700/60 focus-visible:outline-teal-300 "
+            <> case selected {
+              True -> "bg-teal-500/10 ring-1 ring-inset ring-teal-600"
+              False -> ""
+            },
+          ),
+          event.on_click(choose(emoji)),
+        ],
+        [html.text(emoji)],
+      )
+    }),
+  )
+}
+
+/// Message bodies for chat, including the redacted state after a deletion.
+pub type MessageBody {
+  MessageText(String)
+  MessageFollowup(String)
+  MessageFile(name: String, url: String, image: Bool)
+  MessageDeleted
+}
+
+fn attachment(name: String, url: String, image: Bool) -> Element(msg) {
+  let inline = url <> "?inline=1"
+  html.div([attr.class("flex items-center gap-3 py-1")], [
+    case image {
+      True ->
+        html.a(
+          [
+            attr.href(inline),
+            attr.attribute("target", "_blank"),
+            attr.attribute("rel", "noopener noreferrer"),
+            attr.attribute("aria-label", "View image " <> name),
+            attr.title("View full image"),
+            attr.class("shrink-0 max-w-[42%] focus-visible:outline-teal-300"),
+          ],
+          [
+            html.img([
+              attr.src(inline),
+              attr.alt(name),
+              attr.attribute("loading", "lazy"),
+              attr.class("max-w-full max-h-[min(9rem,20dvh)] object-contain"),
+            ]),
+          ],
+        )
+      False -> element_none()
+    },
+    html.a(
+      [
+        attr.href(url),
+        attr.attribute("download", name),
+        attr.attribute("aria-label", "Download attachment " <> name),
+        attr.title(name),
+        attr.class(
+          "flex-1 min-w-0 flex gap-2 min-h-9 text-sm text-teal-300 hover:text-teal-200 focus-visible:outline-teal-300 "
+          <> case image {
+            True -> "flex-col justify-center"
+            False -> "items-center"
+          },
+        ),
+      ],
+      [
+        html.span([attr.class("min-w-0 truncate text-zinc-200")], [
+          html.text(name),
+        ]),
+        html.span(
+          [attr.class("shrink-0 text-xs underline underline-offset-2")],
+          [html.text("Download")],
+        ),
+      ],
+    ),
+  ])
 }
 
 /// Compact message row shared by standalone conversations and embedded chat.
@@ -1409,49 +2071,99 @@ pub fn chat_message(
   mine: Bool,
   time: String,
   badge: Element(msg),
-  body: String,
+  body: MessageBody,
   report: Option(msg),
 ) -> Element(msg) {
-  html.div(
-    [
-      attr.class(
-        "shrink-0 min-w-0 px-2.5 py-1.5 border-l-2 [overflow-wrap:anywhere] "
-        <> case mine {
-          True -> "bg-teal-500/5 border-teal-600"
-          False -> "bg-zinc-500/5 border-zinc-700"
-        },
-      ),
-    ],
-    [
-      html.div([attr.class("flex gap-2 items-center text-xs")], [
-        html.strong(
-          [
-            attr.title(author),
-            attr.class(
-              "flex-1 min-w-0 truncate font-semibold "
-              <> case mine {
-                True -> "text-teal-300"
-                False -> "text-zinc-200"
-              },
+  let tint = case mine {
+    True -> "bg-teal-500/5 border-teal-600"
+    False -> "bg-zinc-500/5 border-zinc-700"
+  }
+  let timestamp =
+    html.span([attr.class("shrink-0 text-zinc-400 tabular-nums")], [
+      html.text(time),
+    ])
+  case body {
+    MessageFollowup(text) ->
+      html.div(
+        [
+          attr.class(
+            "flex gap-2 items-start text-xs min-w-0 px-2.5 py-0.5 border-l-2 [overflow-wrap:anywhere] "
+            <> tint,
+          ),
+        ],
+        [
+          html.strong([attr.class("sr-only")], [html.text(author)]),
+          html.p(
+            [
+              attr.class(
+                "flex-1 min-w-0 py-1 text-sm leading-5 text-zinc-100 whitespace-pre-wrap",
+              ),
+            ],
+            linked_text(text),
+          ),
+          badge,
+          html.div([attr.class("py-1.5")], [timestamp]),
+        ],
+      )
+    MessageDeleted ->
+      html.div(
+        [
+          attr.class(
+            "flex items-center gap-2 px-2.5 py-1 text-xs text-zinc-400",
+          ),
+        ],
+        [
+          html.span([attr.class("min-w-0 truncate")], [html.text(author)]),
+          html.em([attr.class("shrink-0")], [html.text("Message deleted")]),
+          html.span([attr.class("ml-auto tabular-nums")], [html.text(time)]),
+        ],
+      )
+    _ ->
+      html.div(
+        [
+          attr.class(
+            "shrink-0 min-w-0 px-2.5 pt-0.5 pb-1.5 border-l-2 [overflow-wrap:anywhere] "
+            <> tint,
+          ),
+        ],
+        [
+          html.div([attr.class("flex gap-2 items-center text-xs")], [
+            html.strong(
+              [
+                attr.title(author),
+                attr.class(
+                  "flex-1 min-w-0 truncate font-semibold "
+                  <> case mine {
+                    True -> "text-teal-300"
+                    False -> "text-zinc-200"
+                  },
+                ),
+              ],
+              [html.text(author)],
             ),
-          ],
-          [html.text(author)],
-        ),
-        badge,
-        html.span([attr.class("shrink-0 text-zinc-400 tabular-nums")], [
-          html.text(time),
-        ]),
-        case report {
-          Some(action) -> quiet_action("Report", "Report message", action)
-          None -> element_none()
-        },
-      ]),
-      html.p(
-        [attr.class("text-sm leading-5 text-zinc-100 whitespace-pre-wrap")],
-        [html.text(body)],
-      ),
-    ],
-  )
+            badge,
+            timestamp,
+            case report {
+              Some(action) -> quiet_action("Report", "Report message", action)
+              None -> element_none()
+            },
+          ]),
+          case body {
+            MessageText(text) ->
+              html.p(
+                [
+                  attr.class(
+                    "text-sm leading-5 text-zinc-100 whitespace-pre-wrap",
+                  ),
+                ],
+                linked_text(text),
+              )
+            MessageFile(name, url, image) -> attachment(name, url, image)
+            MessageDeleted | MessageFollowup(_) -> element_none()
+          },
+        ],
+      )
+  }
 }
 
 /// Newest first in the model. Anchor the latest reply beside the composer.
@@ -1467,7 +2179,7 @@ pub fn chat_log(
         attr.attribute("aria-relevant", "additions"),
         attr.attribute("tabindex", "0"),
         attr.class(
-          "flex flex-col-reverse gap-1 flex-1 min-h-0 overflow-y-auto [scrollbar-gutter:stable] overscroll-contain focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-teal-400",
+          "flex flex-col-reverse gap-1 flex-1 min-h-0 overflow-y-auto overscroll-contain focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-teal-400",
         ),
       ],
       _,
@@ -1479,7 +2191,19 @@ pub fn chat_log(
           html.div([attr.class("m-auto text-center")], [help_text(empty)]),
         ),
       ]
-      _ -> messages
+      _ ->
+        list.map(messages, fn(row) {
+          #(
+            row.0,
+            html.div(
+              [
+                attr.attribute("data-seq", row.0),
+                attr.class("shrink-0 min-w-0"),
+              ],
+              [row.1],
+            ),
+          )
+        })
     },
   )
 }
@@ -1602,7 +2326,7 @@ pub fn tabbed_panel(
         [tab.content],
       )
     })
-  card_frame(id, "flex flex-col min-h-0 h-full px-4 pt-1.5 pb-4", [
+  card_frame(id, "flex flex-col min-h-0 h-full " <> panel_padding, [
     html.div([attr.class("relative h-11 shrink-0 flex items-center")], [header]),
     html.div(
       [
@@ -1678,6 +2402,13 @@ pub fn status_action(
     ],
     [status_badge(text, variant)],
   )
+}
+
+const panel_padding = "px-4 pt-1.5 pb-4"
+
+/// Align a standalone toolbar with the header of a tabbed panel.
+pub fn panel_card(key: String, content: List(Element(msg))) -> Element(msg) {
+  card_frame(key, panel_padding, content)
 }
 
 /// Card component with consistent styling

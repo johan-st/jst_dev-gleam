@@ -9,11 +9,14 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"jst_dev/server/games/hnefatafl/rules"
+	"jst_dev/server/internal/roomspace"
 	tracing "jst_dev/server/phos/api"
 )
 
+var Group = roomspace.Subject("svc.game.hnefatafl")
+var updates = roomspace.Subject("sync.game.hnefatafl.")
+
 const (
-	Group       = "svc.game.hnefatafl"
 	Create      = "create"
 	Report      = "report"
 	Close       = "close"
@@ -35,7 +38,7 @@ var roomPattern = regexp.MustCompile("^[A-Z2-7]{8}$")
 func ValidID(id string) bool { return roomPattern.MatchString(id) }
 
 // Updates carries committed positions, browser receipts and empty refresh signals.
-func Updates(id string) string { return "sync.game.hnefatafl." + id }
+func Updates(id string) string { return updates + id }
 
 // Update is shared by the room's gateways. Never include a seat, command ID,
 // invitation or session. A receipt refers to a move within one specific round.
@@ -68,6 +71,8 @@ type Invitation struct {
 // Request carries the authenticated principal plus the original browser hash
 // for games started as a guest. Both come exclusively from the gateway.
 type Request struct {
+	GuestHost     bool
+	Challenge     bool
 	ID            string
 	Principal     string
 	Browser       string
@@ -93,6 +98,7 @@ type Request struct {
 
 // View is the authorized projection of the event log.
 type View struct {
+	Challenge      bool          `json:"challenge,omitempty"`
 	Round          int           `json:"round"`
 	CurrentRound   int           `json:"current_round"`
 	Rematch        string        `json:"rematch"`

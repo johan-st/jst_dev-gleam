@@ -21,12 +21,13 @@ import (
 	"jst_dev/server/projection"
 )
 
-const prefix = "chat."
+const prefix = api.Prefix
 
 type directory struct {
-	rooms    map[string]api.State
-	changed  string
-	metadata bool
+	rooms       map[string]api.State
+	changed     string
+	blocks      map[[2]string]int
+	blockChange [2]string
 }
 
 func (d *directory) apply(m jetstream.Msg, seq uint64) error {
@@ -36,10 +37,32 @@ func (d *directory) apply(m jetstream.Msg, seq uint64) error {
 		return api.ErrInvalid
 	}
 	s := d.rooms[id]
+	d.blockChange = [2]string{}
 	if meta {
 		var r api.Room
-		if json.Unmarshal(m.Data(), &r) != nil || len(r.Members) > 2 || !r.Public && len(r.Members) == 0 || m.Headers().Get(jetstream.MsgTTLHeader) != "" {
+		if json.Unmarshal(m.Data(), &r) != nil || !validRoom(r) || m.Headers().Get(jetstream.MsgTTLHeader) != "" {
 			return api.ErrInvalid
+		}
+		if r.Guest != "" && s.Guest == "" && len(r.Members) > 0 {
+			s.Posts = claimed(s.Posts, r.Guest, r.Members[0])
+			s.Older = claimed(s.Older, r.Guest, r.Members[0])
+		}
+		before, after := blockedPair(s.Room), blockedPair(r)
+		if before != after {
+			if d.blocks == nil {
+				d.blocks = map[[2]string]int{}
+			}
+			if before[0] != "" {
+				d.blocks[before]--
+				d.blockChange = before
+			}
+			if after[0] != "" {
+				d.blocks[after]++
+				d.blockChange = after
+			}
+		}
+		if s.Created == 0 {
+			s.Created = seq
 		}
 		s.ID, s.Version, s.Room = id, seq, r
 	} else {
@@ -60,21 +83,39 @@ func (d *directory) apply(m jetstream.Msg, seq uint64) error {
 			return err
 		}
 		p.Seq, p.At = seq, info.Timestamp
+		if p.Edit != 0 {
+			s.Posts = edited(s.Posts, p)
+			s.Older = edited(s.Older, p)
+			s.EditVersion = seq
+			d.rooms[id] = s
+			d.changed = id
+			return nil
+		}
 		// Published snapshots never share a mutable backing array with the next update.
 		previous := s.Posts
 		if len(previous) == api.Window {
+			if !game {
+				older := s.Older
+				if len(older) >= api.History-api.Window {
+					older = older[1:]
+				}
+				s.Older = append(slices.Clone(older), previous[0])
+			}
 			previous = previous[1:]
 		}
 		s.Posts = append(slices.Clone(previous), p)
 	}
 	d.rooms[id] = s
-	d.changed, d.metadata = id, meta
+	d.changed = id
 	return nil
 }
 
 // Store is shared by every socket on this server. The parent context owns its lifetime.
 type Store struct {
+	receipts  jetstream.KeyValue
+	reads     *projection.View[receipts]
 	js        jetstream.JetStream
+	journal   jetstream.Stream
 	nc        *nats.Conn
 	rooms     *projection.View[directory]
 	mu        sync.Mutex
@@ -87,7 +128,7 @@ func Open(ctx context.Context, nc *nats.Conn) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	subjects := []string{"chat.*", "chat.*.meta"}
+	subjects := []string{prefix + "*", prefix + "*.meta"}
 	stream, err := js.Stream(ctx, api.Stream)
 	if errors.Is(err, jetstream.ErrStreamNotFound) {
 		stream, err = js.CreateStream(ctx, jetstream.StreamConfig{Name: api.Stream, Subjects: subjects, Storage: jetstream.FileStorage,
@@ -102,17 +143,29 @@ func Open(ctx context.Context, nc *nats.Conn) (*Store, error) {
 		return nil, errors.New("incompatible CHAT stream configuration")
 	}
 	rooms, err := projection.Follow(ctx, nc, projection.Source[directory]{
-		Stream: api.Stream, Filter: "chat.>", Empty: func() directory { return directory{rooms: map[string]api.State{}} }, Apply: (*directory).apply,
+		Stream: api.Stream, Filter: prefix + ">", Empty: func() directory { return directory{rooms: map[string]api.State{}} }, Apply: (*directory).apply,
 	})
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{nc: nc, js: js, rooms: rooms, listeners: make(map[chan string]string)}
-	sub, err := nc.Subscribe("chat.*.typing", s.relay)
+	s := &Store{nc: nc, js: js, journal: stream, rooms: rooms, listeners: make(map[chan string]string)}
+	if err := s.openReceipts(ctx); err != nil {
+		rooms.Close()
+		return nil, err
+	}
+	context.AfterFunc(ctx, s.reads.Close)
+	sub, err := nc.Subscribe(prefix+"*.typing", s.relay)
 	if err != nil {
 		rooms.Close()
 		return nil, err
 	}
+	presence, err := nc.Subscribe(prefix+"*.presence", s.relay)
+	if err != nil {
+		_ = sub.Unsubscribe()
+		rooms.Close()
+		return nil, err
+	}
+	context.AfterFunc(ctx, func() { _ = presence.Unsubscribe() })
 	// Another instance may publish its first pulse as soon as Open returns.
 	if err := nc.FlushTimeout(3 * time.Second); err != nil {
 		_ = sub.Unsubscribe()
@@ -131,18 +184,18 @@ func validID(id string) bool {
 // Read returns one immutable room from the current local projection.
 func (s *Store) Read(ctx context.Context, id string) (api.State, error) {
 	var r api.State
-	err := s.rooms.Read(ctx, 0, func(d directory, _ uint64) { r = d.rooms[id] })
+	err := s.rooms.Read(ctx, 0, func(d directory, _ uint64) { r = d.state(id) })
 	if err == nil && r.ID == "" {
 		err = api.ErrDenied
 	}
 	return r, err
 }
 
-// Watch snapshots and follows either one conversation or metadata only for the directory.
+// Watch snapshots and follows either one conversation or private room activity for the directory.
 func (s *Store) Watch(ctx context.Context, id string) ([]api.State, <-chan api.State, error) {
 	return projection.Subscribe(ctx, s.rooms, func(d directory) []api.State {
 		if id != "" {
-			if r, ok := d.rooms[id]; ok {
+			if r := d.state(id); r.ID != "" {
 				return []api.State{r}
 			}
 			if api.GameID(id) != "" {
@@ -155,16 +208,20 @@ func (s *Store) Watch(ctx context.Context, id string) ([]api.State, <-chan api.S
 			if r.Version == 0 {
 				continue
 			}
-			r.Posts = nil
-			rows = append(rows, r)
+			rows = append(rows, d.state(r.ID))
 		}
 		slices.SortFunc(rows, func(a, b api.State) int { return cmp.Compare(a.Version, b.Version) })
 		return rows
 	}, func(d directory) (api.State, bool) {
-		r := d.rooms[d.changed]
+		r := d.state(d.changed)
+		if id != "" && d.blockChange[0] != "" && id != d.changed {
+			other := d.state(id)
+			if other.Member(d.blockChange[0]) && other.Member(d.blockChange[1]) {
+				return other, true
+			}
+		}
 		if id == "" {
-			r.Posts = nil
-			return r, d.metadata
+			return r, r.Version != 0
 		}
 		return r, id == d.changed
 	})
@@ -189,13 +246,19 @@ func (s *Store) Request(ctx context.Context, id, user, name string) (bool, error
 
 // Respond claims the single open responder seat using the room revision.
 func (s *Store) Respond(ctx context.Context, id, user string) error {
+	return s.RespondAs(ctx, id, user, "Support")
+}
+
+// RespondAs records the verified display name for both participants.
+func (s *Store) RespondAs(ctx context.Context, id, user, name string) error {
 	r, err := s.Read(ctx, id)
 	if err != nil {
 		return err
 	}
-	if user == "" || r.Member(user) || !r.Waiting() {
+	if user == "" || r.Member(user) || r.Former[user] != "" || !r.Waiting() || s.Blocked(ctx, user, r.Members[0]) {
 		return api.ErrDenied
 	}
+	r.Responder = name
 	r.Members = append(slices.Clone(r.Members), user)
 	return s.metadata(ctx, id, r.Room, r.Version)
 }
@@ -206,10 +269,14 @@ func (s *Store) Close(ctx context.Context, id, user string) error {
 	if err != nil {
 		return err
 	}
-	if !r.Member(user) || r.Closed {
+	if !r.Member(user) || r.Closed || r.Kind == api.Group || r.Kind == api.Contact && r.Members[0] != user {
 		return api.ErrDenied
 	}
+	r.Transfer = false
 	r.Closed = true
+	r.JoinHash = ""
+	r.Invited = nil
+	r.ClosedBy = user
 	return s.metadata(ctx, id, r.Room, r.Version)
 }
 
@@ -237,7 +304,7 @@ func (s *Store) Report(ctx context.Context, id, user string, seq uint64) error {
 		}
 		r.Reported = true
 	} else {
-		if !retained(r.Posts, seq) || slices.Contains(r.Hidden, seq) {
+		if !retained(r.HistoryWindow().Posts, seq) || slices.Contains(r.Hidden, seq) {
 			return api.ErrDenied
 		}
 		if slices.Contains(r.Flagged, seq) {
@@ -259,9 +326,12 @@ func (s *Store) Moderate(ctx context.Context, id string, seq uint64) error {
 		if !r.Reported || r.Closed {
 			return api.ErrDenied
 		}
+		r.Transfer = false
 		r.Closed = true
+		r.JoinHash = ""
+		r.Invited = nil
 	} else {
-		if !retained(r.Posts, seq) || !slices.Contains(r.Flagged, seq) {
+		if !retained(r.HistoryWindow().Posts, seq) || !slices.Contains(r.Flagged, seq) {
 			return api.ErrDenied
 		}
 		r.Hidden = append(slices.Clone(r.Hidden), seq)
@@ -270,8 +340,12 @@ func (s *Store) Moderate(ctx context.Context, id string, seq uint64) error {
 }
 
 func (s *Store) saveReports(ctx context.Context, r api.State) error {
-	r.Hidden = slices.DeleteFunc(slices.Clone(r.Hidden), func(seq uint64) bool { return !retained(r.Posts, seq) })
-	r.Flagged = slices.DeleteFunc(slices.Clone(r.Flagged), func(seq uint64) bool { return !retained(r.Posts, seq) || slices.Contains(r.Hidden, seq) })
+	posts := r.HistoryWindow().Posts
+	r.Deleted = slices.DeleteFunc(slices.Clone(r.Deleted), func(seq uint64) bool { return !retained(posts, seq) })
+	r.Hidden = slices.DeleteFunc(slices.Clone(r.Hidden), func(seq uint64) bool { return !retained(posts, seq) })
+	r.Flagged = slices.DeleteFunc(slices.Clone(r.Flagged), func(seq uint64) bool {
+		return !retained(posts, seq) || slices.Contains(r.Hidden, seq)
+	})
 	return s.metadata(ctx, r.ID, r.Room, r.Version)
 }
 
@@ -279,30 +353,65 @@ func (s *Store) saveReports(ctx context.Context, r api.State) error {
 // or message contents are copied into the moderation queue.
 func (s *Store) Reports(ctx context.Context, rooms, messages bool) ([]api.Report, error) {
 	reports := []api.Report{}
+	var games []api.State
 	err := s.rooms.Read(ctx, 0, func(d directory, _ uint64) {
 		for _, r := range d.rooms {
+			if r.Version == 0 && messages {
+				games = append(games, r)
+				continue
+			}
 			if rooms && r.Reported && !r.Closed {
 				reports = append(reports, api.Report{Room: r.ID})
 			}
 			if messages {
 				for _, seq := range r.Flagged {
-					if retained(r.Posts, seq) {
+					if retained(r.HistoryWindow().Posts, seq) {
 						reports = append(reports, api.Report{Room: r.ID, Message: strconv.FormatUint(seq, 10)})
 					}
 				}
 			}
 		}
 	})
-	return reports, err
+	if err != nil {
+		return nil, err
+	}
+	for _, game := range games {
+		r, e := s.GameFlags(ctx, game)
+		if e != nil {
+			return nil, e
+		}
+		for _, seq := range r.Flagged {
+			if retained(r.Posts, seq) {
+				reports = append(reports, api.Report{Room: r.ID, Message: strconv.FormatUint(seq, 10)})
+			}
+		}
+	}
+	return reports, nil
 }
 
 func (s *Store) metadata(ctx context.Context, id string, r api.Room, prev uint64) error {
+	if !validRoom(r) {
+		return api.ErrInvalid
+	}
 	data, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
-	ack, err := s.js.Publish(ctx, prefix+id+".meta", data, jetstream.WithExpectStream(api.Stream), jetstream.WithExpectLastSequencePerSubject(prev))
-	return s.committed(ctx, ack, err)
+	subject := prefix + id + ".meta"
+	ack, err := s.js.Publish(ctx, subject, data, jetstream.WithExpectStream(api.Stream), jetstream.WithExpectLastSequencePerSubject(prev))
+	if err = s.committed(ctx, ack, err); !errors.Is(err, api.ErrConflict) {
+		return err
+	}
+	// A conflict can arrive before the projection sees the winning write.
+	// Wait for that room revision before a caller retries admission or reuse.
+	head, err := s.journal.GetLastMsgForSubject(ctx, subject)
+	if err != nil {
+		return err
+	}
+	if err = s.rooms.Read(ctx, head.Sequence, func(directory, uint64) {}); err != nil {
+		return err
+	}
+	return api.ErrConflict
 }
 
 func (s *Store) committed(ctx context.Context, ack *jetstream.PubAck, err error) error {
@@ -318,17 +427,33 @@ func (s *Store) committed(ctx context.Context, ack *jetstream.PubAck, err error)
 
 // Post commits against the specific membership revision used to admit the sender.
 func (s *Store) Post(ctx context.Context, id string, p api.Message) error {
-	if p.Role != "" || p.Name != "" {
-		return api.ErrInvalid
+	_, err := s.Send(ctx, id, p)
+	return err
+}
+
+// Send returns unmuted personal notification destinations only on first commit.
+func (s *Store) Send(ctx context.Context, id string, p api.Message) ([]string, error) {
+	if p.Role != "" || p.Name != "" || p.Edit != 0 {
+		return nil, api.ErrInvalid
 	}
 	r, err := s.Read(ctx, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if !r.Readable(p.Sender) || r.Closed {
-		return api.ErrDenied
+	if !r.Readable(p.Sender) || r.Closed || r.Suspended {
+		return nil, api.ErrDenied
 	}
-	return s.appendPost(ctx, r, p)
+	created, err := s.publishPost(ctx, r, p)
+	if err != nil || !created || !r.Member(p.Sender) {
+		return nil, err
+	}
+	var recipients []string
+	for i, user := range r.Members {
+		if user != p.Sender && !r.Muted[i] && !strings.HasPrefix(user, "guest-") {
+			recipients = append(recipients, user)
+		}
+	}
+	return recipients, nil
 }
 
 func validPlayer(p api.Message) bool {
@@ -345,20 +470,26 @@ func (s *Store) PostGame(ctx context.Context, id string, p api.Message) error {
 }
 
 func (s *Store) appendPost(ctx context.Context, r api.State, p api.Message) error {
+	_, err := s.publishPost(ctx, r, p)
+	return err
+}
+
+func (s *Store) publishPost(ctx context.Context, r api.State, p api.Message) (bool, error) {
 	p.Text = strings.TrimSpace(p.Text)
 	if !validID(p.ID) || p.Text == "" || len(p.Text) > 4096 {
-		return api.ErrInvalid
+		return false, api.ErrInvalid
 	}
 	m := nats.NewMsg(prefix + r.ID)
 	data, err := json.Marshal(p)
 	if err != nil {
-		return err
+		return false, err
 	}
 	m.Data = data
 	m.Header.Set("Nats-Expected-Last-Subject-Sequence-Subject", m.Subject+".meta")
 	ack, err := s.js.PublishMsg(ctx, m, jetstream.WithExpectStream(api.Stream), jetstream.WithMsgTTL(api.Retention),
 		jetstream.WithMsgID(fmt.Sprintf("%s:%s:%s", r.ID, p.Sender, p.ID)), jetstream.WithExpectLastSequencePerSubject(r.Version))
-	return s.committed(ctx, ack, err)
+	err = s.committed(ctx, ack, err)
+	return err == nil && !ack.Duplicate, err
 }
 
 // Typing publishes only the server-derived sender. Silence clears the browser indicator.
@@ -367,7 +498,7 @@ func (s *Store) Typing(ctx context.Context, id, user string) error {
 	if err != nil {
 		return err
 	}
-	if !r.Readable(user) || r.Closed {
+	if !r.Readable(user) || r.Closed || r.Suspended {
 		return api.ErrDenied
 	}
 	return s.nc.Publish(prefix+id+".typing", []byte(user))
@@ -375,6 +506,15 @@ func (s *Store) Typing(ctx context.Context, id, user string) error {
 
 // ListenTyping shares one Core subscription. Losing a pulse is harmless.
 func (s *Store) ListenTyping(ctx context.Context, id string) <-chan string {
+	return s.listen(ctx, id+".typing")
+}
+
+// ListenPresence shares one ephemeral subscription across active rooms.
+func (s *Store) ListenPresence(ctx context.Context, id string) <-chan string {
+	return s.listen(ctx, id+".presence")
+}
+
+func (s *Store) listen(ctx context.Context, id string) <-chan string {
 	ch := make(chan string, 1)
 	s.mu.Lock()
 	s.listeners[ch] = id
@@ -384,7 +524,7 @@ func (s *Store) ListenTyping(ctx context.Context, id string) <-chan string {
 }
 
 func (s *Store) relay(m *nats.Msg) {
-	id := strings.TrimSuffix(strings.TrimPrefix(m.Subject, prefix), ".typing")
+	id := strings.TrimPrefix(m.Subject, prefix)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for ch, room := range s.listeners {

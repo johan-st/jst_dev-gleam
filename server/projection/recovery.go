@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+
+	"jst_dev/server/internal/sitekv"
 )
 
 // Keys enumerates journal subjects, including keys with a deletion event.
@@ -152,7 +154,7 @@ func (p *Runner[S, E]) Visit(ctx context.Context, key string, after, through uin
 // Namespace by journal creation and schema so old processes cannot overwrite
 // a checkpoint after a stream replacement or during a rolling upgrade.
 func (p *Runner[S, E]) snapshotKey(key string) string {
-	return fmt.Sprintf("%s.%x.%d.%s", p.model.Stream, sha256.Sum256([]byte(p.generation)), p.model.Schema, key)
+	return sitekv.SnapshotPrefix + fmt.Sprintf("%s.%x.%d.%s", p.model.Stream, sha256.Sum256([]byte(p.generation)), p.model.Schema, key)
 }
 
 // The digest catches accidental corruption and misplaced values. Only trusted
@@ -163,7 +165,9 @@ type checkpoint struct {
 }
 
 func (p *Runner[S, E]) digest(key string, data []byte) [sha256.Size]byte {
-	return sha256.Sum256(append([]byte(p.snapshotKey(key)+"\n"), data...))
+	// The storage prefix is separate from the original checkpoint identity.
+	identity := strings.TrimPrefix(p.snapshotKey(key), sitekv.SnapshotPrefix)
+	return sha256.Sum256(append([]byte(identity+"\n"), data...))
 }
 
 func (p *Runner[S, E]) decode(key string, data []byte) (Item[S], bool) {
@@ -202,6 +206,10 @@ func (p *Runner[S, E]) save(ctx context.Context, item Item[S]) error {
 	}
 	if int64(len(data))+512 > p.js.Conn().MaxPayload() {
 		return nil
+	}
+	ok, err := sitekv.RoomFor(ctx, p.kv, sitekv.SnapshotBudget, len(data))
+	if err != nil || !ok {
+		return err
 	}
 	key := p.snapshotKey(item.Key)
 	entry, err := p.kv.Get(ctx, key)

@@ -9,8 +9,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	rights "jst_dev/server/access/api"
+	"jst_dev/server/internal/sitekv"
 	links "jst_dev/server/urlShort/api"
 	whoAPI "jst_dev/server/who/api"
 )
@@ -26,25 +28,21 @@ func hasLoginCookie(r *http.Request) bool {
 	return err == nil && c.Value != ""
 }
 
-func inboxStore(nc *nats.Conn) (nats.KeyValue, error) {
-	js, err := nc.JetStream()
+func inboxStore(ctx context.Context, nc *nats.Conn) (jetstream.KeyValue, error) {
+	js, err := jetstream.New(nc)
 	if err != nil {
 		return nil, err
 	}
-	kv, err := js.KeyValue("jst_inbox")
-	if errors.Is(err, nats.ErrBucketNotFound) {
-		return js.CreateKeyValue(&nats.KeyValueConfig{Bucket: "jst_inbox"})
-	}
-	return kv, err
+	return sitekv.Open(ctx, js, sitekv.Internal)
 }
 
-func acceptingNotifications(nc *nats.Conn) bool {
-	kv, err := inboxStore(nc)
+func acceptingNotifications(ctx context.Context, nc *nats.Conn) bool {
+	kv, err := inboxStore(ctx, nc)
 	if err != nil {
 		return false
 	}
-	entry, err := kv.Get("contact")
-	return errors.Is(err, nats.ErrKeyNotFound) || err == nil && string(entry.Value()) == "resume"
+	entry, err := kv.Get(ctx, sitekv.Contact)
+	return errors.Is(err, jetstream.ErrKeyNotFound) || err == nil && string(entry.Value()) == "resume"
 }
 
 func configureInbox(nc *nats.Conn, check authorize) http.HandlerFunc {
@@ -57,9 +55,9 @@ func configureInbox(nc *nats.Conn, check authorize) http.HandlerFunc {
 		if !check.require(w, r, []string{"notification", "contact"}, []byte(mode), rights.ConfigureNotifications) {
 			return
 		}
-		kv, err := inboxStore(nc)
+		kv, err := inboxStore(r.Context(), nc)
 		if err == nil {
-			_, err = kv.Put("contact", []byte(mode))
+			_, err = kv.Put(r.Context(), sitekv.Contact, []byte(mode))
 		}
 		if err != nil {
 			accessError(w, err)

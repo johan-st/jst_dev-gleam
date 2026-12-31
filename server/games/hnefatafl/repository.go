@@ -8,11 +8,13 @@ import (
 
 	"jst_dev/server/games/hnefatafl/api"
 	"jst_dev/server/games/hnefatafl/rules"
+	"jst_dev/server/internal/roomspace"
 	"jst_dev/server/projection"
 )
 
-const stream = "GAMES_HNEFATAFL"
-const subject = "game.hnefatafl."
+var stream = roomspace.Name("GAMES_HNEFATAFL")
+var subject = roomspace.Subject("game.hnefatafl.")
+
 const (
 	reported     = "GameReported"
 	terminated   = "GameTerminated"
@@ -31,6 +33,8 @@ const (
 // Private events never cross the WebSocket bridge. Previous is a stream
 // sequence, independent of the public, zero-based game move number.
 type event struct {
+	GuestHost    bool `json:",omitempty"`
+	Challenge    bool `json:",omitempty"`
 	Kind         string
 	Previous     uint64
 	Player       string

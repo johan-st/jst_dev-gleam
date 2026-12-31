@@ -2,7 +2,10 @@ import { ensureVisitor } from "./visitor.ffi.mjs";
 
 // Transport only. Lustre owns rendering and the room model.
 const api = "/api/chat/";
-let current;
+const connections = new Map();
+const channel = id => id ? "room" : "inbox";
+const day = new Intl.DateTimeFormat(undefined, { month:"short", day:"numeric" });
+export const date = ms => day.format(ms);
 
 // Every tab render can include a full history window. Share the formatter.
 const time = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
@@ -19,33 +22,83 @@ async function post(path, body) {
   if (response.status !== 204) return response.json();
 }
 
-export function leave() {
-  const old = current;
-  current = undefined;
+export function leave(id) {
+  const old = connections.get(channel(id));
+  connections.delete(channel(id));
   if (!old) return;
-  for (const timer of [old.retry, old.idle, old.guard, old.ack]) clearTimeout(timer);
+  for (const timer of [old.retry, old.idle, old.guard, ...old.timers.values()]) clearTimeout(timer);
+  clearInterval(old.pulse);
+  cancelAnimationFrame(old.focusFrame);
+  clearTimeout(old.presence);
+  old.controller.abort();
   old.socket?.close();
 }
 
-export function connect(id, receive, created) {
-  leave();
-  const view = current = { id, receive, created, after: "", delay: 500, lastPulse: 0 };
+export function leaveChat(id, done) {
+  post(encodeURIComponent(id) + "/leave", {}).then(() => done(true), () => done(false));
+}
+
+export function connect(id, token, receive, created) {
+  leave(id);
+  const view = { id, receive, created, after: "", delay: 500, lastPulse: 0, timers: new Map(), controller: new AbortController() };
+  connections.set(channel(id), view);
+  const active = () => connections.get(channel(id)) === view;
+  // Report only a rendered, foreground conversation at the newest message.
+  const mark = () => {
+    if (!active() || !view.unread || !document.hasFocus() || document.hidden ||
+        view.socket?.readyState !== WebSocket.OPEN) return;
+    const log = document.querySelector('[data-ui="chat-thread"] [role="log"]');
+    if (!log || !log.clientHeight || Math.abs(log.scrollTop) > 2 ||
+        !log.querySelector('[data-seq="' + view.unread + '"]')) return;
+    const bounds = log.getBoundingClientRect();
+    if (bounds.bottom <= 0 || bounds.bottom > innerHeight + 2) return;
+    view.socket.send(JSON.stringify({ kind: "read", text: view.unread }));
+    view.unread = "";
+  };
+  const pulse = () => {
+    if (!active() || !view.joined || view.socket?.readyState !== WebSocket.OPEN) return;
+    const text = document.hidden || !document.hasFocus() ? "away" : "online";
+    view.socket.send(JSON.stringify({kind:"presence",text}));
+  };
+  if (id && !id.startsWith("game-")) {
+    view.pulse = setInterval(pulse, 10000);
+    for (const event of ["focus", "blur", "visibilitychange"]) {
+      window.addEventListener(event, pulse, {signal:view.controller.signal});
+    }
+    for (const event of ["focus", "visibilitychange", "scroll", "resize"]) {
+      window.addEventListener(event, mark, {capture:true, passive:true, signal:view.controller.signal});
+    }
+  }
   const retry = () => {
-    if (view !== current) return;
+    if (!active()) return;
+    view.joined = false;
+    clearTimeout(view.presence);
     clearTimeout(view.guard);
-    clearTimeout(view.ack);
+    for (const timer of view.timers.values()) clearTimeout(timer);
+    view.timers.clear();
     receive('{"kind":"offline"}');
     view.retry = setTimeout(open, view.delay);
     view.delay = Math.min(8000, view.delay * 2);
   };
   async function open() {
-    if (view !== current) return;
+    if (!active()) return;
     try {
       await ensureVisitor(post);
-      if (view !== current) return;
+      if (!active()) return;
+      if (token) {
+        if (document.hidden) {
+          document.addEventListener("visibilitychange", open, {once:true,signal:view.controller.signal});
+          return;
+        }
+        await post(encodeURIComponent(id) + "/join", {token});
+        if (!active()) return;
+        token = "";
+        history.replaceState(history.state, "", location.pathname + location.search);
+      }
       const url = new URL(api + "live", location.href);
       url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
       if (id) url.searchParams.set("room", id);
+      if (view.limit) url.searchParams.set("limit", view.limit);
       if (view.after) url.searchParams.set("after", view.after);
       const socket = view.socket = new WebSocket(url);
       const guard = () => {
@@ -55,28 +108,49 @@ export function connect(id, receive, created) {
       guard();
       socket.onclose = retry;
       socket.onmessage = ({ data }) => {
-        if (view !== current || socket !== view.socket) return;
+        if (!active() || socket !== view.socket) return;
         guard();
         const f = JSON.parse(data);
         if (f.kind === "ping" && !id) return;
-        if (f.kind === "denied") leave();
+        if (f.kind === "denied") leave(id);
         if (f.kind === "ready") view.delay = 500;
+        if (f.kind === "online" || f.kind === "away") {
+          view.lastSeen = time.format(Date.now());
+          clearTimeout(view.presence);
+          view.presence = setTimeout(() => receive(JSON.stringify({kind:"absent", time:view.lastSeen})), 25000);
+        }
         if (f.kind === "typing") {
           clearTimeout(view.idle);
           view.idle = setTimeout(() => receive('{"kind":"idle"}'), 3000);
         }
-        if (f.kind === "ack" || f.kind === "error") {
-          clearTimeout(view.ack);
-          if (f.kind === "ack") view.pending = undefined;
+        if (f.kind === "ack" || f.kind === "history" || f.kind === "error") {
+          clearTimeout(view.timers.get(f.id));
+          view.timers.delete(f.id);
         }
+        if (f.limit) view.limit = f.limit;
         if (f.reset) view.after = "";
         if (f.messages?.length) view.after = f.messages.at(-1).seq;
         receive(data);
+        if (id && f.rooms?.length) {
+          const joined = view.joined;
+          view.joined = !id.startsWith("game-") && f.rooms[0].status === "open" && (f.rooms[0].participants?.length ?? 2) === 2;
+          if (view.joined && !joined) {
+            pulse();
+            clearTimeout(view.presence);
+            view.presence = setTimeout(() => receive(JSON.stringify({kind:"absent", time:view.lastSeen})), 13000);
+          }
+          if (!view.joined) {
+            clearTimeout(view.presence);
+            view.lastSeen = undefined;
+          }
+          view.unread = f.rooms[0].latest;
+          if (view.unread) requestAnimationFrame(() => requestAnimationFrame(mark));
+        }
       };
     } catch (error) {
-      if (view !== current) return;
-      if ([401, 403, 404, 405].includes(error.status)) {
-        leave();
+      if (!active()) return;
+      if ([400, 401, 403, 404, 405].includes(error.status)) {
+        leave(id);
         receive('{"kind":"denied"}');
       } else retry();
     }
@@ -84,8 +158,19 @@ export function connect(id, receive, created) {
   open();
 }
 
-export function command(kind, text) {
-  const view = current;
+export const messageID = () => crypto.randomUUID();
+
+export function jump(seq) {
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    const thread = document.querySelector('[data-ui="chat-thread"]');
+    if (!seq) return thread?.querySelector("textarea")?.focus();
+    thread?.querySelector('[data-seq="' + CSS.escape(seq) + '"]')?.scrollIntoView({block:"center"});
+  }));
+}
+
+export function command(kind, text, id, target) {
+  const inbox = ["request", "members", "threads", "accept", "decline"].includes(kind);
+  const view = connections.get(inbox ? "inbox" : "room");
   if (!view) return;
   if (kind === "typing") {
     if (Date.now() - view.lastPulse >= 1200 && view.socket?.readyState === WebSocket.OPEN) {
@@ -94,21 +179,124 @@ export function command(kind, text) {
     }
     return;
   }
-  // An uncertain send can be retried with its original deduplication key.
-  if (view.pending?.text !== text || view.pending?.kind !== kind) {
-    view.pending = { kind, id: crypto.randomUUID(), text };
+  if (inbox && kind !== "request") {
+    const active = () => connections.get("inbox") === view;
+    const run = async () => {
+      if (kind === "members") {
+        const response = await fetch(api + "members", {signal:AbortSignal.timeout(10000)});
+        if (!response.ok) throw response;
+        const members = await response.json();
+        if (active()) view.receive(JSON.stringify({kind:"members",id,members}));
+      } else if (kind === "threads") {
+        const data = await post("threads", {id, keys:JSON.parse(text)});
+        if (active()) view.created(data.room_id,true,id);
+      } else {
+        await post(encodeURIComponent(text) + "/" + kind, {});
+        if (!active()) return;
+        if (kind === "accept") view.created(text,true,id);
+        else view.receive(JSON.stringify({kind:"ack",id}));
+      }
+    };
+    run().catch(err => {
+      if (!active()) return;
+      const error = err.status === 429 ? "Please wait a minute and try again." :
+        err.status === 409 ? "This selection changed. Check your invitations or select people again." :
+        "Could not update chat. Please try again.";
+      view.receive(JSON.stringify({kind:"error",id,error}));
+    });
+    return;
   }
-  const { id } = view.pending;
   if (kind === "request") {
-    post("request", { id, name: text }).then(data => {
-      if (view === current) view.created(data.room_id, data.notified);
-    }).catch(() => {
-      if (view === current) view.receive('{"kind":"error","error":"Could not request a chat. Please try again."}');
+    if (view.request?.name !== text) view.request = { id, name:text };
+    post("request", view.request).then(data => {
+      view.request = undefined;
+      if (connections.get("inbox") === view) view.created(data.room_id, data.notified, id);
+    }).catch(err => {
+      const error = err.status === 429 ? "Too many chat requests. Try again in a minute." : "Could not request a chat. Please try again.";
+      if (connections.get("inbox") === view) view.receive(JSON.stringify({kind:"error",id,error}));
     });
     return;
   }
   if (view.socket?.readyState !== WebSocket.OPEN) return view.receive('{"kind":"offline"}');
-  view.socket.send(JSON.stringify(view.pending));
-  clearTimeout(view.ack);
-  view.ack = setTimeout(() => view.socket.close(), 10000);
+  view.socket.send(JSON.stringify({ kind, text, id, target }));
+  view.timers.set(id, setTimeout(() => view.socket.close(), 10000));
+}
+
+// A second interaction can arrive before Lustre has painted the first.
+// Only the newest focus request in the active room may move the keyboard.
+function focusAfterRender(room, focus) {
+  const view = connections.get("room");
+  if (!view || view.id !== room) return;
+  cancelAnimationFrame(view.focusFrame);
+  view.focusFrame = requestAnimationFrame(() => {
+    view.focusFrame = requestAnimationFrame(() => {
+      if (connections.get("room") === view) focus();
+    });
+  });
+}
+
+export function focusActions(room, seq, open) {
+  focusAfterRender(room, () => {
+    const trigger = document.getElementById("message-trigger-" + seq);
+    if (!trigger || trigger.getAttribute("aria-expanded") !== String(open)) return;
+    if (!open) {
+      if (document.activeElement === document.body) trigger.focus({preventScroll:true});
+      return;
+    }
+    const panel = document.getElementById("message-panel-" + seq);
+    if (!panel || panel.contains(document.activeElement)) return;
+    panel.scrollIntoView({block:"nearest"});
+    panel.focus({preventScroll:true});
+  });
+}
+
+export function focusComposer(room, latest) {
+  focusAfterRender(room, () => {
+    const thread = document.querySelector('[data-ui="chat-thread"]');
+    if (!thread) return;
+    const log = thread.querySelector('[role="log"]');
+    if (latest && log) log.scrollTop = 0;
+    const field = thread.querySelector('[data-ui="attachment-confirmation"], [data-ui="inline-form"] textarea');
+    if (field && !field.contains(document.activeElement)) field.focus({preventScroll:true});
+  });
+}
+
+// Only local JPEG/PNG selections up to the upload limit reach this preview.
+// Data URLs live with their model entry and require no object URL registry.
+export function inspectImage(file, done) {
+  const reader = new FileReader();
+  const fail = () => done("", "Could not open this image. Choose a JPEG or PNG.");
+  reader.onerror = fail;
+  reader.onload = async () => {
+    const image = new Image();
+    image.src = reader.result;
+    try {
+      await image.decode();
+    } catch {
+      return fail();
+    }
+    if (image.naturalWidth > 4096 || image.naturalHeight > 4096) {
+      return done("", "Choose an image up to 4096 × 4096 pixels.");
+    }
+    done(reader.result, "");
+  };
+  const type = /\.png$/i.test(file.name) ? "image/png" : "image/jpeg";
+  reader.readAsDataURL(file.slice(0, file.size, type));
+}
+
+export async function upload(room, id, file, done) {
+  const view = connections.get("room");
+  if (view?.id !== room) return;
+  let error = "Could not send this file. Please retry.";
+  try {
+    const query = new URLSearchParams({id, name:file.name});
+    const response = await fetch(api + encodeURIComponent(room) + "/file?" + query, {
+      method:"POST", headers:{"Content-Type":"application/octet-stream"},
+      body:file, signal:AbortSignal.any([view.controller.signal,AbortSignal.timeout(15000)])
+    });
+    if (response.ok) error = "";
+    if (response.status === 400) error = "Use a JPEG, PNG, PDF or text file. Images must fit within 4096 × 4096.";
+    if (response.status === 429) error = "Wait 30 seconds before sending another file.";
+  } catch { /* Leave the selection available for retry. */ }
+  if (connections.get("room") === view) done(error);
 }

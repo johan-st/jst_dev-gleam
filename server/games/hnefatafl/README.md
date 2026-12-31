@@ -1,8 +1,12 @@
 # Hnefatafl
 
-Sign in and open [Games](http://127.0.0.1:8081/games) to create a room or see your account’s invitations and rooms. Games that need your move or a rematch reply appear first.
+Open **Games** and choose **Start a game**. Choose a side and an opponent.
 
-Guests can join or spectate through a private link. After admission, save the room URL and open it in the original browser to resume. Guest seats never appear in the account list. To resume an older game you hosted as a guest, sign in using the original browser. A previous notification address never grants a seat.
+- **Share a player link** allows two unregistered guests to play, chat and rematch. Save the game URL in the original browser to resume a guest seat. A spectator link only grants viewing and game chat.
+- **Challenge jst** notifies the topic once the room exists. The first signed-in player who accepts the link takes the seat. The challenger can stay anonymous.
+- Signed-in members can reserve a seat for a public account. Account invitations and saved games appear in Games. Guest seats stay private to their original browser.
+
+Games created before guest hosting was enabled retain the original login checks. A notification address never grants a seat.
 
 ## Endpoint access
 
@@ -13,7 +17,7 @@ Paths are relative to `/api/games/hnefatafl/`. Permission names below omit the `
 | POST `session` | Establishes or migrates a browser cookie. Grants no room access. |
 | GET `mine` | Account with `live`. Only its own seats and incoming invitations. |
 | GET `members`, `members/live` | Account with `create` and `live`. Both lists show only eligible opponents whose **Public account** setting is on. |
-| POST `create` | Account with `create`. Addressing a member also requires `live`. |
+| POST `create` | Account with `create`. Addressing a member also requires `live`. Guest hosts need a browser seat, join, live and move grants, plus explicit `mode` of `link` or `challenge`. |
 | POST `{id}/invite`, `{id}/withdraw` | Signed-in host with `create`. Sending requires `live`. Withdrawal requires the sender and current invitation version. |
 | POST `{id}/accept`, `{id}/decline` | Addressed account with `join` and the current invitation version. |
 | POST `{id}/join` | `join` and a valid player link. A reservation blocks link claims. |
@@ -101,8 +105,8 @@ The existing config loader expects the NATS variables even in local mode. The lo
 - Chat and games share the HttpOnly guest cookie `jst_guest`. Login uses `jst_dev_who`. A signed-in player can prove an existing guest seat in that browser. Every protected operation still requires the account’s own grants.
 - The browser migrates `jst_chat` and `jst_hnefatafl` on first use of their respective paths. If the two secrets differ, the shared cookie retains the second proof for existing seats or conversations. An old `jst_watch` cookie is redeemed and expired when its room opens.
 - Spectator admission is a `SpectatorAdmitted` event in the existing game journal. A revocation drops all admissions in the same room transition. The gateway rechecks the live seat or admission before sending chat history, delivering an update and accepting a message.
-- The existing `CHAT` projection follows one subject per game room, `chat.game-<id>`. Game chat has no independent membership record. The private chat directory excludes these subjects and retains its two-person rule.
-- **Rollout**. Upgrade all readers before allowing new writes, or stop older instances during cutover. Older readers cannot replay the new spectator event and game chat subject. Keep a compatible reader available for rollback. No stream configuration change or Scion realm upgrade is needed for these additions.
+- The existing `CHAT` projection follows one subject per game room, `chat.game-<id>`. Game chat has no independent membership record. The private chat directory excludes these subjects.
+- **Rollout**. Upgrade all readers before allowing new writes, or stop older instances during cutover. Older services do not enforce the signed-in challenge policy or recognize new guest hosts. Keep a compatible reader available for rollback. No stream configuration change or Scion realm upgrade is needed for these additions.
 
 ## Checks
 
