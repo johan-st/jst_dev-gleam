@@ -31,6 +31,8 @@ type requestEvent struct {
 	log                                    *slog.Logger
 	start                                  time.Time
 	account, reason, mode, reference       string
+	sessionAction                          string
+	command                                []slog.Attr
 	browser                                *browserEvent
 	calls, failures, checks, denials       int
 	checksCanceled, checkErrors            int
@@ -158,14 +160,14 @@ func socketWrite(ctx context.Context, err error) error {
 	if e.sent == 1 {
 		e.firstFrame = time.Since(e.start)
 		// The close summary may be hours away. Record first delivery now.
-		e.emit("socket_first_frame", 101, 0, e.firstFrame)
+		e.emit(ctx, "socket_first_frame", 101, 0, e.firstFrame)
 	}
 	return nil
 }
 
 // emit runs with the event locked. Browser failures are separate from the
 // HTTP status of the report itself.
-func (e *requestEvent) emit(name string, status, bytes int, first time.Duration) {
+func (e *requestEvent) emit(ctx context.Context, name string, status int, bytes int64, first time.Duration) {
 	level, outcome := slog.LevelInfo, "ok"
 	switch {
 	case status >= 500 || e.reason == "panic":
@@ -177,46 +179,62 @@ func (e *requestEvent) emit(name string, status, bytes int, first time.Duration)
 	case e.reason != "" || e.frameErrors > 0:
 		level, outcome = slog.LevelWarn, "interrupted"
 	}
-	fields := []any{"status", status, "outcome", outcome, "duration_ms", time.Since(e.start).Milliseconds()}
+	// Shared fields are fixed codes, timings, counts or verified identifiers.
+	fields := []slog.Attr{slog.String("outcome", outcome)}
 	if e.account != "" {
-		fields = append(fields, "account_id", e.account)
+		fields = append(fields, slog.String("account_id", e.account))
 	}
 	if e.reason != "" {
-		fields = append(fields, "reason", e.reason)
+		fields = append(fields, slog.String("reason", e.reason))
 	}
 	if e.mode != "" {
-		fields = append(fields, "mode", e.mode)
+		fields = append(fields, slog.String("mode", e.mode))
+	}
+	if e.sessionAction != "" {
+		fields = append(fields, slog.String("session.action", e.sessionAction))
 	}
 	if e.reference != "" {
-		fields = append(fields, "ref", e.reference)
+		fields = append(fields, slog.String("ref", e.reference))
 	}
-	if e.browser != nil {
-		name = "browser"
-		fields = append(fields, "client", e.browser)
-	}
-	if status == http.StatusSwitchingProtocols {
-		fields = append(fields, "frames_out", e.sent, "frames_in", e.received, "frame_errors", e.frameErrors, "close_code", e.closeCode)
-		if e.sent > 0 {
-			fields = append(fields, "first_frame_ms", e.firstFrame.Milliseconds())
-		}
-	} else {
-		fields = append(fields, "response_bytes", bytes, "first_byte_ms", first.Milliseconds())
-	}
+	fields = append(fields, e.command...)
 	if e.checks > 0 {
-		fields = append(fields, "access_checks", e.checks, "access_ms", e.checkTime.Milliseconds(),
-			"access_canceled", e.checksCanceled, "access_denied", e.denials, "access_errors", e.checkErrors)
+		fields = append(fields, slog.Int("access_checks", e.checks), slog.Int64("access_ms", e.checkTime.Milliseconds()),
+			slog.Int("access_canceled", e.checksCanceled), slog.Int("access_denied", e.denials), slog.Int("access_errors", e.checkErrors))
 		if e.checkFailure != "" {
-			fields = append(fields, "access_failure", e.checkFailure)
+			fields = append(fields, slog.String("access_failure", e.checkFailure))
 		}
 	}
 	if e.calls > 0 {
-		fields = append(fields, "nats_calls", e.calls, "nats_errors", e.failures, "nats_ms", e.callTime.Milliseconds(),
-			"slowest_service", e.service, "slowest_ms", e.slowest.Milliseconds())
+		fields = append(fields, slog.Int("nats_calls", e.calls), slog.Int("nats_errors", e.failures), slog.Int64("nats_ms", e.callTime.Milliseconds()))
 		if e.serviceFailure != "" {
-			fields = append(fields, "nats_failure", e.serviceFailure)
+			fields = append(fields, slog.String("nats_failure", e.serviceFailure))
 		}
 	}
-	e.log.Log(context.Background(), level, name, fields...)
+	if status != http.StatusSwitchingProtocols {
+		fields = append(fields, slog.Int64("first_byte_ms", first.Milliseconds()))
+		tracing.HTTPAttrs(ctx, fields...)
+	}
+	fields = append(fields, slog.Int("status", status), slog.Int64("duration_ms", time.Since(e.start).Milliseconds()))
+	if b := e.browser; b != nil {
+		name = "browser"
+		fields = append(fields, slog.Any("client", b))
+		tracing.HTTPAttrs(ctx, slog.String("client.event", b.Event), slog.String("client.source", b.Source),
+			slog.Int("client.elapsed_ms", b.Elapsed), slog.Int("client.retries", b.Retries),
+			slog.Bool("client.online", b.Online), slog.Bool("client.hidden", b.Hidden))
+	}
+	if status == http.StatusSwitchingProtocols {
+		fields = append(fields, slog.Int("frames_out", e.sent), slog.Int("frames_in", e.received),
+			slog.Int("frame_errors", e.frameErrors), slog.Int("close_code", e.closeCode))
+		if e.sent > 0 {
+			fields = append(fields, slog.Int64("first_frame_ms", e.firstFrame.Milliseconds()))
+		}
+	} else {
+		fields = append(fields, slog.Int64("response_bytes", bytes))
+	}
+	if e.calls > 0 {
+		fields = append(fields, slog.String("slowest_service", e.service), slog.Int64("slowest_ms", e.slowest.Milliseconds()))
+	}
+	e.log.LogAttrs(ctx, level, name, fields...)
 }
 
 func requestEvents(log *slog.Logger, mux *http.ServeMux, next http.Handler) http.Handler {
@@ -224,7 +242,7 @@ func requestEvents(log *slog.Logger, mux *http.ServeMux, next http.Handler) http
 		_, pattern := mux.Handler(r)
 		e := newRequestEvent(log, w, r, pattern)
 		ctx := tracing.ObserveRequests(context.WithValue(r.Context(), eventKey{}, e), e.call)
-		out := &eventWriter{ResponseWriter: w, start: e.start}
+		out := &eventWriter{ResponseWriter: w, start: e.start, method: r.Method}
 		// Suppress the hot health probe, static assets and dashboard polls
 		// on success, while retaining failures for those routes.
 		quiet := pattern == "GET /" && r.URL.Path == "/" || pattern == "GET /static/" ||
@@ -238,12 +256,6 @@ func requestEvents(log *slog.Logger, mux *http.ServeMux, next http.Handler) http
 // path constructed from the input URL, which must never enter a log.
 func newRequestEvent(log *slog.Logger, w http.ResponseWriter, r *http.Request, pattern string) *requestEvent {
 	start := time.Now()
-	method := r.Method
-	switch method {
-	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions:
-	default:
-		method = "OTHER"
-	}
 	_, route, ok := strings.Cut(pattern, " ")
 	if !ok || strings.HasPrefix(pattern, "/") {
 		route = "unmatched"
@@ -258,7 +270,18 @@ func newRequestEvent(log *slog.Logger, w http.ResponseWriter, r *http.Request, p
 	case v.guest != "":
 		actor = "guest"
 	}
-	requestLog := log.With("request_id", rand.Text()[:16], "method", method, "route", route, "actor", actor)
+	requestID := rand.Text()[:16]
+	tracing.HTTPAttrs(r.Context(), slog.String("request_id", requestID), slog.String("actor", actor))
+	requestLog := log.With("request_id", requestID, "method", tracing.HTTPMethod(r.Method), "route", route, "actor", actor)
+	if protocol := tracing.HTTPProtocol(r.Proto); protocol != "" {
+		requestLog = requestLog.With("protocol_version", protocol)
+	}
+	if r.ContentLength >= 0 {
+		requestLog = requestLog.With("request_bytes", r.ContentLength)
+	}
+	if media := tracing.HTTPMediaType(r.Header.Get("Content-Type")); media != "" {
+		requestLog = requestLog.With("request_content_type", media)
+	}
 	if route == "/" {
 		segment, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 		requestLog = requestLog.With("page", pageName(segment))
@@ -274,6 +297,7 @@ func newRequestEvent(log *slog.Logger, w http.ResponseWriter, r *http.Request, p
 	}
 	if id, err := uuid.Parse(attempt); err == nil && id.Version() == 4 && id.Variant() == uuid.RFC4122 && attempt == id.String() {
 		requestLog = requestLog.With("attempt", id.String())
+		tracing.HTTPAttrs(r.Context(), slog.String("attempt", id.String()))
 	}
 	return &requestEvent{start: start, log: requestLog, account: v.account}
 }
@@ -317,7 +341,12 @@ func (e *requestEvent) finish(ctx context.Context, out *eventWriter, quiet bool)
 			e.reason = "canceled"
 		}
 	}
-	e.emit(name, out.status, out.bytes, out.first)
+	if name == "http_request" {
+		if media := tracing.HTTPMediaType(out.Header().Get("Content-Type")); media != "" {
+			e.log = e.log.With("response_content_type", media)
+		}
+	}
+	e.emit(ctx, name, out.status, tracing.HTTPResponseSize(out.method, out.status, out.bytes), out.first)
 	if failure != nil {
 		panic(http.ErrAbortHandler)
 	}
@@ -325,10 +354,12 @@ func (e *requestEvent) finish(ctx context.Context, out *eventWriter, quiet bool)
 
 type eventWriter struct {
 	http.ResponseWriter
-	start         time.Time
-	first         time.Duration
-	status, bytes int
-	failed        bool
+	start  time.Time
+	first  time.Duration
+	method string
+	status int
+	bytes  int64
+	failed bool
 }
 
 func (w *eventWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -345,7 +376,7 @@ func (w *eventWriter) Write(data []byte) (int, error) {
 		w.status, w.first = http.StatusOK, time.Since(w.start)
 	}
 	n, err := w.ResponseWriter.Write(data)
-	w.bytes += n
+	w.bytes += int64(n)
 	w.failed = w.failed || err != nil
 	return n, err
 }

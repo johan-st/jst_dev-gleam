@@ -12,12 +12,13 @@ $events = @($records | ForEach-Object {
         $_.message | ConvertFrom-Json -AsHashtable -ErrorAction SilentlyContinue
     }
 })
-$events | Where-Object account_id -eq $account | Select-Object time, route, attempt, outcome, reason
+$events | Where-Object account_id -eq $account | Select-Object time, deploy_version, route, attempt, outcome, reason
 $events | Where-Object attempt -eq $attempt | Sort-Object time | ConvertTo-Json -Depth 4
 ```
 
 | Evidence in the same attempt | What it tells you |
 | --- | --- |
+| `http_request` for `POST /api/games/hnefatafl/session` | `session.action` shows whether the guest session was issued, reused or migrated from a legacy cookie. The browser sends `{}`. A 204 confirms the response. A later `actor=guest` confirms the browser returned the cookie. |
 | `http_request` for `POST /api/games/hnefatafl/{id}/accept` | Check the HTTP status, reason, access checks and NATS timing. A 200 confirms the server accepted the player. |
 | `browser` with `client.event=accept_unconfirmed` | The browser lost a usable reply. The private Games feed may have already confirmed the seat. The client requests a fresh snapshot if confirmation is still pending. |
 | `accept_check_timeout` | The private feed did not confirm the seat in four seconds. Check the matching `/mine` socket for a first frame, close or access denial. |
@@ -30,6 +31,10 @@ $events | Where-Object attempt -eq $attempt | Sort-Object time | ConvertTo-Json 
 Compare server acceptances with subsequent `game_ready` events. Investigate sustained gaps alongside lock, admission, socket and decode failures. Reports may arrive out of order. An offline, suspended or closed tab may never report. Each tab sends up to 12 reports per minute. The server validates a 512-byte schema and rate-limits reports in memory.
 
 ## Other operations
+
+The production image sets `JST_DEPLOY_VERSION` to its Git release tag. The same value appears as `deploy_version` in JSON events and legacy log lines, and as `service.version` in [Phos](../phos/README.md). Forwarded logs keep the originating version. Untagged images use a short image digest when available. Missing deployment metadata appears as `unknown`, and local builds without Fly metadata show `development`.
+
+The request summary includes `request_bytes` when the declared length is known and `request_content_type` for recognized media types. For game commands, compare `game.invite_version`, `game.round`, `game.expected_move` or `game.rematch_version` with the rejection reason to diagnose stale actions.
 
 The app writes JSON events to the originating machine's stdout. A request summary includes the registered route, method, actor at entry, status, duration, first byte, bytes written and request ID. When available, `trace_id` links to Phos. Access and NATS counts and durations are totals, which can overlap. A service rejection and a transport timeout have different codes. Successful root probes, static assets and dashboard proxy polls are omitted.
 

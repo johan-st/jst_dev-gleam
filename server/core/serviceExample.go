@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math/big"
 	"time"
+
+	"jst_dev/server/jst_log"
 )
 
 type ExampleService struct {
@@ -13,12 +15,12 @@ type ExampleService struct {
 }
 
 func New(idx int) (*ExampleService, error) {
-	fmt.Printf("ExampleService %d created\n", idx)
+	jst_log.Events.Info("example_created", "index", idx)
 	return &ExampleService{name: fmt.Sprintf("ExampleService %d", idx)}, nil
 }
 
 func (s *ExampleService) Run(ctx context.Context) error {
-	fmt.Printf("%s started\n", s.name)
+	jst_log.Events.Info("example_started", "service", s.name)
 
 	// Wait for context cancellation
 	<-ctx.Done()
@@ -30,7 +32,7 @@ func (s *ExampleService) Run(ctx context.Context) error {
 		return fmt.Errorf("%s stopped: FAIL", s.name)
 	}
 
-	fmt.Printf("%s stopped: OK\n", s.name)
+	jst_log.Events.Info("example_stopped", "service", s.name)
 	return nil
 }
 

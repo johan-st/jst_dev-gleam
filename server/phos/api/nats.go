@@ -57,7 +57,7 @@ func RequestWithContext(ctx context.Context, nc *nats.Conn, subject string, data
 }
 
 func request(ctx context.Context, subject string, data []byte, send func(*nats.Msg) (*nats.Msg, error)) (*nats.Msg, error) {
-	ctx, span := phos.NewSpan(ctx, subject, phos.WithKind(phos.Client))
+	ctx, span := newSpan(ctx, subject, phos.Client)
 	msg := nats.NewMsg(subject)
 	msg.Data = data
 	msg.Header.Set(phos.TraceParentHeader, traceparent(ctx))
@@ -86,7 +86,7 @@ func Handler(ctx context.Context, next micro.Handler) micro.Handler {
 			next.Handle(req)
 			return
 		}
-		child, span := phos.NewSpan(remote(ctx, parent), req.Subject(), phos.WithKind(phos.Consumer))
+		child, span := newSpan(remote(ctx, parent), req.Subject(), phos.Consumer)
 		traced := &tracedRequest{Request: req, ctx: child}
 		defer func() { finish(span, !traced.success) }()
 		next.Handle(traced)

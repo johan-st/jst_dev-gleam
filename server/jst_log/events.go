@@ -15,9 +15,14 @@ import (
 
 // Events writes each structured event on the originating machine only.
 // The shared NATS log subjects would print it once on every running machine.
-var Events = slog.New(slog.NewJSONHandler(os.Stdout, nil)).With(
-	"app", os.Getenv("FLY_APP_NAME"), "region", os.Getenv("FLY_REGION"), "machine", os.Getenv("FLY_MACHINE_ID"),
-)
+var Events = eventLogger(os.Stdout)
+
+func eventLogger(out io.Writer) *slog.Logger {
+	return slog.New(slog.NewJSONHandler(out, nil)).With(
+		"app", os.Getenv("FLY_APP_NAME"), "region", os.Getenv("FLY_REGION"), "machine", os.Getenv("FLY_MACHINE_ID"),
+		"deploy_version", Version(),
+	)
+}
 
 // ErrorCode classifies failures without formatting text supplied by a client,
 // remote service or transport. Error strings can contain credentials and URLs.

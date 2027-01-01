@@ -143,8 +143,11 @@ func (s *Service) start(ctx context.Context, req micro.Request, endSubject strin
 		return
 	}
 	ctx, span := phos.NewSpan(phos.WithExporter(ctx, s), in.Name)
+	span.Attrs(slog.String("service.version", jst_log.Version()))
 	for key, value := range in.Attrs {
-		span.Attrs(slog.String(key, value))
+		if key != "service.version" {
+			span.Attrs(slog.String(key, value))
+		}
 	}
 	headers := phos.MapCarrier{}
 	phos.InjectTraceContext(ctx, headers)

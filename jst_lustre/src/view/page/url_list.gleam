@@ -10,6 +10,7 @@ import lustre/element/html
 
 import routes
 import session
+import sync
 import utils/mouse
 import utils/short_url.{type ShortUrl}
 import view/ui
@@ -17,6 +18,7 @@ import view/ui
 pub type Callbacks(msg) {
   Callbacks(
     auth: session.Session,
+    state: sync.SyncState,
     copy_clicked: fn(String) -> msg,
     toggle_active_clicked: fn(String, Bool) -> msg,
     toggle_expanded: fn(String) -> msg,
@@ -40,14 +42,31 @@ pub fn list(
         False -> compact_url_card(copy_feedback, cbs, url)
       }
     })
-  ui.card_with_title("urls", "URLs", [
+  ui.card_with_title("urls", "Short links", [
+    sync_notice(cbs.state),
     html.ul([attr.class("space-y-2"), attr.role("list")], items),
     show_confirmation(urls, cbs, delete_confirmation),
   ])
 }
 
+fn sync_notice(state: sync.SyncState) -> Element(msg) {
+  case state {
+    sync.InSync -> element.none()
+    sync.KVError(_) ->
+      html.div([attr.role("alert")], [
+        ui.notice(
+          "Live updates stopped. These links may be out of date. Reload to reconnect.",
+          ui.ColorOrange,
+          False,
+          None,
+        ),
+      ])
+    _ -> ui.help_text("Updating short links…")
+  }
+}
+
 fn allowed(cbs: Callbacks(msg), url: ShortUrl, key: String) -> Bool {
-  session.allowed(cbs.auth, url.created_by, key)
+  cbs.state == sync.InSync && session.allowed(cbs.auth, url.created_by, key)
 }
 
 fn can_toggle(cbs: Callbacks(msg), url: ShortUrl) -> Bool {
@@ -267,7 +286,7 @@ fn link_actions(
     ui.button_on_click(
       case copy_feedback == Some(url.short_code) {
         True -> "Copied!"
-        False -> "Copy URL"
+        False -> "Copy link"
       },
       ui.ColorTeal,
       ui.ButtonStateNormal,
@@ -307,14 +326,15 @@ pub fn details(
   confirmation: Option(#(String, msg)),
 ) -> List(Element(msg)) {
   [
-    ui.page_title("URL Info", "url-info"),
+    ui.page_title("Short link", "url-info"),
     ui.button_link(
-      "Back to URLs",
+      "Back to short links",
       routes.to_string(routes.UrlShortIndex),
       ui.ColorTeal,
       False,
     ),
-    ui.card_with_title("url-details", "URL Details", [
+    ui.card_with_title("url-details", "Link details", [
+      sync_notice(cbs.state),
       ui.content_container([
         ui.help_text("Short code · " <> url.short_code),
         ui.help_text("Target URL · " <> url.target_url),
@@ -333,7 +353,7 @@ pub fn details(
           False, True -> ui.status_badge("Active", ui.ColorGreen)
           False, False -> ui.status_badge("Inactive", ui.ColorRed)
         },
-        link_actions(url, cbs, copy_feedback, "Delete URL"),
+        link_actions(url, cbs, copy_feedback, "Delete link"),
       ]),
     ]),
     show_confirmation([url], cbs, confirmation),
@@ -365,15 +385,13 @@ fn delete_confirmation_modal(url: ShortUrl, cbs: Callbacks(msg)) -> Element(msg)
   html.div([], [
     ui.modal_backdrop(cbs.delete_cancel_clicked()),
     ui.modal(
-      "Delete Short URL",
+      "Delete u.jst.dev/" <> url_to_delete <> "?",
       [
-        html.p([attr.class("text-zinc-300")], [
-          html.text("Are you sure you want to delete the short URL "),
-          html.span([attr.class("font-mono text-pink-400")], [
-            html.text("u.jst.dev/" <> url_to_delete),
-          ]),
-          html.text("? This action cannot be undone."),
-        ]),
+        ui.help_text("This can’t be undone. Someone else could reuse this code to redirect anyone who follows the old link."),
+        case session.subject(cbs.auth) == Some(url.created_by) && url.is_active && can_toggle(cbs, url) {
+          True -> ui.help_text("Deactivate the link to keep the code.")
+          False -> element.none()
+        },
       ],
       [
         ui.button_on_click(

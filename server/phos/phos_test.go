@@ -73,7 +73,7 @@ func TestPhosOverNATS(t *testing.T) {
 	start := func(name, parent string) phosAPI.StartResponse {
 		t.Helper()
 		var result phosAPI.StartResponse
-		body := call(t, nc, phosAPI.StartSubject, phosAPI.StartRequest{Name: name, Traceparent: parent}, "")
+		body := call(t, nc, phosAPI.StartSubject, phosAPI.StartRequest{Name: name, Traceparent: parent, Attrs: map[string]string{"service.version": "spoofed"}}, "")
 		if err := json.Unmarshal(body, &result); err != nil {
 			t.Fatal(err)
 		}
@@ -100,10 +100,14 @@ func TestPhosOverNATS(t *testing.T) {
 		TraceID  string `json:"trace_id"`
 		Failed   bool
 		Name     string
+		Attrs    []struct{ Key, Value string }
 	}
 	if err := json.Unmarshal(reply, &span); err != nil || !span.Failed || span.Name != "child" ||
 		span.ParentID != parent.Parent || span.TraceID != parent.TraceID {
 		t.Fatalf("unexpected child: %s (%v)", reply, err)
+	}
+	if len(span.Attrs) != 1 || span.Attrs[0].Key != "service.version" || span.Attrs[0].Value != jst_log.Version() {
+		t.Fatal("manual span version missing or overridden")
 	}
 	call(t, nc, child.EndSubject, end, "404")
 	call(t, nc, phosAPI.StartSubject, phosAPI.StartRequest{Name: "bad", Traceparent: "invalid"}, "400")

@@ -147,7 +147,7 @@ func (l *Logger) log(level Level, msg string, args ...any) {
 	}
 
 	if l.nc == nil {
-		fmt.Printf("[local] %s\n", msg)
+		fmt.Printf("[local] deploy_version=%s %s\n", Version(), msg)
 		l.mu.Lock()
 		l.queue = append(l.queue, LogMessage{level, msg})
 		l.mu.Unlock()
@@ -159,10 +159,11 @@ func (l *Logger) log(level Level, msg string, args ...any) {
 
 	// Create headers
 	headers := nats.Header{
-		"level":       []string{levelStr},
-		"timestamp":   []string{unixMicro},
-		"app":         []string{l.appName},
-		"breadcrumbs": []string{strings.Join(l.breadcrumbs, ".")},
+		"level":          []string{levelStr},
+		"timestamp":      []string{unixMicro},
+		"app":            []string{l.appName},
+		"deploy_version": []string{Version()},
+		"breadcrumbs":    []string{strings.Join(l.breadcrumbs, ".")},
 	}
 
 	// Create message with headers
@@ -172,7 +173,7 @@ func (l *Logger) log(level Level, msg string, args ...any) {
 
 	// Publish the message
 	if err := l.nc.PublishMsg(m); err != nil {
-		fmt.Printf("[local log, nats error] %s\n", msg)
+		fmt.Printf("[local log, nats error] deploy_version=%s %s\n", Version(), msg)
 	}
 }
 

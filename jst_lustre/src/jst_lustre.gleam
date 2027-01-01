@@ -1090,28 +1090,33 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     ShortUrlCreateResponse(result) -> {
       case result {
         Ok(short_url) -> {
+          // A create-only grant returns the new code but does not grant list
+          // or detail access. Keep the receipt independent of the live feed.
+          let kv = model.short_url_kv
+          let readable =
+            session.allowed(model.session, short_url.created_by, "url.read")
           #(
             Model(
               ..model,
-              short_url_save: Saved("Short URL created."),
+              short_url_save: Saved(short_url.short_code),
               short_url_form_short_code: "",
               short_url_form_target_url: "",
-              short_url_kv: model.short_url_kv
-                |> sync.kv_set_data(dict.insert(
-                  model.short_url_kv.data,
-                  short_url.id,
-                  short_url,
-                )),
+              short_url_kv: case readable {
+                True ->
+                  sync.kv_set_data(
+                    kv,
+                    dict.insert(kv.data, short_url.id, short_url),
+                  )
+                False -> kv
+              },
             ),
             effect.none(),
           )
         }
-        Error(_) -> #(
+        Error(err) -> #(
           Model(
             ..model,
-            short_url_save: SaveFailed(
-              "Unable to create this link. Check the URL and short code.",
-            ),
+            short_url_save: SaveFailed(url_index.creation_error(err)),
           ),
           effect.none(),
         )
@@ -1176,8 +1181,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       )
     }
     ShortUrlCopyClicked(short_code) -> {
-      let url = "u.jst.dev/" <> short_code
-      clipboard_copy(url)
+      clipboard_copy(url_index.public_link(short_code))
       #(
         Model(..model, copy_feedback: Some(short_code)),
         effect.from(fn(dispatch) {
@@ -2269,26 +2273,40 @@ fn page_content(page: page.Page, model: Model) -> List(Element(Msg)) {
     }
     page.PageAbout -> about.view()
     page.PageUrlShortIndex(kv_url) ->
-      url_index.view(
-        kv_url:,
-        create_form: view_url_form(model),
-        callbacks: url_actions(model.session),
-        expanded_urls: model.expanded_urls,
-        delete_confirmation: model.delete_confirmation,
-        copy_feedback: model.copy_feedback,
-      )
+      case model.session {
+        session.Pending -> view_loading()
+        session.Unauthenticated -> [
+          ui.sign_in_required(
+            "create and manage short links here",
+            LoginFormToggled,
+          ),
+        ]
+        _ ->
+          url_index.view(
+            kv_url:,
+            create_form: view_url_form(model),
+            callbacks: url_actions(model),
+            expanded_urls: model.expanded_urls,
+            delete_confirmation: model.delete_confirmation,
+            copy_feedback: model.copy_feedback,
+          )
+      }
     page.PageUrlShortInfo(short, _) ->
       url_list.details(
         short,
-        url_actions(model.session),
+        url_actions(model),
         model.copy_feedback,
         model.delete_confirmation,
       )
       |> list.append([
-        element.map(
-          tools.destination(model.tools, model.session, short),
-          ToolMsg,
-        ),
+        case model.short_url_kv.state {
+          sync.InSync ->
+            element.map(
+              tools.destination(model.tools, model.session, short),
+              ToolMsg,
+            )
+          _ -> element.none()
+        },
       ])
     page.PageDjotDemo(_) -> view_djot_demo(model.djot_demo_content)
     page.PageUiComponents -> view_ui_components(model.samples)
@@ -3293,7 +3311,7 @@ fn view_url_form(model: Model) -> Element(Msg) {
         _, True -> ui.ButtonStateNormal
         _, False -> ui.ButtonStateDisabled
       }
-      ui.card_with_title("create-url", "Create short URL", [
+      ui.card_with_title("create-url", "Create a short link", [
         ui.action_form(ShortUrlCreateClicked, [
           element.map(
             tools.owner_field(model.tools, model.session, "url.create"),
@@ -3312,7 +3330,7 @@ fn view_url_form(model: Model) -> Element(Msg) {
             ShortUrlFormTargetUrlUpdated,
           ),
           ui.form_input(
-            "Short code",
+            "Short code (optional)",
             code,
             "Leave blank to generate one",
             "text",
@@ -3320,9 +3338,24 @@ fn view_url_form(model: Model) -> Element(Msg) {
             None,
             ShortUrlFormShortCodeUpdated,
           ),
+          ui.help_text(
+            "Enter notes for u.jst.dev/notes, or leave this blank to generate a code.",
+          ),
           ui.submit("Create link", ui.ColorTeal, state),
         ]),
-        save_feedback(model.short_url_save),
+        case model.short_url_save {
+          Saved(code) ->
+            element.fragment([
+              save_feedback(Saved("Short link created.")),
+              ui.copy_field(
+                "Short link",
+                url_index.public_link(code),
+                model.copy_feedback == Some(code),
+                ShortUrlCopyClicked(code),
+              ),
+            ])
+          status -> save_feedback(status)
+        },
       ])
     }
     _ -> element.none()
@@ -3622,9 +3655,10 @@ fn view_expanded_url_card(model: Model, url: ShortUrl) -> Element(Msg) {
   )
 }
 
-fn url_actions(auth: Session) -> url_list.Callbacks(Msg) {
+fn url_actions(model: Model) -> url_list.Callbacks(Msg) {
   url_list.Callbacks(
-    auth,
+    model.session,
+    model.short_url_kv.state,
     ShortUrlCopyClicked,
     ShortUrlToggleActiveClicked,
     ShortUrlToggleExpanded,

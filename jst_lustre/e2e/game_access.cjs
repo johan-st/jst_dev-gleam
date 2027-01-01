@@ -425,6 +425,79 @@ async function memberJoinRecovery(browser, admin) {
   console.log("PASS a silent board after refresh reconnects automatically");
 }
 
+async function shortLinkCreation(browser, admin, alice) {
+  const role = "Link creator";
+  await adminChange(admin, { op: "role", role, act: "url.create" });
+  await adminChange(admin, { op: "assign", id: alice, role });
+  const p = await browser.newPage({ baseURL, viewport: { width: 390, height: 844 } });
+  p.setDefaultTimeout(7500);
+  // Keep the test clipboard inside the disposable page.
+  await p.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: async text => { window.copiedLink = text; } },
+    });
+  });
+  await p.goto("/url");
+  assert.equal(await login(p, "alice"), alice);
+  const target = p.getByPlaceholder("https://example.com", { exact: true });
+  const result = p.getByRole("textbox", { name: "Short link", exact: true });
+  await target.fill("https://example.test/receipt");
+  const created = p.waitForResponse(r => new URL(r.url()).pathname === "/api/url" && r.request().method() === "POST");
+  await button(p, "Create link").click();
+  const response = await created;
+  assert.equal(response.status(), 201);
+  const { id, shortCode } = await response.json();
+  assert.ok(shortCode);
+  await visible(p, "Short link created.");
+  assert.equal(await result.inputValue(), "https://u.jst.dev/" + shortCode);
+  await button(p, "Copy short link").press("Enter");
+  await visible(p, "Copied ✓");
+  assert.equal(await p.evaluate(() => window.copiedLink), await result.inputValue());
+  assert.equal(await p.getByRole("heading", { name: "Short links", level: 3 }).count(), 0);
+  assert.equal(await p.getByTitle("Click to copy short URL").count(), 0);
+  await call(p, "/api/url/" + id, {}, 403);
+  await p.setViewportSize({ width: 1280, height: 900 });
+  assert.equal(await result.inputValue(), "https://u.jst.dev/" + shortCode);
+  await p.locator("nav button").first().click();
+  await button(p, "Logout").click();
+  await visible(p, "Sign in to create and manage short links here.");
+  await login(p, "alice");
+  await target.waitFor();
+  await result.waitFor({ state: "detached" });
+  await p.close();
+  console.log("PASS create-only short link receipt, keyboard copy, no list or detail access, cleared on logout");
+
+  const reader = await admin.newPage();
+  reader.setDefaultTimeout(7500);
+  let update;
+  await reader.routeWebSocket(url => url.pathname === "/ws", socket => {
+    socket.connectToServer();
+    update = data => socket.send(JSON.stringify({ op: "kv_msg", target: "url_short", data }));
+  });
+  await reader.goto("/url");
+  const suspend = button(reader, "Suspend " + shortCode);
+  await suspend.waitFor();
+  await reader.getByText("https://example.test/receipt", { exact: false }).first().click();
+  await button(reader, "Delete").waitFor();
+  update({ op: "error", rev: 0, error: "private upstream error" });
+  await visible(reader, "Live updates stopped.");
+  await absent(reader, "private upstream error");
+  await button(reader, "Copy link").waitFor();
+  assert.equal(await suspend.count(), 0);
+  assert.equal(await button(reader, "Delete").count(), 0);
+  await reader.setViewportSize({ width: 390, height: 844 });
+  await reader.getByRole("link", { name: "Link details" }).click();
+  await visible(reader, "Live updates stopped.");
+  assert.equal(await button(reader, "Delete link").count(), 0);
+  assert.equal(await button(reader, "Update destination").count(), 0);
+  update({ op: "in_sync", rev: 1 });
+  await button(reader, "Delete link").waitFor();
+  await button(reader, "Update destination").waitFor();
+  await absent(reader, "Live updates stopped.");
+  await reader.close();
+  console.log("PASS cached links stay readable with a warning until the list and details recover");
+}
+
 async function run(browser) {
   const admin = await browser.newContext({ baseURL });
   await registerMembers(browser, admin);
@@ -582,6 +655,7 @@ async function run(browser) {
   assert.deepEqual(errors, []);
   console.log("PASS live role revocation, cached game/chat cleared, reads and writes denied after refresh");
   await memberJoinRecovery(browser, admin);
+  await shortLinkCreation(browser, admin, alice);
 }
 
 (async () => {

@@ -115,7 +115,7 @@ func TestPhosHTTPToNATS(t *testing.T) {
 			Failed         bool
 			Attrs          []struct {
 				Key   string
-				Value int
+				Value any
 			}
 		}
 		got := map[string]span{}
@@ -138,8 +138,28 @@ func TestPhosHTTPToNATS(t *testing.T) {
 		if root.Name != tc.pattern || client.Name != subject || consumer.Name != subject || root.ID != client.ParentID || client.ID != consumer.ParentID {
 			t.Fatalf("broken trace chain: %+v", got)
 		}
-		if len(root.Attrs) != 1 || root.Attrs[0].Key != "http.response.status_code" || root.Attrs[0].Value != tc.status {
-			t.Fatalf("incorrect status: %+v", root)
+		attrs := map[string]any{}
+		for kind, s := range got {
+			fields := map[string]any{}
+			for _, a := range s.Attrs {
+				fields[a.Key] = a.Value
+			}
+			if fields["service.version"] != jst_log.Version() {
+				t.Fatalf("missing release on %s span: %+v", kind, fields)
+			}
+			if kind == "server" {
+				attrs = fields
+			}
+		}
+		_, route, _ := strings.Cut(tc.pattern, " ")
+		for key, want := range map[string]any{
+			"http.request.method": r.Method, "http.route": route, "http.response.status_code": float64(tc.status),
+			"http.request.body.size": float64(r.ContentLength), "http.response.body.size": float64(w.Body.Len()),
+			"actor": "anonymous", "account_id": nil, "nats_calls": 1.0, "network.protocol.version": "1.1",
+		} {
+			if attrs[key] != want {
+				t.Errorf("%s = %v, want %v", key, attrs[key], want)
+			}
 		}
 		if tc.status == 201 {
 			if id != traceID || root.ParentID != parentID || root.Failed || client.Failed || consumer.Failed {

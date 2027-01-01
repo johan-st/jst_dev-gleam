@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"mime"
 	"net/http"
 	"slices"
@@ -60,6 +61,30 @@ type gameCommand struct {
 	Action         string     `json:"action"`
 	RematchVersion int        `json:"rematch_version"`
 	rules.Move
+}
+
+// Record only the optimistic concurrency counters relevant to this operation.
+// In particular, never attach the command, a link token or a member selector.
+func (input gameCommand) counters(op string) []slog.Attr {
+	var fields []slog.Attr
+	add := func(key string, value int) {
+		if value >= 0 && value <= 1_000_000 {
+			fields = append(fields, slog.Int(key, value))
+		}
+	}
+	switch op {
+	case api.Accept, api.Decline, api.Withdraw, api.Invite:
+		add("game.invite_version", input.InviteVersion)
+	case api.Move:
+		add("game.round", input.Round)
+		if input.ExpectedMove != nil {
+			add("game.expected_move", *input.ExpectedMove)
+		}
+	case api.Rematch:
+		add("game.round", input.Round)
+		add("game.rematch_version", input.RematchVersion)
+	}
+	return fields
 }
 
 // One NATS subscription per gateway. A delivery receipt must never displace
@@ -288,6 +313,9 @@ func (b gameBoundary) post(op string) http.HandlerFunc {
 			return
 		}
 		event := eventFor(r.Context())
+		if event != nil {
+			event.command = input.counters(op)
+		}
 		if event != nil && op == api.Create {
 			switch {
 			case input.Computer:

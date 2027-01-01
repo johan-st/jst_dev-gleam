@@ -19,8 +19,8 @@ streams at token expiry. Dashboard requests do not create traces.
 - `managed` runs the pinned Phos CLI from the Docker image on
   `127.0.0.1:9094`. Each Machine subscribes to `phos.spans.*` on its
   tracing connection. It accepts automatic spans tagged with its own
-  `FLY_APP_NAME` and passes only span names, IDs, timings, kinds,
-  failure flags, service name and HTTP status to Phos. Manual spans stay
+  `FLY_APP_NAME` and passes span names, IDs, timings, kinds, failure flags
+  and the reviewed attributes below to Phos. Manual spans stay
   private to NATS. Two temporary SQLite files hold the native input and
   the dashboard archive. Both reset on restart or after 16,384 spans.
   Machines can have different history after a cold start.
@@ -56,13 +56,36 @@ span, which parents the consumer span. Use the IDs to establish order.
 Without a valid incoming traceparent the server creates a new trace.
 A trace ID confers no permissions.
 
+## Reading HTTP spans
+
+Compare `service.version` with `deploy_version` in the [application logs](../jst_log/README.md).
+Each span records its own producer's version. During a rolling release a
+consumer and its caller may run different versions. Match the trace ID or
+`request_id` for one HTTP exchange and `attempt` across browser retries.
+
+- Use `http.request.method`, `http.route`, `http.response.status_code`,
+  `network.protocol.version`, span duration and `first_byte_ms` to identify
+  the operation and its latency. Routes use registered templates.
+- Body sizes are in bytes. The request size uses the declared length when
+  known. The response size counts bytes written by the handler, with zero
+  for HEAD and bodyless responses. Content types omit arbitrary parameters.
+- `actor` reflects the incoming session. `account_id` comes from verified
+  authentication, including a successful login. `outcome` and `reason`
+  describe the application result. A successful diagnostics submission
+  can report a browser failure. Check `client.event` and the retry count.
+- For a game join, check `session.action`, game counters, access checks
+  and NATS totals. A 503 with `nats_failure=no_responders` means no service
+  was listening. A `timeout` in `nats_failure` or `access_failure` identifies
+  which call timed out. Check `access_denied` for policy decisions.
+  Access and NATS time can overlap. Follow child spans for service timings.
+
 ## Scope and limits
 
-- HTTP spans contain registered patterns and response status. HTTP 5xx
-  responses fail the span. NATS spans use fixed endpoint names and mark
-  transport or micro service errors. Application payloads, headers other
-  than the trace link, path parameters and raw errors stay out of automatic
-  spans. Static assets and long-lived WebSockets bypass the wrapper.
+- HTTP 5xx responses fail the span and set `error.type` to the status code.
+  NATS spans use fixed endpoint names and mark transport or service errors.
+  Automatic spans exclude raw bodies, cookies, headers, full URLs, path
+  parameters, query strings and error text. Static assets and long-lived
+  WebSockets bypass the wrapper.
 - Publication uses a 256-entry queue. Overload and delivery errors drop
   snapshots. Logs summarize drops once a minute and on shutdown.
 - Only trusted NATS clients should access `svc.phos.>` and `phos.spans.>`.

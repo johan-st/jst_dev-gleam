@@ -14,9 +14,51 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
+	"github.com/johan-st/phos"
+	"github.com/nats-io/nats.go"
 
 	rights "jst_dev/server/access/api"
+	"jst_dev/server/jst_log"
+	tracing "jst_dev/server/phos/api"
 )
+
+type requestSpan struct{ phos.Snapshot }
+
+func (s *requestSpan) Export(span phos.Snapshot) {
+	if span.Kind == phos.Server {
+		s.Snapshot = span
+	}
+}
+
+func (s *requestSpan) check(t *testing.T, data string, want map[string]any) {
+	t.Helper()
+	var event map[string]any
+	if err := json.Unmarshal([]byte(data), &event); err != nil {
+		t.Fatal(err)
+	}
+	fields := map[string]any{}
+	for _, field := range s.Attrs {
+		fields[field.Key] = field.Value.Any()
+	}
+	if fields["service.version"] != jst_log.Version() || s.TraceID == "" || s.TraceID != event["trace_id"] ||
+		fields["request_id"] == nil || fields["request_id"] != event["request_id"] {
+		t.Fatal("span missing release or request correlation")
+	}
+	for key, value := range want {
+		if fields[key] != value {
+			t.Errorf("span %s = %v, want %v", key, fields[key], value)
+		}
+	}
+	raw, err := json.Marshal(s.Snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"private", "johan-st", samplePassword, "192.0.2.1", "secret@example.test", "ABCD2345"} {
+		if strings.Contains(strings.ReplaceAll(string(raw), "private_game", ""), secret) {
+			t.Fatalf("span leaked protected test field %q", secret)
+		}
+	}
+}
 
 func loggedHandler(mux *http.ServeMux, output *bytes.Buffer) http.Handler {
 	return requestEvents(slog.New(slog.NewJSONHandler(output, nil)), mux, mux)
@@ -46,10 +88,19 @@ func readEvent(t *testing.T, data string, want map[string]any) {
 func TestRequestEventsUseVerifiedAccountAndRegisteredRoute(t *testing.T) {
 	site, _, secret := accessSite(t)
 	var out bytes.Buffer
-	site.handler = authJwt(secret, loggedHandler(site.mux, &out))
+	var span requestSpan
+	site.handler = tracing.HTTP(tracing.WithExporter(t.Context(), &span), site.mux, authJwt(secret, loggedHandler(site.mux, &out)))
 	request, login := testBrowser(t, site)
 	cookie, id := login("johan-st")
-	readEvent(t, out.String(), map[string]any{"msg": "http_request", "status": 200.0, "route": "/api/auth", "account_id": id, "nats_calls": 1.0, "slowest_service": "svc.who.auth.login"})
+	// Retain the size of the complete request, without any individual credential fields.
+	size := len(`{"username":"johan-st","password":"` + samplePassword + `"}`)
+	span.check(t, out.String(), map[string]any{
+		"account_id": id, "outcome": "ok", "http.request.body.size": int64(size),
+	})
+	readEvent(t, out.String(), map[string]any{
+		"msg": "http_request", "status": 200.0, "route": "/api/auth", "account_id": id,
+		"nats_calls": 1.0, "slowest_service": "svc.who.auth.login", "request_bytes": float64(size),
+	})
 	out.Reset()
 	attempt := uuid.NewString()
 	r := httptest.NewRequest("POST", gamePath+"ABCD2345/accept?private=secret@example.test", strings.NewReader(`{"invite_version":1}`))
@@ -62,18 +113,104 @@ func TestRequestEventsUseVerifiedAccountAndRegisteredRoute(t *testing.T) {
 	r.Header.Set("Referer", "https://private.example/")
 	w := httptest.NewRecorder()
 	site.handler.ServeHTTP(w, r)
+	span.check(t, out.String(), map[string]any{
+		"http.route": gamePath + "{id}/accept", "actor": "member", "account_id": id, "attempt": attempt,
+		"access_checks": int64(1), "nats_calls": int64(1), "game.invite_version": int64(1),
+		"reason": "private_game", "outcome": "rejected", "http.response.status_code": int64(403), "error.type": nil,
+	})
 	readEvent(t, out.String(), map[string]any{"route": gamePath + "{id}/accept", "attempt": attempt, "actor": "member", "account_id": id, "access_checks": 1.0, "nats_calls": 1.0, "slowest_service": "svc.game.hnefatafl.join", "status": 403.0, "reason": "private_game"})
 	if strings.Contains(out.String(), cookie.Value) {
 		t.Fatal("session cookie in log")
 	}
 	out.Reset()
 	request("POST", "/api/auth", nil, `{"username":"private","password":"private"}`, 401)
+	span.check(t, out.String(), map[string]any{"account_id": nil, "reason": "invalid_credentials"})
 	readEvent(t, out.String(), map[string]any{"status": 401.0, "reason": "invalid_credentials", "account_id": nil, "nats_errors": 1.0})
 	out.Reset()
 	request("POST", "/join/accept", nil, "token=private&username=private&email=secret@example.test", 400)
+	span.check(t, out.String(), map[string]any{"account_id": nil, "reason": "token_unknown"})
 	readEvent(t, out.String(), map[string]any{"status": 400.0, "reason": "token_unknown"})
 	if !strings.Contains(out.String(), `"ref":"`) {
 		t.Fatal("missing support reference")
+	}
+}
+
+func TestHTTPFailureClassificationsReachLogsAndSpans(t *testing.T) {
+	for _, tt := range []struct {
+		name                 string
+		callErr, accessErr   error
+		rejected             bool
+		natsCode, accessCode any
+	}{
+		{"missing service", nats.ErrNoResponders, nil, false, "no_responders", nil},
+		{"slow service", nats.ErrTimeout, nil, false, "timeout", nil},
+		{"service rejection", nil, nil, true, "service_rejected", nil},
+		{"authorization timeout", nil, context.DeadlineExceeded, false, nil, "timeout"},
+		{"denied", nil, rights.ErrDenied, false, nil, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST "+gamePath+"{id}/join", func(w http.ResponseWriter, r *http.Request) {
+				ctx := r.Context()
+				accessTiming(ctx, time.Now(), tt.accessErr)
+				if tt.accessErr == nil {
+					eventFor(ctx).call("svc.game.hnefatafl.join", time.Millisecond, tt.callErr, tt.rejected)
+				}
+				if errors.Is(tt.accessErr, rights.ErrDenied) {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				w.WriteHeader(http.StatusServiceUnavailable)
+			})
+			var out bytes.Buffer
+			var span requestSpan
+			h := tracing.HTTP(tracing.WithExporter(t.Context(), &span), mux, loggedHandler(mux, &out))
+			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", gamePath+"ABCD2345/join", nil))
+			want := map[string]any{"nats_failure": tt.natsCode, "access_failure": tt.accessCode}
+			readEvent(t, out.String(), want)
+			span.check(t, out.String(), want)
+		})
+	}
+}
+
+func TestGameSessionTelemetry(t *testing.T) {
+	t.Setenv("FLY_REGION", "local")
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST "+gamePath+"session", gameBoundary{}.post("session"))
+	var out bytes.Buffer
+	var span requestSpan
+	handler := tracing.HTTP(tracing.WithExporter(t.Context(), &span), mux, loggedHandler(mux, &out))
+	attempt := uuid.NewString()
+	for _, step := range []struct{ cookie, actor, action string }{
+		{"", "anonymous", "issued"},
+		{guestCookie, "guest", "reused"},
+		{oldGameCookie, "anonymous", "migrated"},
+	} {
+		out.Reset()
+		r := httptest.NewRequest("POST", gamePath+"session?private=token", strings.NewReader("{}"))
+		r.Header.Set("Content-Type", "application/json; charset=utf-8")
+		r.Header.Set("X-Jst-Attempt", attempt)
+		r.Header.Set("X-Account-ID", uuid.NewString())
+		if step.cookie != "" {
+			r.AddCookie(&http.Cookie{Name: step.cookie, Value: strings.Repeat("X", 43)})
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		readEvent(t, out.String(), map[string]any{
+			"status": 204.0, "method": "POST", "request_bytes": 2.0, "request_content_type": "application/json",
+			"response_bytes": 0.0, "session.action": step.action, "actor": step.actor, "attempt": attempt, "account_id": nil,
+		})
+		span.check(t, out.String(), map[string]any{
+			"http.request.method": "POST", "http.route": gamePath + "session", "http.request.content_type": "application/json",
+			"http.request.body.size": int64(2), "http.response.body.size": int64(0), "http.response.status_code": int64(204),
+			"session.action": step.action, "actor": step.actor, "attempt": attempt, "account_id": nil, "outcome": "ok",
+		})
+		raw, _ := json.Marshal(span.Snapshot)
+		for _, cookie := range append(r.Cookies(), w.Result().Cookies()...) {
+			if cookie.Value != "" && (strings.Contains(out.String(), cookie.Value) || bytes.Contains(raw, []byte(cookie.Value))) {
+				t.Fatal("guest proof leaked")
+			}
+		}
 	}
 }
 
@@ -82,7 +219,8 @@ func TestBrowserReportsAreBoundedAndNeverLogUserInput(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/diagnostics", diagnostics())
 	var out bytes.Buffer
-	h := loggedHandler(mux, &out)
+	var span requestSpan
+	h := tracing.HTTP(tracing.WithExporter(t.Context(), &span), mux, loggedHandler(mux, &out))
 	const origin = "http://127.0.0.1:8081"
 	const good = `{"event":"visitor_lock_timeout","page":"games","elapsed_ms":2500,"retries":1,"online":true,"hidden":false}`
 	send := func(source, body string, want int) {
@@ -104,6 +242,10 @@ func TestBrowserReportsAreBoundedAndNeverLogUserInput(t *testing.T) {
 		}
 	}
 	send(origin, good, 204)
+	span.check(t, out.String(), map[string]any{
+		"client.event": "visitor_lock_timeout", "client.elapsed_ms": int64(2500), "client.retries": int64(1),
+		"client.hidden": false, "client.online": true, "actor": "anonymous", "outcome": "reported_issue", "attempt": nil,
+	})
 	if !strings.Contains(out.String(), `"event":"visitor_lock_timeout"`) || !strings.Contains(out.String(), `"outcome":"reported_issue"`) {
 		t.Fatal("client timing missing")
 	}
@@ -117,6 +259,7 @@ func TestBrowserReportsAreBoundedAndNeverLogUserInput(t *testing.T) {
 		strings.Replace(good, "2500", "-1", 1), strings.Replace(good, "2500", "999999", 1),
 	} {
 		send(origin, bad, 400)
+		span.check(t, out.String(), map[string]any{"client.event": nil, "outcome": "rejected"})
 	}
 	for range 50 {
 		send(origin, good, 204)

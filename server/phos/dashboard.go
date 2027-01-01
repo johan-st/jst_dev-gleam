@@ -1,11 +1,13 @@
 package phos
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"os/exec"
@@ -16,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go"
 	_ "modernc.org/sqlite"
 
+	"jst_dev/server/jst_log"
 	"jst_dev/server/phos/api"
 )
 
@@ -103,7 +106,7 @@ func (s *Service) runDashboard(ctx context.Context, bin string, incoming <-chan 
 	cmd := exec.CommandContext(child, bin, "serve", "--addr", dashboardAddr, "--trace-db", path, "--db", filepath.Join(dir, "dashboard.db"))
 	cmd.Dir = dir
 	cmd.Env = []string{"GOMEMLIMIT=64MiB", "TMPDIR=" + dir}
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = dashboardLog{jst_log.Events}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -145,9 +148,33 @@ func (s *Service) runDashboard(ctx context.Context, bin string, incoming <-chan 
 	return nil
 }
 
+// The CLI can include local paths, URL parameters or database text in stderr.
+// Classify each write without retaining or forwarding its contents.
+type dashboardLog struct{ log *slog.Logger }
+
+func (d dashboardLog) Write(data []byte) (int, error) {
+	code := "diagnostic"
+	switch {
+	case bytes.Contains(data, []byte("invalid uri authority")):
+		code = "invalid_database_path"
+	case bytes.Contains(data, []byte("database is locked")):
+		code = "database_locked"
+	case bytes.Contains(data, []byte("no space left on device")):
+		code = "disk_full"
+	case bytes.HasPrefix(data, []byte("start dashboard:")):
+		code = "startup_failed"
+	case bytes.HasPrefix(data, []byte("listen:")):
+		code = "listen_failed"
+	case bytes.HasPrefix(data, []byte("shutdown dashboard:")):
+		code = "shutdown_failed"
+	}
+	d.log.Warn("phos_dashboard", "error", code)
+	return len(data), nil
+}
+
 // Phos's native spans_v2 input uses numeric kinds and typed attributes.
 // Decode only the public fields we need. Never copy caller-provided events,
-// attributes, payloads, links or error messages into a shared dashboard.
+// payloads, links or error messages into a shared dashboard.
 type nativeSpan struct {
 	Schema   int          `json:"schema_version"`
 	ID       string       `json:"id"`
@@ -188,19 +215,22 @@ func dashboardSpan(msg *nats.Msg, app string) (nativeSpan, bool) {
 	switch wire.Kind {
 	case "server":
 		span.Kind = int(phos.Server)
-		for _, attr := range wire.Attrs {
-			var code int
-			if attr.Key == "http.response.status_code" && json.Unmarshal(attr.Value, &code) == nil && code >= 100 && code < 600 {
-				span.Attrs = append(span.Attrs, nativeAttr{attr.Key, "int64", code})
-				break
-			}
-		}
 	case "client":
 		span.Kind = int(phos.Client)
 	case "consumer":
 		span.Kind = int(phos.Consumer)
 	default:
 		return span, false
+	}
+	seen := make(map[string]bool)
+	for _, field := range wire.Attrs {
+		if seen[field.Key] || (span.Kind != int(phos.Server) && field.Key != "service.version") {
+			continue
+		}
+		if attr, ok := dashboardAttribute(span.Name, field.Key, field.Value); ok {
+			span.Attrs = append(span.Attrs, attr)
+			seen[field.Key] = true
+		}
 	}
 	return span, true
 }

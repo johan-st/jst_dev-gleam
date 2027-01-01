@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/gorilla/websocket"
@@ -82,7 +83,18 @@ func HTTP(ctx context.Context, mux *http.ServeMux, next http.Handler) http.Handl
 		if value := r.Header.Get(phos.TraceParentHeader); validParent(value) {
 			ctx = remote(ctx, value)
 		}
-		ctx, span := phos.NewSpan(ctx, pattern, phos.WithKind(phos.Server))
+		ctx, span := newSpan(ctx, pattern, phos.Server)
+		span.Attrs(slog.String("http.request.method", HTTPMethod(r.Method)), slog.String("http.route", route))
+		if protocol := HTTPProtocol(r.Proto); protocol != "" {
+			span.Attrs(slog.String("network.protocol.version", protocol))
+		}
+		// Never read or buffer the body for tracing. Chunked lengths can be unknown.
+		if r.ContentLength >= 0 {
+			span.Attrs(slog.Int64("http.request.body.size", r.ContentLength))
+		}
+		if media := HTTPMediaType(r.Header.Get("Content-Type")); media != "" {
+			span.Attrs(slog.String("http.request.content_type", media))
+		}
 		if parent, err := phos.ParseTraceParent(traceparent(ctx)); err == nil {
 			w.Header().Set("X-Trace-Id", parent.TraceID)
 		}
@@ -95,8 +107,13 @@ func HTTP(ctx context.Context, mux *http.ServeMux, next http.Handler) http.Handl
 			} else if status == 0 {
 				status = http.StatusOK
 			}
-			span.Attrs(slog.Int("http.response.status_code", status))
+			size := HTTPResponseSize(r.Method, status, response.bytes)
+			span.Attrs(slog.Int("http.response.status_code", status), slog.Int64("http.response.body.size", size))
+			if media := HTTPMediaType(w.Header().Get("Content-Type")); media != "" {
+				span.Attrs(slog.String("http.response.content_type", media))
+			}
 			if status >= 500 {
+				span.Attrs(slog.String("error.type", strconv.Itoa(status)))
 				span.Fail(errors.New("HTTP server error"))
 			} else {
 				span.End()
@@ -110,6 +127,7 @@ func HTTP(ctx context.Context, mux *http.ServeMux, next http.Handler) http.Handl
 type statusWriter struct {
 	http.ResponseWriter
 	status int
+	bytes  int64
 }
 
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -125,5 +143,7 @@ func (w *statusWriter) Write(data []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
-	return w.ResponseWriter.Write(data)
+	n, err := w.ResponseWriter.Write(data)
+	w.bytes += int64(n)
+	return n, err
 }

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -36,10 +37,61 @@ func TestHTTPFailureAndDetach(t *testing.T) {
 	if err != nil || strings.Contains(string(data), "private") {
 		t.Fatal("server error leaked into trace")
 	}
+	fields := map[string]any{}
+	for _, field := range spans[0].Attrs {
+		fields[field.Key] = field.Value.Any()
+	}
+	if fields["error.type"] != "500" || fields["http.response.content_type"] != "text/plain" || fields["http.response.body.size"] != int64(w.Body.Len()) {
+		t.Fatalf("missing server failure details: %v", fields)
+	}
 	_, child := phos.NewSpan(async, "deferred")
 	child.End()
 	if len(spans) != 2 || spans[1].ParentID != spans[0].ID || spans[1].TraceID != spans[0].TraceID {
 		t.Fatal("lost detached trace")
+	}
+}
+
+func TestHTTPBodyMetadataWithoutInspectingPayloads(t *testing.T) {
+	var spans recorder
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/data/{id}", func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || string(body) != "private" {
+			t.Fatal("tracing changed the body")
+		}
+		w.Header().Set("Content-Type", "application/private")
+		w.WriteHeader(201)
+		_, _ = w.Write([]byte("pri"))
+		_, _ = w.Write([]byte("vate"))
+	})
+	mux.HandleFunc("GET /api/data/{id}", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("private"))
+	})
+	h := HTTP(WithExporter(t.Context(), &spans), mux, mux)
+	r := httptest.NewRequest("POST", "/api/data/private?token=private", strings.NewReader("private"))
+	r.ContentLength = -1
+	r.Proto = "HTTP/2.0"
+	r.Header.Set("Content-Type", "multipart/form-data; boundary=private")
+	h.ServeHTTP(httptest.NewRecorder(), r)
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("HEAD", "/api/data/private", nil))
+	raw, err := json.Marshal(spans)
+	if err != nil || len(spans) != 2 || strings.Contains(string(raw), "private") {
+		t.Fatal("missing spans or leaked input")
+	}
+	for i, want := range []map[string]any{
+		{"http.request.method": "POST", "network.protocol.version": "2", "http.request.content_type": "multipart/form-data",
+			"http.request.body.size": nil, "http.response.body.size": int64(7), "http.response.content_type": nil},
+		{"http.request.method": "HEAD", "http.route": "/api/data/{id}", "http.response.body.size": int64(0)},
+	} {
+		fields := map[string]any{}
+		for _, field := range spans[i].Attrs {
+			fields[field.Key] = field.Value.Any()
+		}
+		for key, value := range want {
+			if fields[key] != value {
+				t.Errorf("span %d field %s = %v, want %v", i, key, fields[key], value)
+			}
+		}
 	}
 }
 

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"os/signal"
@@ -32,6 +33,7 @@ import (
 // main is the entry point of the server application, initializing the context and running the server.
 // Startup errors are reported at the failing stage, before exiting.
 func main() {
+	log.SetPrefix("deploy_version=" + jst_log.Version() + " ")
 	ctx := context.Background()
 	_ = godotenv.Load()
 	if err := run(
@@ -307,7 +309,7 @@ func run(
 	// SHUTDOWN
 	// ------------------------------------------------------------
 	<-ctx.Done()
-	fmt.Println("starting graceful shutdown...")
+	jst_log.Events.Info("shutdown_started")
 
 	// closeSub()
 
@@ -337,7 +339,7 @@ func run(
 		ns.WaitForShutdown()
 	}
 
-	fmt.Println("shutdown complete")
+	jst_log.Events.Info("shutdown_complete")
 	return nil
 }
 

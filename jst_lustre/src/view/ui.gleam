@@ -1315,7 +1315,7 @@ pub fn modal(
               ),
             ],
             [
-              html.h2([attr.class("text-xl font-semibold text-zinc-100")], [
+              html.h2([attr.class("text-xl font-semibold text-zinc-100 min-w-0 [overflow-wrap:anywhere]")], [
                 html.text(title),
               ]),
               html.button(

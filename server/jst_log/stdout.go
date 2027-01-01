@@ -31,49 +31,32 @@ type StdOutService struct {
 func StdOut(nc *nats.Conn, base string, conf LoggerSubjects, level LogLevel) *StdOutService {
 	svc := &StdOutService{nc: nc, base: base, conf: conf, level: level}
 
-	_, err := nc.Subscribe(base+"."+conf.debug, func(m *nats.Msg) {
-		if svc.level <= LogLevelDebug {
-			fmt.Printf("%s [%s] %s\n", conf.debug, m.Header.Get("breadcrumbs"), m.Data)
+	for level, name := range map[LogLevel]string{
+		LogLevelDebug: conf.debug, LogLevelInfo: conf.info, LogLevelWarn: conf.warn,
+		LogLevelError: conf.err, LogLevelFatal: conf.fatal,
+	} {
+		_, err := nc.Subscribe(base+"."+name, func(m *nats.Msg) {
+			if svc.level <= level {
+				fmt.Print(logLine(name, m))
+			}
+		})
+		if err != nil {
+			panic(err)
 		}
-	})
-	if err != nil {
-		panic(err)
-	}
-	_, err = nc.Subscribe(base+"."+conf.info, func(m *nats.Msg) {
-		if svc.level <= LogLevelInfo {
-			fmt.Printf("%s [%s] %s\n", conf.info, m.Header.Get("breadcrumbs"), m.Data)
-		}
-	})
-	if err != nil {
-		panic(err)
-	}
-	_, err = nc.Subscribe(base+"."+conf.warn, func(m *nats.Msg) {
-		if svc.level <= LogLevelWarn {
-			fmt.Printf("%s [%s] %s\n", conf.warn, m.Header.Get("breadcrumbs"), m.Data)
-		}
-	})
-	if err != nil {
-		panic(err)
-	}
-	_, err = nc.Subscribe(base+"."+conf.err, func(m *nats.Msg) {
-		if svc.level <= LogLevelError {
-			fmt.Printf("%s [%s] %s\n", conf.err, m.Header.Get("breadcrumbs"), m.Data)
-		}
-	})
-	if err != nil {
-		panic(err)
-	}
-	_, err = nc.Subscribe(base+"."+conf.fatal, func(m *nats.Msg) {
-		if svc.level <= LogLevelFatal {
-			fmt.Printf("%s [%s] %s\n", conf.fatal, m.Header.Get("breadcrumbs"), m.Data)
-		}
-	})
-	if err != nil {
-		panic(err)
 	}
 	time.Sleep(1 * time.Millisecond) // TODO: refactor this hack
 	return svc
 }
+
+func logLine(level string, m *nats.Msg) string {
+	// A subscriber can still be running a different image from the publisher.
+	version := m.Header.Get("deploy_version")
+	if !ValidVersion(version) {
+		version = "unknown"
+	}
+	return fmt.Sprintf("%s [%s] deploy_version=%s %s\n", level, m.Header.Get("breadcrumbs"), version, m.Data)
+}
+
 func (s *StdOutService) SetLevel(level LogLevel) {
 	s.level = level
 }

@@ -59,6 +59,7 @@ Set-Location $imageDir
 @"
 FROM gcr.io/distroless/base-debian12
 LABEL org.opencontainers.image.revision="$revision" org.opencontainers.image.version="$tag"
+ENV JST_DEPLOY_VERSION="$tag"
 COPY --chmod=755 run-app phos /usr/local/bin/
 ENTRYPOINT ["run-app"]
 "@ | Set-Content Dockerfile -Encoding utf8NoBOM

@@ -11,6 +11,7 @@ import lustre/element
 import routes
 import session
 import sync
+import utils/http
 import utils/short_url
 import view/page
 import view/page/url_index
@@ -19,11 +20,12 @@ import view/page/url_list
 fn url_actions() {
   let assert Ok(auth) =
     json.parse(
-      "{\"subject\":\"tester\",\"expiresAt\":1900000000,\"permissions\":[\"url.delete\"]}",
+      "{\"subject\":\"tester\",\"expiresAt\":1900000000,\"permissions\":[\"url.delete\",\"url.read\"]}",
       session.session_decoder(),
     )
   url_list.Callbacks(
     auth,
+    sync.InSync,
     fn(_) { Nil },
     fn(_, _) { Nil },
     fn(_) { Nil },
@@ -57,9 +59,58 @@ pub fn empty_links_stop_loading_after_sync_test() {
     |> element.fragment
     |> element.to_string
   }
-  render(sync.Connecting) |> string.contains("Loading URLs") |> should.be_true
-  render(sync.InSync) |> string.contains("No short URLs yet") |> should.be_true
-  render(sync.InSync) |> string.contains("Loading URLs") |> should.be_false
+  render(sync.Connecting) |> string.contains("Loading short links") |> should.be_true
+  render(sync.InSync) |> string.contains("No short links yet") |> should.be_true
+  render(sync.InSync) |> string.contains("Loading short links") |> should.be_false
+}
+
+pub fn cached_links_are_read_only_until_the_feed_recovers_test() {
+  let url =
+    short_url.ShortUrl(
+      "one",
+      "example",
+      "https://example.test",
+      "tester",
+      0,
+      0,
+      0,
+      True,
+      False,
+    )
+  let kv =
+    sync.kv_new(
+      "urls",
+      "url_short",
+      None,
+      json.string,
+      short_url.encoder,
+      decode.string,
+      short_url.decoder(),
+      0,
+    )
+    |> sync.kv_set_data(dict.from_list([#(url.id, url)]))
+  let render = fn(state) {
+    url_index.view(
+      sync.KV(..kv, state:),
+      url_actions(),
+      element.none(),
+      set.from_list([url.id]),
+      Some(#(url.id, Nil)),
+      None,
+    )
+    |> element.fragment
+    |> element.to_string
+  }
+  let offline = render(sync.KVError("private upstream error"))
+  offline |> string.contains("Live updates stopped") |> should.be_true
+  offline |> string.contains("private upstream error") |> should.be_false
+  offline |> string.contains(url.short_code) |> should.be_true
+  offline |> string.contains("Copy link") |> should.be_true
+  offline |> string.contains("Delete") |> should.be_false
+  render(sync.CatchingUp) |> string.contains("Delete") |> should.be_false
+  let restored = render(sync.InSync)
+  restored |> string.contains("Live updates stopped") |> should.be_false
+  restored |> string.contains("Delete u.jst.dev/example?") |> should.be_true
 }
 
 pub fn only_the_selected_link_shows_a_delete_confirmation_test() {
@@ -80,8 +131,8 @@ pub fn only_the_selected_link_shows_a_delete_confirmation_test() {
     |> element.fragment
     |> element.to_string
   }
-  render("two") |> string.contains("Delete Short URL") |> should.be_false
-  render("one") |> string.contains("Delete Short URL") |> should.be_true
+  render("two") |> string.contains("Delete u.jst.dev/example?") |> should.be_false
+  render("one") |> string.contains("Delete u.jst.dev/example?") |> should.be_true
   render("one") |> string.contains("Deactivate") |> should.be_false
   let other = short_url.ShortUrl(..url, created_by: "other")
   let html =
@@ -89,7 +140,7 @@ pub fn only_the_selected_link_shows_a_delete_confirmation_test() {
     |> element.fragment
     |> element.to_string
   html |> string.contains("Delete") |> should.be_false
-  html |> string.contains("Copy URL") |> should.be_true
+  html |> string.contains("Copy link") |> should.be_true
 }
 
 // The Go response can omit revision zero and an empty body.
@@ -188,4 +239,10 @@ pub fn direct_editor_waits_for_data_and_preserves_input_test() {
   let assert page.PageArticleEdit(edited, _) = edit(put(changed))
   let assert Some(draft) = edited.draft
   article.draft_title(draft) |> should.equal("In progress")
+}
+
+pub fn short_link_errors_offer_specific_fixes_test() {
+  url_index.creation_error(http.OtherError(409, "")) |> string.contains("code is taken") |> should.be_true
+  url_index.creation_error(http.OtherError(413, "")) |> string.contains("too long") |> should.be_true
+  url_index.creation_error(http.Unauthorized) |> string.contains("Try again") |> should.be_true
 }

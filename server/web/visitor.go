@@ -105,13 +105,21 @@ func ensureVisitor(w http.ResponseWriter, r *http.Request) {
 			*old.alias = token
 		}
 	}
+	action := "reused"
 	if v.guest == "" {
 		var token [32]byte
 		if _, err := rand.Read(token[:]); err != nil {
+			eventFor(r.Context()).fail("session_unavailable")
 			http.Error(w, "Session unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		v.guest = base64.RawURLEncoding.EncodeToString(token[:])
+		action = "issued"
+	} else if previous != v {
+		action = "migrated"
+	}
+	if e := eventFor(r.Context()); e != nil {
+		e.sessionAction = action
 	}
 	if previous != v {
 		value := v.guest
