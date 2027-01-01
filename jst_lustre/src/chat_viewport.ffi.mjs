@@ -3,18 +3,24 @@
 export function observeThread(view) {
   const { signal } = view.controller;
   let room, initial = true, more = false, previousTop, previousAway;
-  let scheduled = false, jumpTarget, lastRead = "", lastAt = -Infinity, later;
+  let frame, jumpTarget, lastRead = "", lastAt = -Infinity, later;
+  const cancelMeasure = () => {
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    frame = undefined;
+  };
   const schedule = () => {
-    if (signal.aborted || scheduled) return;
-    scheduled = true;
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      scheduled = false;
-      if (!signal.aborted) measure();
-    }));
+    if (signal.aborted || frame !== undefined) return;
+    frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        frame = undefined;
+        if (!signal.aborted) measure();
+      });
+    });
   };
   const observe = new ResizeObserver(schedule);
   let attached;
   signal.addEventListener("abort", () => {
+    cancelMeasure();
     observe.disconnect();
     clearTimeout(later);
   }, {once:true});
@@ -113,6 +119,9 @@ export function observeThread(view) {
       // explicit Latest button can also acknowledge skipped unread messages.
       if (seq === "room" && jumpTarget === "latest") return;
       jumpTarget = seq;
+      // An earlier scroll or snapshot can have a measurement due before
+      // Lustre draws the linked row. Start the render wait from this jump.
+      if (seq) cancelMeasure();
       schedule();
     }
   };

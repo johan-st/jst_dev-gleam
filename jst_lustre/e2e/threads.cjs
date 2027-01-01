@@ -1,5 +1,7 @@
 // Only run against TestThreadBrowser's disposable accounts and ntfy subscriber.
 const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
 const { chromium } = require("playwright-core");
 const baseURL = process.argv[2];
 assert.match(baseURL, /^http:\/\/127\.0\.0\.1:\d+$/);
@@ -12,7 +14,42 @@ const send = async (p,body) => {
   await text(p,body).waitFor();
 };
 const fits = async p => assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+
+// Force the timing that can occur when the older-message reply arrives
+// between the two frames of a measurement for the initial snapshot.
+async function jumpDuringRender(browser) {
+  const page = await browser.newPage();
+  const source = readFileSync(join(__dirname, "../src/chat_viewport.ffi.mjs"), "base64");
+  try {
+    await page.setContent('<section data-ui="chat-thread"><div role="log" style="height:100px;overflow:auto"><div style="height:1200px">Latest messages</div></div></section>');
+    await page.evaluate(async url => {
+      const {observeThread} = await import(url);
+      const log = document.querySelector('[role="log"]');
+      const viewport = observeThread({controller:new AbortController(), receive:()=>{}});
+      viewport.update({latest:"51"}, true);
+      await new Promise(requestAnimationFrame);
+      requestAnimationFrame(() => {
+        const row = document.createElement("div");
+        row.dataset.seq = "1";
+        row.textContent = "Linked message";
+        log.append(row);
+      });
+      viewport.update({latest:"51"}, false);
+      viewport.jump("1");
+    }, "data:text/javascript;base64," + source);
+    await page.waitForFunction(() => {
+      const log = document.querySelector('[role="log"]');
+      const row = log.querySelector("[data-seq]");
+      return row && row.getBoundingClientRect().top < log.getBoundingClientRect().bottom;
+    }, null, {timeout:3000});
+    console.log("PASS linked message arrives during an earlier viewport measurement");
+  } finally {
+    await page.close();
+  }
+}
+
 async function run(browser) {
+  await jumpDuringRender(browser);
   const page = async (username,width) => {
     const p = await browser.newPage({baseURL,viewport:{width,height:720}});
     p.setDefaultTimeout(7500);
