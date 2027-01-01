@@ -196,7 +196,7 @@ async function registerMembers(browser, admin) {
 }
 
 async function login(p, username) {
-  await button(p, "Sign In").first().click();
+  await button(p, "Sign in").first().click();
   await p.locator("#login-username-input").fill(username);
   await p.locator("input[type=password]").fill(password);
   const response = p.waitForResponse(r => r.url() === baseURL + "/api/auth" && r.request().method() === "POST");
@@ -211,7 +211,7 @@ async function login(p, username) {
 
 async function logout(p) {
   await p.locator("nav button").first().click();
-  await button(p, "Logout").click();
+  await button(p, "Sign out").click();
   await visible(p, "Play as a guest");
   await call(p, "/api/auth", {}, 401);
   await call(p, api + "mine", {}, 401);
@@ -261,7 +261,7 @@ async function computerGames(board, lobby, guest) {
   const opponent = board.getByRole("combobox", { name: "Opponent" });
   const start = button(board, "Play against computer");
   await board.goto(setup);
-  await opponent.selectOption({ label: "Challenge jst" });
+  await opponent.selectOption({ label: "Open challenge" });
   await button(board, "Send challenge").waitFor();
   await opponent.selectOption({ label: "Computer" });
   const [creation] = await Promise.all([
@@ -459,7 +459,7 @@ async function shortLinkCreation(browser, admin, alice) {
   await p.setViewportSize({ width: 1280, height: 900 });
   assert.equal(await result.inputValue(), "https://u.jst.dev/" + shortCode);
   await p.locator("nav button").first().click();
-  await button(p, "Logout").click();
+  await button(p, "Sign out").click();
   await visible(p, "Sign in to create and manage short links here.");
   await login(p, "alice");
   await target.waitFor();
@@ -528,7 +528,7 @@ async function run(browser) {
   await visible(guest, "Create private game");
   const guestOpponent = guest.getByRole("combobox", { name: "Opponent" });
   assert.equal(await guestOpponent.locator('option[value="computer"]').count(), 0);
-  await guestOpponent.selectOption({ label: "Challenge jst" });
+  await guestOpponent.selectOption({ label: "Open challenge" });
   await button(guest, "Send challenge").waitFor();
   await post(guest, "session", {}, 204);
   await post(guest, "create", { side: "defenders" }, 403);

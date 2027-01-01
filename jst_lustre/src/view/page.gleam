@@ -181,8 +181,8 @@ pub fn from_route(
     routes.Hnefatafl(room) -> PageHnefatafl(room)
     routes.Articles -> {
       case articles.state {
-        sync.NotInitialized | sync.Connecting -> Loading(route)
-        sync.CatchingUp -> PageArticleList(False, [], session)
+        sync.NotInitialized | sync.Connecting | sync.CatchingUp ->
+          PageArticleList(False, dict.values(articles.data), session)
         sync.InSync -> {
           let articles_list = articles.data |> dict.values()
           PageArticleList(True, articles_list, session)

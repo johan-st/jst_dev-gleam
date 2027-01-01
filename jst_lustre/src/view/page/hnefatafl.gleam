@@ -196,7 +196,7 @@ pub fn games(
             "Play as a guest in this browser. Sign in for member invitations and games across devices.",
           ),
           ui.button_on_click(
-            "Sign In",
+            "Sign in",
             ui.ColorTeal,
             ui.ButtonStateNormal,
             sign_in,
@@ -290,7 +290,7 @@ fn opponent_field(model: game.Model) -> Element(game.Msg) {
   h.div([a.class("grid gap-2 min-w-0")], [
     case model.room {
       None -> {
-        let choices = [#("@jst", "Challenge jst"), ..options]
+        let choices = [#("@jst", "Open challenge"), ..options]
         let choices = case game.can_choose(model, game.Computer) {
           True -> [#("computer", "Computer"), ..choices]
           False -> choices
@@ -358,7 +358,7 @@ fn create_game(model: game.Model) -> Element(game.Msg) {
       ),
       ui.help_text(case model.opponent, model.auth {
         game.Challenge, _ ->
-          "Notify the jst topic. The first signed-in player to accept takes the seat."
+          "I’ll get a push notification with a challenge link. The first signed-in player to accept gets the seat."
         game.Computer, _ ->
           "The computer plays the other side. Defenders move first."
         game.PlayerLink, session.Unauthenticated ->
@@ -442,7 +442,7 @@ fn sign_in(model: game.Model) -> Element(game.Msg) {
   case model.auth {
     session.Unauthenticated ->
       ui.button_on_click(
-        "Sign In",
+        "Sign in",
         ui.ColorNeutral,
         ui.ButtonStateNormal,
         game.SignIn,
@@ -477,7 +477,7 @@ fn setup(model: game.Model) -> Element(game.Msg) {
               session.Authenticated(_) ->
                 "Join with your account. You can return from Games on any device."
               _ ->
-                "Join as a guest in this browser or sign in first to play across devices."
+                "To play across devices, sign in before joining. Playing as a guest? Bookmark the board once it opens and come back in this browser."
             })
           False -> note("Your role cannot join games.")
         },
@@ -751,7 +751,10 @@ fn status(
                 invite ->
                   link_field(
                     model,
-                    "Player link",
+                    case room.challenge {
+                      True -> "Challenge link"
+                      False -> "Player link"
+                    },
                     case room.challenge {
                       True -> "challenge"
                       False -> "join"
@@ -760,6 +763,9 @@ fn status(
                   )
               },
               link_field(model, "Spectator link", "watch", token),
+              ui.help_text(
+                "Spectators can watch and join the chat. They can see recent messages from earlier rounds too.",
+              ),
             ],
           )
       },

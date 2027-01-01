@@ -168,7 +168,7 @@ pub fn sign_in_required(action: String, sign_in: msg) -> Element(msg) {
     ErrorPermission,
     "Sign in required",
     "Sign in to " <> action <> ".",
-    button_on_click("Sign In", ColorTeal, ButtonStateNormal, sign_in),
+    button_on_click("Sign in", ColorTeal, ButtonStateNormal, sign_in),
   )
 }
 
@@ -351,7 +351,7 @@ pub fn login_button(state: ButtonState) -> Element(msg) {
   let pending = state == ButtonStatePending
   let label =
     html.span([attr.class("grid")], [
-      login_label("Sign In", !pending),
+      login_label("Sign in", !pending),
       login_label("Signing in…", pending),
     ])
   render_button(label, ColorTeal, state, [busy, attr.type_("submit")])
@@ -1376,13 +1376,14 @@ pub fn empty_state(
 
 // LINKS ----------------------------------------------------------------------
 
-pub fn link_primary(text: String, onclick: msg) -> Element(msg) {
-  html.button(
+/// Render an inline link with native keyboard and modified-click navigation.
+pub fn link_primary(text: String, href: String) -> Element(msg) {
+  html.a(
     [
       attr.class(
         "text-pink-500 hover:text-pink-400 transition-colors duration-200 underline decoration-pink-500/30 hover:decoration-pink-400 underline-offset-2",
       ),
-      event.on_click(onclick),
+      attr.href(href),
     ],
     [html.text(text)],
   )
@@ -2371,7 +2372,7 @@ pub fn tabbed_panel(
       )
     })
   card_frame(id, "flex flex-col min-h-0 h-full " <> panel_padding, [
-    html.div([attr.class("relative h-11 shrink-0 flex items-center")], [header]),
+    html.div([attr.class("relative min-h-11 shrink-0 flex items-center")], [header]),
     html.div(
       [
         attr.role("tablist"),

@@ -187,10 +187,10 @@ fn actions_for(m: chat.Model, p: chat.Post) -> Element(chat.Msg) {
     True -> [
       html.p([attr.class("text-sm px-1 pt-1")], [
         html.text(case p.details.file {
-          True -> "Delete this file for both participants?"
+          True -> "Remove this file from the chat for everyone?"
           False if p.details.edited ->
-            "Delete this message and its edit history?"
-          False -> "Delete this message for both participants?"
+            "Delete this message and its edit history? Existing quotes will keep their original text."
+          False -> "Delete this message for everyone in the chat? Existing quotes will keep their original text."
         }),
       ]),
       html.div([attr.class("grid grid-cols-2 gap-1")], [
@@ -202,7 +202,7 @@ fn actions_for(m: chat.Model, p: chat.Post) -> Element(chat.Msg) {
           close,
         ),
         ui.compact_action(
-          "Delete for both",
+          "Delete for everyone",
           "Confirm delete",
           ui.ColorRed,
           state,
@@ -508,7 +508,11 @@ pub fn thread(m: chat.Model) -> Element(chat.Msg) {
   let empty = case string.starts_with(m.room, "game-") {
     True ->
       "Players and spectators share the last 50 messages from the past seven days."
-    False -> "No messages yet."
+    False -> case m.rooms {
+      [room, ..] if room.id == m.room && room.status == "waiting" && m.can_send && m.status == chat.Online ->
+        "You can send the first message now. Keep this site open for live replies."
+      _ -> "No messages yet."
+    }
   }
   html.div(
     [

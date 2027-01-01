@@ -36,7 +36,7 @@ pub fn pending_and_retry_test() {
 
   let ready = render("user", "pass", False)
   ready |> string.contains("type=\"submit\"") |> should.be_true
-  ready |> string.contains("Sign In") |> should.be_true
+  ready |> string.contains("Sign in") |> should.be_true
   ready |> string.contains("disabled") |> should.be_false
   ready |> string.contains("aria-busy") |> should.be_false
 }

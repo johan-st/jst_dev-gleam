@@ -1,35 +1,33 @@
 import gleam/option.{Some}
-import gleam/uri
 import lustre/attribute as attr
 import lustre/element.{type Element}
 import lustre/element/html
 import view/ui
 
-pub fn view(msg_nav_to: fn(uri.Uri) -> msg) -> List(Element(msg)) {
-  let assert Ok(nats_uri) = uri.parse("/article/nats-all-the-way-down")
+/// Introduce the project and offer a first article or game.
+pub fn view() -> List(Element(msg)) {
   [
     ui.page_header(
-      "Welcome to jst.dev!",
-      Some(
-        "...or, A lesson on overengineering for fun and... well just for fun.",
-      ),
+      "This was going to be a blog.",
+      Some("It still is. You can also play Viking chess."),
     ),
     ui.content_container([
-      html.div([attr.class("prose prose-lg text-zinc-300 max-w-none")], [
-        html.p([attr.class("text-xl leading-relaxed mb-8")], [
-          html.text(
-            "This site and its underlying IT infrastructure is the primary 
-            place for me to experiment with technologies and topologies. I 
-            also share some of my thoughts and learnings here. Feel free to 
-            check out my overview: ",
-          ),
-          ui.link_primary("NATS all the way down →", msg_nav_to(nats_uri)),
-        ]),
-        html.p([attr.class("mb-6")], [
-          html.text(
-            "It too is a work in progress and I mostly keep it here for my own reference.",
-          ),
-        ]),
+      ui.simple_paragraph(
+        "I’m Johan. I build tools for myself here and write about what I learn. Sometimes I overengineer things for the fun of it.",
+      ),
+      html.div([attr.class("flex flex-wrap gap-3")], [
+        ui.button_link(
+          "Read NATS all the way down",
+          "/article/nats-all-the-way-down",
+          ui.ColorPink,
+          False,
+        ),
+        ui.button_link(
+          "Play Hnefatafl",
+          "/games/hnefatafl",
+          ui.ColorTeal,
+          False,
+        ),
       ]),
     ]),
   ]

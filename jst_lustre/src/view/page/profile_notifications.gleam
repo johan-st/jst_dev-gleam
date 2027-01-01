@@ -189,9 +189,12 @@ fn form(saved: Preferences, draft: String, status: Status) -> Element(Msg) {
       button_state(busy || empty),
       Copy,
     ),
-    ui.help_text(
-      "Subscribe to this topic on ntfy.sh. Anyone who knows a public topic can read and send messages.",
-    ),
+    case saved.enabled {
+      False -> ui.help_text("Subscribe to this topic in the ntfy app on each device. Then select Enable notifications and Send test here.")
+      True if changed -> ui.help_text("Subscribe to the new topic on each device before saving.")
+      True -> element.none()
+    },
+    ui.help_text("Keep this topic secret. Anyone who knows it can read and send messages."),
     html.div([attr.class("flex flex-wrap gap-3")], [
       case saved.enabled, changed {
         True, False -> element.none()

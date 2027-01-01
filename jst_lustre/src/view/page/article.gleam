@@ -67,11 +67,10 @@ pub fn view_article_page(
   ]
 }
 
-pub fn view_article_not_found(slug: String) -> List(Element(msg)) {
+/// Provide the same way back for unavailable articles and drafts.
+pub fn view_article_not_found() -> List(Element(msg)) {
   [
-    ui.page_title("Article not found", "article-not-found-title"),
-    parts.view_simple_paragraph(
-      "The article you are looking for does not exist.",
-    ),
+    ui.page_title("Article unavailable", "article-not-found-title"),
+    ui.button_link("Browse all articles", "/articles", ui.ColorTeal, False),
   ]
 }

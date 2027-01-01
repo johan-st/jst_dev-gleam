@@ -29,7 +29,7 @@ pub fn guests_can_host_without_member_access_test() {
   game.allowed(guest, "unknown") |> should.be_false
   game.can_invite(guest) |> should.be_false
   send(guest, game.Create).pending |> should.be_true
-  string.contains(render(guest), "Challenge jst") |> should.be_true
+  string.contains(render(guest), "Open challenge") |> should.be_true
   string.contains(render(guest), "Create private game") |> should.be_true
   string.contains(render(guest), "value=\"computer\"") |> should.be_false
   send(guest, game.PickOpponent(game.Computer)) |> should.equal(guest)
@@ -45,7 +45,7 @@ pub fn guests_can_host_without_member_access_test() {
   |> json.to_string
   |> should.equal("{\"side\":\"defenders\",\"mode\":\"challenge\"}")
   let challenge = game.init("ABCD2345", Some("challenge=token"))
-  string.contains(render(challenge), "Sign In") |> should.be_true
+  string.contains(render(challenge), "Sign in") |> should.be_true
   send(challenge, game.Join) |> should.equal(challenge)
   let invited = game.init("ABCD2345", Some("join=secret"))
   string.contains(render(invited), "Join game") |> should.be_true
@@ -68,7 +68,7 @@ pub fn guests_can_host_without_member_access_test() {
   game.valid_room("") |> should.be_false
   game.valid_room("ABC/2345") |> should.be_false
   let closed = send(invited, game.Status("closed"))
-  string.contains(render(closed), "Sign In") |> should.be_false
+  string.contains(render(closed), "Sign in") |> should.be_false
 }
 
 pub fn signed_in_players_use_their_own_actions_test() {

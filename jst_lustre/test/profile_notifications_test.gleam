@@ -21,14 +21,17 @@ pub fn opt_in_and_test_notification_test() {
   let off = step(alerts.Loading, alerts.Loaded(Ok(initial)))
   render(off) |> string.contains("jst-random") |> should.be_true
   render(off) |> string.contains("Enable notifications") |> should.be_true
-  render(off) |> string.contains("Send test") |> should.be_false
+  render(off) |> string.contains(">Send test<") |> should.be_false
+  render(off) |> string.contains("Subscribe to this topic") |> should.be_true
   step(off, alerts.Test) |> should.equal(off)
 
   let saving = step(off, alerts.Save(True))
   step(saving, alerts.Test) |> should.equal(saving)
   let enabled = Preferences(initial.topic, True, 1)
   let on = step(saving, alerts.Saved(Ok(enabled)))
-  render(on) |> string.contains("Send test") |> should.be_true
+  render(on) |> string.contains(">Send test<") |> should.be_true
+  render(on) |> string.contains("Subscribe to this topic") |> should.be_false
+  render(on) |> string.contains("Keep this topic secret") |> should.be_true
   let sending = step(on, alerts.Test)
   step(sending, alerts.Test) |> should.equal(sending)
   step(sending, alerts.Tested(Ok("")))
@@ -39,7 +42,7 @@ pub fn opt_in_and_test_notification_test() {
   |> step(alerts.Saved(Ok(initial)))
   |> step(alerts.Test)
   |> render
-  |> string.contains("Send test")
+  |> string.contains(">Send test<")
   |> should.be_false
 }
 

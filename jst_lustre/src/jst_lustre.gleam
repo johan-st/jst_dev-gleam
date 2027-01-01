@@ -1269,7 +1269,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               ..model,
               notification_sending: False,
               notification_form_message: "",
-              notice: Saved("Notification sent."),
+              notice: Saved("Message sent."),
             ),
             effect.none(),
           )
@@ -1280,7 +1280,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               ..model,
               notification_sending: False,
               notice: SaveFailed(
-                "Failed to send notification. " <> error_string.http_error(err),
+                "Couldn’t send the message. " <> error_string.http_error(err),
               ),
             ),
             effect.none(),
@@ -2182,7 +2182,7 @@ fn page_content(page: page.Page, model: Model) -> List(Element(Msg)) {
     page.PageAccess(_) | page.PageJoin ->
       access.view(model.access, model.session)
       |> list.map(element.map(_, AccessMsg))
-    page.PageIndex -> index.view(UserMouseDownNavigation)
+    page.PageIndex -> index.view()
     page.PageGames -> [
       hnefatafl.games(model.game, model.lobby, LoginFormToggled, LobbyMsg),
       case game.can_open(model.game) && game.can_host(model.game) {
@@ -2260,10 +2260,8 @@ fn page_content(page: page.Page, model: Model) -> List(Element(Msg)) {
       }
     page.PageError(error) -> {
       case error {
-        page.ArticleNotFound(slug, _) ->
-          view_article.view_article_not_found(slug)
-        page.ArticleEditNotFound(id) ->
-          view_article_edit_not_found(model.article_kv.data, id)
+        page.ArticleNotFound(_, _) | page.ArticleEditNotFound(_) ->
+          view_article.view_article_not_found()
         page.HttpError(error, _) -> [view_error(error_string.http_error(error))]
         page.AuthenticationRequired(_, action) -> [
           ui.sign_in_required(action, LoginFormToggled),
@@ -2461,14 +2459,14 @@ fn view_profile(model: Model) -> List(Element(Msg)) {
 fn profile_visibility(model: Model, editable: Bool) -> Element(Msg) {
   html.div([], [
     ui.form_checkbox(
-      "Public account",
+      "Show my username in chat and game invitation lists",
       "public",
       editable && model.profile_save != Saving,
       !model.profile_form_unlisted,
       ProfilePublicChanged,
     ),
     ui.help_text(
-      "Show my username in chat and game invitation lists. Going private keeps existing conversations, games and shared links working.",
+      "Turning this off keeps existing chats, games and shared links working.",
     ),
   ])
 }
@@ -2551,9 +2549,6 @@ fn view_password_fields(model: Model) -> Element(Msg) {
         },
         ProfileFormConfirmPasswordUpdated,
       ),
-      html.div([attr.class("text-sm text-zinc-400")], [
-        html.text("Leave blank to keep your current password."),
-      ]),
       html.div([attr.class("flex gap-3")], [
         ui.button_on_click(
           case model.password_save {
@@ -2589,7 +2584,7 @@ fn view_login_modal(model: Model) -> Element(Msg) {
   ui.action_form(LoginFormSubmitted, [
     ui.modal_backdrop(LoginFormToggled),
     ui.modal(
-      "Sign In",
+      "Sign in",
       [
         ui.form_input_with_focus(
           "Username",
@@ -2702,13 +2697,13 @@ fn view_header(model: Model, conversation: Bool) -> Element(Msg) {
                   view_header_link(
                     target: routes.UrlShortIndex,
                     current: model.route,
-                    label: "URLs",
+                    label: "Short links",
                     attributes: [],
                   ),
                   view_header_link(
                     target: routes.Notifications,
                     current: model.route,
-                    label: "Push",
+                    label: "Contact",
                     attributes: [],
                   ),
                 ],
@@ -2802,13 +2797,13 @@ fn view_header(model: Model, conversation: Bool) -> Element(Msg) {
                             view_header_link(
                               target: routes.UrlShortIndex,
                               current: model.route,
-                              label: "URLs",
+                              label: "Short links",
                               attributes: top_nav_attributes_small,
                             ),
                             view_header_link(
                               target: routes.Notifications,
                               current: model.route,
-                              label: "Push",
+                              label: "Contact",
                               attributes: top_nav_attributes_small,
                             ),
                           ],
@@ -2852,7 +2847,7 @@ fn view_header(model: Model, conversation: Bool) -> Element(Msg) {
                                 ),
                                 html.li([], [
                                   ui.button_menu(
-                                    "Login",
+                                    "Sign in",
                                     ui.ColorTeal,
                                     ui.ButtonStateNormal,
                                     ProfileMenuAction(LoginFormToggled),
@@ -2862,7 +2857,7 @@ fn view_header(model: Model, conversation: Bool) -> Element(Msg) {
                               session.Pending -> [
                                 html.li([], [
                                   ui.button_menu(
-                                    "Login",
+                                    "Sign in",
                                     ui.ColorTeal,
                                     ui.ButtonStatePending,
                                     ProfileMenuAction(AuthLogoutClicked),
@@ -2892,7 +2887,7 @@ fn view_header(model: Model, conversation: Bool) -> Element(Msg) {
                                       )
                                   },
                                   ui.button_menu(
-                                    "Logout",
+                                    "Sign out",
                                     ui.ColorOrange,
                                     ui.ButtonStateNormal,
                                     ProfileMenuAction(AuthLogoutClicked),
@@ -3079,7 +3074,7 @@ fn view_edit_actions(
     // Leading as textarea
     html.div([attr.class("mb-4")], [
       html.label([attr.class("block text-sm font-medium text-zinc-400 mb-1")], [
-        html.text("Leading"),
+        html.text("Introduction"),
       ]),
       html.textarea(
         [
@@ -3091,9 +3086,12 @@ fn view_edit_actions(
           event.on_input(fn(value) {
             ArticleDraftChanged(article.id, article.draft_set_leading(_, value))
           }),
-          attr.placeholder("Write a compelling leading paragraph..."),
+          attr.placeholder("Write an introduction…"),
         ],
         article.draft_leading(draft),
+      ),
+      ui.help_text(
+        "This appears in the article list and at the top of your post.",
       ),
     ]),
     // Content editor
@@ -3244,16 +3242,6 @@ fn view_djot_quick_reference() -> Element(Msg) {
       ),
     ],
   )
-}
-
-fn view_article_edit_not_found(
-  _available_articles: Dict(String, Article),
-  id: String,
-) -> List(Element(Msg)) {
-  [
-    ui.page_title("Article not found", id),
-    ui.simple_paragraph("The article you are looking for does not exist."),
-  ]
 }
 
 type ArticleEditInputType {
@@ -3668,13 +3656,10 @@ fn url_actions(model: Model) -> url_list.Callbacks(Msg) {
   )
 }
 
-fn view_not_found(requested_uri: Uri) -> List(Element(Msg)) {
+fn view_not_found(_requested_uri: Uri) -> List(Element(Msg)) {
   [
-    view_title("404 - Page Not Found", "not-found"),
-    view_subtitle("The page you're looking for doesn't exist.", "not-found"),
-    ui.simple_paragraph(
-      "The page at " <> uri.to_string(requested_uri) <> " could not be found.",
-    ),
+    ui.page_title("Page not found", "not-found"),
+    ui.button_link("Go home", "/", ui.ColorTeal, False),
   ]
 }
 
@@ -4957,7 +4942,7 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
           ),
           html.div([attr.class("flex flex-col items-start sm:flex-row sm:gap-6")], [
             ui.form_checkbox(
-              "Public account",
+              "Show my username in chat and game invitation lists",
               "public",
               True,
               samples.public_account,
@@ -5363,10 +5348,7 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
         html.div([attr.class("space-y-4")], [
           html.p([attr.class("text-zinc-300")], [
             html.text("Regular text with "),
-            ui.link_primary(
-              "primary link",
-              UserNavigatedTo(routes.to_uri(routes.UiComponents)),
-            ),
+            ui.link_primary("primary link", routes.to_string(routes.UiComponents)),
             html.text(" embedded."),
           ]),
         ]),
@@ -5407,10 +5389,10 @@ fn view_notifications(model: Model) -> List(Element(Msg)) {
       case model.inbox.can_request {
         True ->
           html.div([attr.class("grid gap-3")], [
-            element.map(chat_index.composer(model.inbox), InboxMsg),
             ui.help_text(
-              "Signed-in users with the jst notification link can join and read the last seven days of messages.",
+              "I’ll get a link to join the chat and reply here. Other signed-in members with the link can also join and read recent messages.",
             ),
+            element.map(chat_index.composer(model.inbox), InboxMsg),
           ])
         False if model.inbox.status == chat.Online ->
           ui.help_text("Chat is unavailable for this account.")
@@ -5422,15 +5404,22 @@ fn view_notifications(model: Model) -> List(Element(Msg)) {
     || session.permission_any(model.session, ["notification.send"])
   {
     True -> view_notification_form(model)
-    False ->
-      ui.help_text("Sending notifications is unavailable for this account.")
+    False -> ui.help_text("This account can’t send one-way messages.")
   }
   [
     ui.tabbed_panel(
       "push-me",
       "Contact",
-      ui.page_title("Push Me", "title-notifications"),
-      [ui.Tab("chat", "Chat", 0, chat), ui.Tab("push", "Push message", 0, push)],
+      html.div([attr.class("pb-3")], [
+        ui.page_title("Contact", "title-notifications"),
+        ui.help_text(
+          "Either way, I’ll get a push notification on my phone.",
+        ),
+      ]),
+      [
+        ui.Tab("chat", "Chat", 0, chat),
+        ui.Tab("push", "One-way message", 0, push),
+      ],
       model.contact_tab,
       ContactTab,
     ),
@@ -5439,10 +5428,13 @@ fn view_notifications(model: Model) -> List(Element(Msg)) {
 
 fn view_notification_form(model: Model) -> Element(Msg) {
   html.div([attr.class("space-y-4")], [
+    ui.help_text(
+      "I’ll see your message in the notification. If you’re signed in, I’ll see your username too. Choose Chat if you’d like a reply here.",
+    ),
     ui.form_textarea(
       label: "Message",
       value: model.notification_form_message,
-      placeholder: "Write a message for the jst topic",
+      placeholder: "Write a message",
       height_class: "h-32",
       required: True,
       error: None,
@@ -5452,7 +5444,7 @@ fn view_notification_form(model: Model) -> Element(Msg) {
       ui.button_on_click(
         case model.notification_sending {
           True -> "Sending..."
-          False -> "Send push"
+          False -> "Send message"
         },
         ui.ColorTeal,
         case

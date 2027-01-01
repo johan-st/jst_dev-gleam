@@ -1,0 +1,47 @@
+[
+  {
+    "owner": "",
+    "created_by": "",
+    "struct_version": 1,
+    "id": "55f32ffc-4a32-4651-bac7-1ba906ba9a5e",
+    "revision": 0,
+    "slug": "distributed-blog",
+    "title": "This here blog",
+    "subtitle": "..or, why over-engineering is my favorite teacher",
+    "leading": "I wanted a little server that would take a Markdown file and give me a blog post. I’ve since managed to get rid of the Markdown.",
+    "author": "johan-st",
+    "published_at": 1751521456201,
+    "tags": [
+      "djot",
+      "gleam",
+      "lustre",
+      "nats"
+    ],
+    "content": "## Djot\n\nI came across a Djot parser for Gleam and wanted to try it. This paragraph goes through it. Lustre takes the result and puts it on your screen.\n\n## What happens when I publish?\n\nEach server keeps a list of articles and listens for changes through NATS. If you have [Articles](/articles) open when I publish a post, the title turns up without you having to reload the page.\n\nGiven how often I publish, you may have to leave that tab open for a while.\n\nI wrote more about how I got here in [NATS all the way down](/article/nats-all-the-way-down)."
+  },
+  {
+    "owner": "",
+    "created_by": "",
+    "struct_version": 1,
+    "id": "b0e41594-6d53-4a76-b957-d36067d13662",
+    "revision": 0,
+    "slug": "nats-all-the-way-down",
+    "title": "NATS all the way down",
+    "subtitle": "…or, how much of this site can I build with a message broker?",
+    "leading": "I've fallen in love several times these last few years since I started writing code for a living. A few highlights are Docker, Elm, functional programming, Go, simple and portable file formats, my son, Markdown, Gleam and now NATS. Each infatuation has taught me something important about a technology or about myself.",
+    "author": "johan-st",
+    "published_at": 1752783079252,
+    "tags": [
+      "nats",
+      "go",
+      "gleam",
+      "synadia",
+      "oos",
+      "devops",
+      "event-driven",
+      "architecture",
+      "learn"
+    ],
+    "content": "## In the beginning\n\nJust like many of my coding adventures the last few years, this one started with me reading the docs for some project I recently heard about. This time it was NATS. The more I read, the more I wanted to explore the patterns NATS and systems like it enable.\n\nI have always found event-driven architectures to be interesting. (An early Go experiment of mine was an append-only pub/sub server.) I never took the time to explore the pattern more thoroughly, until now.\n\n## Purpose\n\nI’m building a place for my tools, my notes and the jobs I want to automate. You’re reading the public bit. I picked Go and Gleam because I like writing them. Then I started wondering how much of the work NATS could do for me.\n\n## Tech stack\n\n### Frontend\n\nThe frontend is written in Gleam. It is a functional programming language that compiles to BEAM bytecode or JavaScript. It is a productive, safe, and fast language.\n\n[read more about Gleam](https://gleam.run)\n\n### Backend\n\nThe backend is written in Go. It is a powerful, fast, and easy to learn language. It is easily compiled to a single binary for easy distribution and deployment.\n\n[read more about Go](https://go.dev)\n\n### Infrastructure\n\nCurrently I deploy to Fly.io. They turn any container into a server. They run on Firecracker and scale to zero and can deploy to machines all over the world.\n\n[read more about Fly.io](https://fly.io)\n\n[read more about Firecracker](https://firecracker-microvm.github.io/)\n\n## My take on event-driven systems.\n\nEvent-driven systems have a few key concepts in common with some functional patterns. One very powerful pattern that I first picked up when learning Elm is to model state as a function of events.\n\n### Bear with me\n\nLet’s look at a simple counter.\n\n```elm\ntype alias State = Int\n\ntype Event =\n  | Increment\n  | Decrement\n\ninitialState = 0\n```\n\nIn this example, the state is an integer. The events are either increment or decrement. The initial state is 0.\n\nIf we apply all the events to the initial state, we get the final state.\n\n### Why is this useful?\n\nFor one it is very easy to reason about the state of the system as a function of the events that have occurred.\n\nThis way we can quite easily implement things like time travel. Great Scott! We just choose a point in time and apply the events that occurred up to that point in time to the initial state.\n\nDecember 2026 — I finally found a use for time travel. Twelve moves into a game of [Hnefatafl](/games/hnefatafl), open Game log and select move six. There’s the board exactly as it was then. Quite possibly the point where it all went wrong.\n\nIt also enables a few very powerful patterns when it comes to migrations, upgrades, rollback, auditing, statistics, etc.\n\n## What is NATS?\n\nNATS is a messaging system written in Go. I can publish an event without knowing which parts of the site are interested in it.\n\n[read more about NATS](https://docs.nats.io/nats-concepts/what-is-nats)\n\n### Embedded\n\nI can run a NATS server inside my Go application. When I want to run it separately, I pass the modules a different connection.\n\n### What about performance?\n\nWhen I tested NATS on my laptop, the server handled close to 2 million messages per second over loopback (localhost). With inter-process messaging, I measured about three times that throughput."
+  }
+]

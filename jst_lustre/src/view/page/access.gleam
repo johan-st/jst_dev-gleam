@@ -1732,7 +1732,7 @@ fn roles(
   [
     ui.content_container([
       ui.help_text(
-        "Use covers everyday actions. Manage adds tools for running the service. Delegate lets people pass permissions on to others and is off by default.",
+        "Use covers everyday actions. Manage can extend an action to other people’s data. For example, it can let you disable anyone’s short links. Delegate lets people pass permissions on to others and is off by default.",
       ),
       case page.can_define, builder {
         False, _ -> element.none()

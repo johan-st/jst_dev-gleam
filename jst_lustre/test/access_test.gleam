@@ -212,7 +212,7 @@ pub fn access_deep_link_waits_for_an_authorized_session_test() {
   })
   let prompt =
     ui.sign_in_required("manage users and roles", Nil) |> element.to_string
-  string.contains(prompt, "Sign In") |> should.be_true
+  string.contains(prompt, "Sign in") |> should.be_true
   string.contains(prompt, "href=") |> should.be_false
   let auth = signed_in("admin")
   let #(opening, _) = access.load(screen, auth)

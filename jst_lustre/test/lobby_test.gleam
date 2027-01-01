@@ -134,7 +134,7 @@ pub fn only_authorized_accounts_see_the_directory_test() {
   lobby.can_list(session.Unauthenticated) |> should.be_false
   lobby.can_list(denied) |> should.be_false
   let signed_out = render(session.Unauthenticated)
-  string.contains(signed_out, "Sign In") |> should.be_true
+  string.contains(signed_out, "Sign in") |> should.be_true
   string.contains(signed_out, "ABCD234") |> should.be_false
   string.contains(signed_out, "Mira") |> should.be_false
   string.contains(signed_out, "Private error") |> should.be_false

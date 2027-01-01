@@ -60,11 +60,12 @@ async function run(browser) {
   await guest.goto("/push-me");
   await guest.getByRole("tab",{name:"Chat",exact:true}).focus();
   await guest.keyboard.press("ArrowRight");
-  await guest.getByPlaceholder("Write a message for the jst topic").fill("saved draft");
+  await guest.getByPlaceholder("Write a message").fill("saved draft");
   await guest.getByRole("tab",{name:"Chat",exact:true}).click();
   await fits(guest);
   await guest.getByLabel("Your name (optional)",{exact:true}).fill("Sam");
   await button(guest,"Start chat").click();
+  await visible(guest,"You can send the first message now. Keep this site open for live replies.");
   await send(guest,"First message");
   await guest.setViewportSize({width:360,height:665});
   await measure(guest,"waiting");
@@ -85,7 +86,7 @@ async function run(browser) {
   await host.goto(click.pathname+click.hash);
   await visible(host,"Sign in required");
   assert.equal(await host.getByText("First message").count(),0);
-  await button(host,"Sign In").first().click();
+  await button(host,"Sign in").first().click();
   await host.locator("#login-username-input").fill("johan-st");
   await host.locator("input[type=password]").fill("sample+1");
   await host.keyboard.press("Enter");
@@ -311,7 +312,7 @@ async function run(browser) {
   await button(second,"Start chat").click();
   await send(second,"Keep after login");
   await button(second,"Site menu").click();
-  await button(second,"Login").click();
+  await button(second,"Sign in").click();
   await second.locator("#login-username-input").fill("johan-st");
   await second.locator("input[type=password]").fill("sample+1");
   await second.keyboard.press("Enter");
