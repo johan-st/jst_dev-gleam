@@ -40,8 +40,9 @@ func (s *requestSpan) check(t *testing.T, data string, want map[string]any) {
 	for _, field := range s.Attrs {
 		fields[field.Key] = field.Value.Any()
 	}
-	if fields["jst.component"] != "web" || event["jst.component"] != nil {
-		t.Error("component should be limited to the trace")
+	if fields["service.namespace"] != "jst" || fields["service.name"] != "web" ||
+		event["service.namespace"] != nil || event["service.name"] != nil {
+		t.Error("service identity should be limited to the trace")
 	}
 	if fields["service.version"] != jst_log.Version() || s.TraceID == "" || s.TraceID != event["trace_id"] ||
 		fields["request_id"] == nil || fields["request_id"] != event["request_id"] {

@@ -212,7 +212,6 @@ func dashboardSpan(msg *nats.Msg, app string) (nativeSpan, bool) {
 		return span, false
 	}
 	span.Schema = 2
-	span.Attrs = []nativeAttr{{"service.name", "string", app}}
 	switch wire.Kind {
 	case "server":
 		span.Kind = int(phos.Server)
@@ -227,15 +226,36 @@ func dashboardSpan(msg *nats.Msg, app string) (nativeSpan, bool) {
 	// carry the request fields reviewed for the HTTP dashboard.
 	method, route, _ := strings.Cut(span.Name, " ")
 	httpServer := span.Kind == int(phos.Server) && strings.HasPrefix(route, "/") && api.HTTPMethod(method) == method
+	var service string
 	seen := make(map[string]bool)
 	for _, field := range wire.Attrs {
-		if seen[field.Key] || (!httpServer && field.Key != "service.version" && field.Key != "jst.component") {
+		if seen[field.Key] {
+			continue
+		}
+		// During a rolling upgrade, prefer the standard name over a legacy
+		// component. The namespace is fixed locally, never copied from the feed.
+		if field.Key == "service.name" || field.Key == "jst.component" {
+			var name string
+			if json.Unmarshal(field.Value, &name) == nil && api.ValidComponent(name) {
+				if field.Key == "service.name" || service == "" {
+					service = name
+				}
+				seen[field.Key] = true
+			}
+			continue
+		}
+		if !httpServer && field.Key != "service.version" {
 			continue
 		}
 		if attr, ok := dashboardAttribute(span.Name, field.Key, field.Value); ok {
 			span.Attrs = append(span.Attrs, attr)
 			seen[field.Key] = true
 		}
+	}
+	if service != "" {
+		span.Attrs = append(span.Attrs,
+			nativeAttr{"service.namespace", "string", api.ServiceNamespace},
+			nativeAttr{"service.name", "string", service})
 	}
 	return span, true
 }

@@ -50,8 +50,6 @@ func dashboardAttribute(name, key string, raw json.RawMessage) (nativeAttr, bool
 	switch key {
 	case "service.version":
 		return attr, jst_log.ValidVersion(value)
-	case "jst.component":
-		return attr, api.ValidComponent(value)
 	case "http.request.method":
 		return attr, api.HTTPMethod(value) == value && (value == method || value == "HEAD" && method == "GET")
 	case "http.route":

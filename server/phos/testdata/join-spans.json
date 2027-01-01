@@ -9,9 +9,9 @@
       "start_ms": 1767268800000, "end_ms": 1767268800193,
       "start_time": "2026-01-01T12:00:00.000Z", "end_time": "2026-01-01T12:00:00.193Z",
       "attrs": [
-        {"key": "service.name", "kind": "string", "value": "jst-dev", "group": []},
         {"key": "service.version", "kind": "string", "value": "v123", "group": []},
-        {"key": "jst.component", "kind": "string", "value": "web", "group": []},
+        {"key": "service.namespace", "kind": "string", "value": "jst", "group": []},
+        {"key": "service.name", "kind": "string", "value": "web", "group": []},
         {"key": "http.request.method", "kind": "string", "value": "POST", "group": []},
         {"key": "http.route", "kind": "string", "value": "/api/games/hnefatafl/{id}/join", "group": []},
         {"key": "http.response.status_code", "kind": "int64", "value": "200", "group": []}
@@ -24,9 +24,9 @@
       "start_ms": 1767268800084, "end_ms": 1767268800193,
       "start_time": "2026-01-01T12:00:00.084Z", "end_time": "2026-01-01T12:00:00.193Z",
       "attrs": [
-        {"key": "service.name", "kind": "string", "value": "jst-dev", "group": []},
         {"key": "service.version", "kind": "string", "value": "v123", "group": []},
-        {"key": "jst.component", "kind": "string", "value": "web", "group": []}
+        {"key": "service.namespace", "kind": "string", "value": "jst", "group": []},
+        {"key": "service.name", "kind": "string", "value": "web", "group": []}
       ],
       "events": [], "errors": [], "links": []
     },
@@ -36,9 +36,9 @@
       "start_ms": 1767268800121, "end_ms": 1767268800157,
       "start_time": "2026-01-01T12:00:00.121Z", "end_time": "2026-01-01T12:00:00.157Z",
       "attrs": [
-        {"key": "service.name", "kind": "string", "value": "jst-dev", "group": []},
         {"key": "service.version", "kind": "string", "value": "v123", "group": []},
-        {"key": "jst.component", "kind": "string", "value": "hnefatafl", "group": []}
+        {"key": "service.namespace", "kind": "string", "value": "jst", "group": []},
+        {"key": "service.name", "kind": "string", "value": "hnefatafl", "group": []}
       ],
       "events": [], "errors": [], "links": []
     }

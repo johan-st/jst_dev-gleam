@@ -19,6 +19,27 @@ func (r *recorder) Export(span phos.Snapshot) {
 	*r = append(*r, span)
 }
 
+func checkService(t *testing.T, span phos.Snapshot, name string) {
+	t.Helper()
+	want := map[string]string{}
+	if name != "" {
+		want["service.namespace"] = "jst"
+		want["service.name"] = name
+	}
+	for _, field := range span.Attrs {
+		switch field.Key {
+		case "service.namespace", "service.name", "jst.component":
+			if value, ok := want[field.Key]; !ok || field.Value.Any() != value {
+				t.Errorf("unexpected service field on %s: %v", span.Name, field)
+			}
+			delete(want, field.Key)
+		}
+	}
+	if len(want) != 0 {
+		t.Errorf("missing service fields on %s: %v", span.Name, want)
+	}
+}
+
 func TestHTTPFailureAndDetach(t *testing.T) {
 	var spans recorder
 	var async context.Context
@@ -41,7 +62,8 @@ func TestHTTPFailureAndDetach(t *testing.T) {
 	for _, field := range spans[0].Attrs {
 		fields[field.Key] = field.Value.Any()
 	}
-	if fields["jst.component"] != "web" || fields["error.type"] != "500" || fields["http.response.content_type"] != "text/plain" || fields["http.response.body.size"] != int64(w.Body.Len()) {
+	checkService(t, spans[0], "web")
+	if fields["error.type"] != "500" || fields["http.response.content_type"] != "text/plain" || fields["http.response.body.size"] != int64(w.Body.Len()) {
 		t.Fatalf("missing server failure details: %v", fields)
 	}
 	_, child := newSpan(async, "deferred", phos.Client)
@@ -49,9 +71,7 @@ func TestHTTPFailureAndDetach(t *testing.T) {
 	if len(spans) != 2 || spans[1].ParentID != spans[0].ID || spans[1].TraceID != spans[0].TraceID {
 		t.Fatal("lost detached trace")
 	}
-	if component(async) != "web" {
-		t.Fatal("lost detached caller component")
-	}
+	checkService(t, spans[1], "web")
 }
 
 func TestHTTPBodyMetadataWithoutInspectingPayloads(t *testing.T) {

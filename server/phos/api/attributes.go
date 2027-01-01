@@ -11,6 +11,9 @@ import (
 	"jst_dev/server/jst_log"
 )
 
+// ServiceNamespace groups the site's emitters independently of the Fly app.
+const ServiceNamespace = "jst"
+
 type componentKey struct{}
 
 // ValidComponent limits automatic traces to the application's known components.
@@ -22,8 +25,8 @@ func ValidComponent(name string) bool {
 	return false
 }
 
-// WithComponent identifies the code doing the work, including any calls it makes.
-// The receiver sets its own name locally. Never take it from a message header.
+// WithComponent sets the local service.name for this handler and its outbound
+// calls. The receiver sets its own name, independent of message headers.
 func WithComponent(ctx context.Context, name string) context.Context {
 	if !ValidComponent(name) {
 		name = ""
@@ -38,8 +41,8 @@ func component(ctx context.Context) string {
 
 func newSpan(ctx context.Context, name string, kind phos.SpanKind) (context.Context, *phos.Span) {
 	ctx, span := phos.NewSpan(ctx, name, phos.WithKind(kind), phos.WithAttrs(slog.String("service.version", jst_log.Version())))
-	if source := component(ctx); source != "" {
-		span.Attrs(slog.String("jst.component", source))
+	if service := component(ctx); service != "" {
+		span.Attrs(slog.String("service.namespace", ServiceNamespace), slog.String("service.name", service))
 	}
 	return ctx, span
 }

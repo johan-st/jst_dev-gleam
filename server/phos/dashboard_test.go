@@ -36,6 +36,7 @@ func TestDashboardStderrHidesPrivatePaths(t *testing.T) {
 func TestDashboardSpanIsScoped(t *testing.T) {
 	ctx, span := sdk.NewSpan(t.Context(), "GET /api/url", sdk.WithKind(sdk.Server), sdk.WithAttrs(
 		slog.Int("http.response.status_code", 200), slog.String("token", "private"),
+		slog.String("service.namespace", "private"), slog.String("service.name", "private"),
 		slog.String("jst.component", "private"),
 		slog.String("service.version", "private"), slog.String("reason", "private"),
 		slog.String("nats_failure", "private"), slog.String("access_failure", "private"),
@@ -58,7 +59,7 @@ func TestDashboardSpanIsScoped(t *testing.T) {
 		t.Fatal("cross-application leak")
 	}
 	native, ok := dashboardSpan(msg, "jst-dev")
-	if !ok || native.Name != "GET /api/url" || len(native.Attrs) != 2 || native.Attrs[1].Value != 200 {
+	if !ok || native.Name != "GET /api/url" || len(native.Attrs) != 1 || native.Attrs[0].Value != 200 {
 		t.Fatalf("invalid projection: %+v", native)
 	}
 	out, err := json.Marshal(native)
@@ -83,8 +84,9 @@ func TestDashboardNATSComponents(t *testing.T) {
 		{sdk.Client, "ntfy"}, {sdk.Server, "who"}, {sdk.Consumer, "ntfy"},
 	} {
 		_, span := sdk.NewSpan(t.Context(), "svc.game.hnefatafl.join", sdk.WithKind(tc.kind), sdk.WithAttrs(
-			slog.String("service.version", "v123"), slog.String("jst.component", tc.component),
-			slog.String("jst.component", "who"), slog.String("actor", "member"),
+			slog.String("service.version", "v123"), slog.String("service.namespace", "jst"),
+			slog.String("service.name", tc.component), slog.String("service.name", "who"),
+			slog.String("service.namespace", "other"), slog.String("actor", "member"),
 			slog.String("account_id", "d13a8bb5-f378-4149-ad93-d4102108d99a"), slog.Int("http.response.status_code", 200),
 		))
 		span.End()
@@ -93,10 +95,36 @@ func TestDashboardNATSComponents(t *testing.T) {
 		msg.Data, _ = json.Marshal(span.Snapshot())
 		got, ok := dashboardSpan(msg, "test")
 		if !ok || got.Kind != int(tc.kind) || len(got.Attrs) != 3 ||
-			got.Attrs[0] != (nativeAttr{"service.name", "string", "test"}) ||
-			got.Attrs[1] != (nativeAttr{"service.version", "string", "v123"}) ||
-			got.Attrs[2] != (nativeAttr{"jst.component", "string", tc.component}) {
+			got.Attrs[0] != (nativeAttr{"service.version", "string", "v123"}) ||
+			got.Attrs[1] != (nativeAttr{"service.namespace", "string", "jst"}) ||
+			got.Attrs[2] != (nativeAttr{"service.name", "string", tc.component}) {
 			t.Errorf("%s %s projection: %+v", tc.kind, tc.component, got)
+		}
+	}
+}
+
+func TestDashboardLegacyServiceNames(t *testing.T) {
+	legacy := slog.String("jst.component", "ntfy")
+	standard := slog.String("service.name", "who")
+	for _, tc := range []struct {
+		attrs []slog.Attr
+		want  string
+	}{
+		{[]slog.Attr{legacy}, "ntfy"},
+		{[]slog.Attr{legacy, standard}, "who"},
+		{[]slog.Attr{standard, legacy}, "who"},
+		{[]slog.Attr{slog.String("service.namespace", "private"), slog.Int("service.name", 1), legacy}, "ntfy"},
+	} {
+		_, span := sdk.NewSpan(t.Context(), "ntfy.user.notification", sdk.WithKind(sdk.Consumer), sdk.WithAttrs(tc.attrs...))
+		span.End()
+		msg := nats.NewMsg(api.SpanPrefix + span.Snapshot().TraceID)
+		msg.Header.Set(appHeader, "jst-dev-preview")
+		msg.Data, _ = json.Marshal(span.Snapshot())
+		got, ok := dashboardSpan(msg, "jst-dev-preview")
+		if !ok || got.Kind != int(sdk.Consumer) || len(got.Attrs) != 2 ||
+			got.Attrs[0] != (nativeAttr{"service.namespace", "string", "jst"}) ||
+			got.Attrs[1] != (nativeAttr{"service.name", "string", tc.want}) {
+			t.Errorf("service name for %v: %+v", tc.attrs, got)
 		}
 	}
 }
@@ -125,14 +153,14 @@ func TestDashboardUsesEmittingRelease(t *testing.T) {
 		msg.Header.Set(appHeader, "test")
 		msg.Data, _ = json.Marshal(span.Snapshot())
 		projected, ok := dashboardSpan(msg, "test")
-		if !ok || len(projected.Attrs) < 2 || projected.Attrs[1] != (nativeAttr{"service.version", "string", "v12345"}) {
+		if !ok || len(projected.Attrs) < 1 || projected.Attrs[0] != (nativeAttr{"service.version", "string", "v12345"}) {
 			t.Fatalf("lost release on %v: %+v", kind, projected)
 		}
 		if kind == sdk.Server {
-			if len(projected.Attrs) != 7 || projected.Attrs[6] != (nativeAttr{"client.hidden", "bool", false}) {
+			if len(projected.Attrs) != 6 || projected.Attrs[5] != (nativeAttr{"client.hidden", "bool", false}) {
 				t.Fatalf("missing typed request fields: %+v", projected)
 			}
-		} else if len(projected.Attrs) != 2 {
+		} else if len(projected.Attrs) != 1 {
 			t.Fatal("HTTP attributes forwarded on a NATS span")
 		}
 	}
@@ -201,7 +229,8 @@ func TestManagedDashboard(t *testing.T) {
 func checkDashboardSpan(t *testing.T, url, route, root string, want map[string]string) {
 	t.Helper()
 	want["service.version"] = jst_log.Version()
-	want["jst.component"] = "web"
+	want["service.namespace"] = "jst"
+	want["service.name"] = "web"
 	want["http.request.method"] = "POST"
 	want["http.route"] = route
 	want["http.request.content_type"] = "application/json"
@@ -215,13 +244,17 @@ func checkDashboardSpan(t *testing.T, url, route, root string, want map[string]s
 			var v struct {
 				Summary struct {
 					Name, Service string
+					Namespace     string `json:"service_namespace"`
 					Root          string `json:"root_status"`
 				}
 				Spans []struct{ Attrs []struct{ Key, Value string } }
 			}
 			err = json.NewDecoder(resp.Body).Decode(&v)
 			resp.Body.Close()
-			if err == nil && v.Summary.Name == "POST "+route && v.Summary.Service == "jst-dev" && len(v.Spans) == 1 {
+			if err == nil && v.Summary.Name == "POST "+route && len(v.Spans) == 1 {
+				if v.Summary.Namespace != "jst" || v.Summary.Service != "web" {
+					t.Errorf("dashboard service = %s.%s, want jst.web", v.Summary.Namespace, v.Summary.Service)
+				}
 				if v.Summary.Root != root {
 					t.Errorf("dashboard root = %q, want %q", v.Summary.Root, root)
 				}

@@ -131,7 +131,7 @@ func TestPhosHTTPToNATS(t *testing.T) {
 			if err := json.Unmarshal(m.Data, &s); err != nil {
 				t.Fatal(err)
 			}
-			if m.Subject != tracing.SpanPrefix+id || s.TraceID != id || bytes.Contains(m.Data, []byte("private")) {
+			if m.Header.Get("Jst-Phos-App") != "test" || m.Subject != tracing.SpanPrefix+id || s.TraceID != id || bytes.Contains(m.Data, []byte("private")) {
 				t.Fatalf("incorrect trace or private data: %s", m.Data)
 			}
 			got[s.ID] = s
@@ -154,12 +154,13 @@ func TestPhosHTTPToNATS(t *testing.T) {
 			if s.ID == handler.ID {
 				component = "shorturl"
 			}
-			if fields["service.version"] != jst_log.Version() || fields["jst.component"] != component {
-				t.Fatalf("wrong release or component on %s %s: %+v", s.Kind, s.Name, fields)
+			if fields["service.version"] != jst_log.Version() || fields["service.namespace"] != "jst" ||
+				fields["service.name"] != component || fields["jst.component"] != nil {
+				t.Fatalf("wrong service identity on %s %s: %+v", s.Kind, s.Name, fields)
 			}
 			if s.ID == root.ID {
 				attrs = fields
-			} else if len(fields) != 2 {
+			} else if len(s.Attrs) != 3 {
 				t.Fatalf("unexpected NATS attributes: %+v", fields)
 			}
 		}
@@ -224,14 +225,13 @@ func TestPhosComponentChains(t *testing.T) {
 		parent := ""
 		for _, step := range want {
 			s := byParent[parent]
-			var component string
+			fields := map[string]string{}
 			for _, a := range s.Attrs {
-				if a.Key == "jst.component" {
-					component = a.Value.String()
-				}
+				fields[a.Key] = a.Value.String()
 			}
-			if s.Name != step.name || s.Kind != step.kind || component != step.component {
-				t.Errorf("got %s %s %s, want %s %s %s", s.Kind, component, s.Name, step.kind, step.component, step.name)
+			if s.Name != step.name || s.Kind != step.kind || fields["service.namespace"] != "jst" ||
+				fields["service.name"] != step.component || fields["service.version"] != jst_log.Version() {
+				t.Errorf("got %s %s.%s %s, want %s jst.%s %s", s.Kind, fields["service.namespace"], fields["service.name"], s.Name, step.kind, step.component, step.name)
 			}
 			parent = s.ID
 		}

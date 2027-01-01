@@ -54,7 +54,7 @@ Look for the same `X-Trace-Id` in the response and three Phos snapshots.
 Match `parent_id` to `id` to follow the request. The two NATS spans share
 a subject and describe the two sides of one call.
 
-| Span name | Kind | `jst.component` | Duration covers |
+| Span name | Kind | `service.name` | Duration covers |
 | --- | --- | --- | --- |
 | `GET /api/url` | server | web | HTTP request |
 | `svc.shorturl.urls.list` | client | web | NATS round trip |
@@ -65,21 +65,32 @@ The example supplies an external parent. Phos can show an incomplete
 trace with unknown root status when that parent is absent. Check the HTTP
 span's status directly. A trace ID confers no permissions.
 
-## Components and span kinds
+## Services and span kinds
 
-`service.name` identifies the application. `jst.component` identifies the
-local component on each automatic span. The allowed names are `web`,
-`shorturl`, `who`, `ntfy` and `hnefatafl`. For example, when `ntfy` looks up
-preferences in `who`, its outbound client span belongs to `ntfy`. Each
-service sets its own label locally with `api.WithComponent`. Use
-`api.ContextHandler` for handlers that make downstream calls.
+Automatic spans carry `service.namespace=jst` and a separate `service.name`
+for the emitter. The allowed names are `web`, `shorturl`, `who`, `ntfy` and
+`hnefatafl`. For example, when `ntfy` looks up preferences in `who`, the
+client span belongs to `ntfy` and the server span belongs to `who`. Each
+service sets its name locally with `api.WithComponent`. Use `api.ContextHandler`
+for handlers that make downstream calls.
+
+Phos v0.3.0 shows the qualified service beside the span kind. To find game
+handlers, filter by namespace `jst` and service `hnefatafl`. A join trace
+starts in `web`, so its root service remains `jst.web` even when the handler
+matched the filter.
+
+The `Jst-Phos-App` header still isolates each Fly application's feed. The
+dashboard uses the fixed namespace and validates the service name. During
+rolling upgrades it accepts a legacy `jst.component` if there is no valid
+`service.name`. Spans without a recognized emitter keep their original
+kind and version and omit the service identity.
 
 The top-level `kind` field follows the [OpenTelemetry request/reply roles](https://opentelemetry.io/docs/specs/semconv/rpc/rpc-spans/).
 A traced NATS request with a reply subject uses a client and a server span.
-A traced one-way delivery uses a consumer span. Older responders can still
-emit consumer spans without a component. The dashboard accepts both versions
-and limits NATS attributes to service identity, version and component.
-See the [Phos UI handover](PHOS_HANDOVER.md) for a reproducible example.
+A traced one-way delivery uses a consumer span. The dashboard also accepts
+older consumer spans on request/reply calls. NATS attributes are limited to
+`service.namespace`, `service.name` and `service.version`.
+See the [Phos handover](PHOS_HANDOVER.md) for a reproducible join trace.
 
 ## Reading HTTP spans
 

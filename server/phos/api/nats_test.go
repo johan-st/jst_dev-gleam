@@ -18,6 +18,8 @@ func (r testDelivery) Reply() string   { return r.reply }
 func (r testDelivery) Headers() micro.Headers {
 	return micro.Headers{
 		phos.TraceParentHeader: {r.parent},
+		"service.namespace":    {"other"},
+		"service.name":         {"web"},
 		"jst.component":        {"who"},
 	}
 }
@@ -39,6 +41,7 @@ func TestNATSReplyAndOneWayDelivery(t *testing.T) {
 		t.Fatalf("incorrect handling of a missing reply: %+v", spans)
 	}
 	for _, span := range spans {
+		checkService(t, span, "ntfy")
 		if span.ParentID != "1234567890abcdef" || span.TraceID != "0123456789abcdef0123456789abcdef" {
 			t.Fatal("lost the remote parent")
 		}
@@ -68,9 +71,5 @@ func TestUnknownComponentIsOmitted(t *testing.T) {
 	ctx := WithComponent(WithExporter(t.Context(), &spans), "web")
 	_, span := newSpan(WithComponent(ctx, "private"), "svc.who.auth.login", phos.Client)
 	span.End()
-	for _, field := range spans[0].Attrs {
-		if field.Key == "jst.component" {
-			t.Errorf("unknown caller leaked or inherited a component: %v", field)
-		}
-	}
+	checkService(t, spans[0], "")
 }
