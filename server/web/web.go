@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"sync"
 	"time"
 
@@ -173,12 +174,22 @@ func (s *httpServer) RunWithWaitGroup(cleanShutdown *sync.WaitGroup, port string
 	cleanShutdown.Done()
 }
 
+var numberedPreview = regexp.MustCompile("^jst-dev-preview-[1-9][0-9]*$")
+
+// Use the deployed app name, never a request header, for links and socket origins.
+func previewOrigin() string {
+	if app := os.Getenv("FLY_APP_NAME"); os.Getenv("ENVIRONMENT") == "preview" && numberedPreview.MatchString(app) {
+		return "https://" + app + ".fly.dev"
+	}
+	return "https://jst-dev-preview.fly.dev"
+}
+
 // AllowedOrigins permits loopback origins only in local development.
 func AllowedOrigins() []string {
 	origins := []string{
 		"https://jst.dev",
 		"https://jst-dev.fly.dev",
-		"https://jst-dev-preview.fly.dev",
+		previewOrigin(),
 		"https://server-small-dream-1266.fly.dev",
 	}
 	if os.Getenv("FLY_REGION") != "local" {

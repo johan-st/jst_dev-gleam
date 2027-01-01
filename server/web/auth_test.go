@@ -46,6 +46,32 @@ func TestLocalOrigins(t *testing.T) {
 	}
 }
 
+func TestPreviewOrigins(t *testing.T) {
+	t.Setenv("FLY_REGION", "arn")
+	const original = "https://jst-dev-preview.fly.dev"
+	const second = "https://jst-dev-preview-2.fly.dev"
+	for _, test := range []struct{ env, app, origin, link string }{
+		{"preview", "jst-dev-preview", original, original},
+		{"preview", "jst-dev-preview-2", second, second},
+		{"preview", "jst-dev-preview-12", "https://jst-dev-preview-12.fly.dev", "https://jst-dev-preview-12.fly.dev"},
+		{"preview", "jst-dev-preview-2.other", original, original},
+		{"production", "jst-dev-preview-2", original, "https://jst.dev"},
+	} {
+		t.Setenv("ENVIRONMENT", test.env)
+		t.Setenv("FLY_APP_NAME", test.app)
+		if got := siteLink("/games"); got != test.link+"/games" {
+			t.Errorf("%s %s generated link %q", test.env, test.app, got)
+		}
+		for _, origin := range []string{original, second, "https://jst-dev-preview-12.fly.dev", "https://jst-dev-preview-2.other.fly.dev"} {
+			r := httptest.NewRequest(http.MethodGet, test.link+"/ws", nil)
+			r.Header.Set("Origin", origin)
+			if upgrader.CheckOrigin(r) != (origin == test.origin) {
+				t.Errorf("%s %s unexpected socket access for %s", test.env, test.app, origin)
+			}
+		}
+	}
+}
+
 func TestAuthCookieLifetime(t *testing.T) {
 	site, _, secret := accessSite(t)
 	request, _ := testBrowser(t, site)

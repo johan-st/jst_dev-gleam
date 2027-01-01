@@ -304,7 +304,7 @@ func (b chatBoundary) control(op string) http.HandlerFunc {
 
 func siteLink(path string) string {
 	if os.Getenv("ENVIRONMENT") == "preview" {
-		return "https://jst-dev-preview.fly.dev" + path
+		return previewOrigin() + path
 	}
 	return "https://jst.dev" + path
 }
