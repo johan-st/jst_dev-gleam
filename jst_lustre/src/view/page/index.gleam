@@ -2,6 +2,7 @@ import gleam/option.{Some}
 import lustre/attribute as attr
 import lustre/element.{type Element}
 import lustre/element/html
+import routes
 import view/ui
 
 /// Introduce the project and offer a first article or game.
@@ -18,16 +19,11 @@ pub fn view() -> List(Element(msg)) {
       html.div([attr.class("flex flex-wrap gap-3")], [
         ui.button_link(
           "Read NATS all the way down",
-          "/article/nats-all-the-way-down",
+          routes.Article("nats-all-the-way-down"),
           ui.ColorPink,
           False,
         ),
-        ui.button_link(
-          "Play Hnefatafl",
-          "/games/hnefatafl",
-          ui.ColorTeal,
-          False,
-        ),
+        ui.button_link("Play Hnefatafl", routes.Hnefatafl, ui.ColorTeal, False),
       ]),
     ]),
   ]

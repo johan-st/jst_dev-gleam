@@ -14,6 +14,13 @@ export function focus_element(id) {
     document.getElementById(id)?.focus({ preventScroll: true })
 }
 
+// Activate the actual link so arrow keys share Enter's Modem navigation.
+export function activate_tab(id) {
+    const link = document.getElementById(id)
+    link?.focus({ preventScroll: true })
+    link?.click()
+}
+
 let pressedAnchor
 
 // Return a route only on primary press. Modem still handles keyboard clicks
@@ -48,6 +55,73 @@ export function pressed_link(event) {
     if (target.hash || !href.startsWith("/")) return ""
     pressedAnchor = link
     return target.pathname + target.search
+}
+
+// Phos is a same-origin app with its own History API. Keep the one public
+// history entry in the parent and the protected frame on /dashboard/frame.
+export function watch_dashboard(navigate) {
+    document.addEventListener("load", event => {
+        const frame = event.target
+        if (!frame.matches?.("iframe[data-phos]")) return
+        const child = frame.contentWindow
+        if (!frame.contentDocument || child.location.pathname !== "/dashboard/frame") return
+        const active = () => frame.isConnected && frame.contentWindow === child
+        const history = child.history
+        // Filters refine the current entry. A trace, span or event is a
+        // destination the user can return from.
+        const filtersOnly = url => {
+            const before = new URL(child.location.href)
+            return ["trace_id", "span_id", "event_ix"].every(key =>
+                before.searchParams.get(key) === url.searchParams.get(key))
+        }
+        history.pushState = (state, title, href) => {
+            if (!active()) return
+            const url = new URL(href, child.location.href)
+            if (url.origin !== location.origin || url.pathname.startsWith("/dashboard/")) return
+            if (url.pathname !== "/dashboard") {
+                navigate(url.pathname + url.search + url.hash, false)
+                return
+            }
+            const replace = filtersOnly(url)
+            history.replaceState(state, title, "/dashboard/frame" + url.search)
+            navigate(location.pathname + url.search, replace)
+        }
+
+        // Phos handles its own trace links. Plain links, including its Home
+        // link, must leave the iframe. Keep native new-tab and download actions.
+        function routeLink(e) {
+            const link = e.target.closest?.("a[href]")
+            if (!active() || !link || (link.target && link.target !== "_self") ||
+                link.hasAttribute("download") || e.defaultPrevented ||
+                e.button !== 0 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
+            const url = new URL(link.href)
+            if (url.origin !== location.origin || url.pathname.startsWith("/dashboard/")) return
+            if (url.pathname === "/dashboard" && url.search) {
+                // Let Phos consume the click first. A plain anchor still
+                // belongs to the parent if Phos has no handler for it.
+                if (e.type === "click") {
+                    e.preventDefault()
+                    navigate(location.pathname + url.search, filtersOnly(url))
+                }
+                return
+            }
+            e.preventDefault()
+            if (e.type === "mousedown" || !e.detail) navigate(url.pathname + url.search + url.hash, false)
+        }
+        child.document.addEventListener("mousedown", routeLink)
+        child.document.addEventListener("click", routeLink)
+        sync_dashboard()
+    }, true)
+}
+
+// Back/Forward should update the existing dashboard without reconnecting it.
+export function sync_dashboard() {
+    const frame = document.querySelector("iframe[data-phos]")
+    if (!frame?.contentDocument) return
+    const child = frame.contentWindow
+    if (child.location.pathname !== "/dashboard/frame" || child.location.search === location.search) return
+    child.history.replaceState(null, "", "/dashboard/frame" + location.search)
+    child.dispatchEvent(new child.PopStateEvent("popstate"))
 }
 
 // The HttpOnly session cookie is shared across tabs. Send only a wake-up,

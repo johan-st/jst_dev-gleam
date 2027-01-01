@@ -188,6 +188,7 @@ pub type Model {
     draft: String,
     reply_to: String,
     away: Bool,
+    locate: String,
     pending: String,
     typers: List(#(String, String)),
     error: String,
@@ -236,6 +237,7 @@ pub type Msg {
   Change(String, String, String)
   ReplyTo(String)
   Original(String)
+  RestoreRoom
   Latest
   HideHistory
   Edit(Post)
@@ -246,7 +248,6 @@ pub type Msg {
   Block
   Copy(Post)
   Copied(String, Bool)
-  Jump
   Retry(String)
   Discard(String)
   Respond
@@ -350,6 +351,7 @@ pub fn init(room: String) -> Model {
     draft: "",
     reply_to: "",
     away: False,
+    locate: "",
     pending: "",
     typers: [],
     error: "",
@@ -1143,9 +1145,39 @@ pub fn slots(m: Model) -> Int {
   }
 }
 
+// A shared link may arrive before the first authorized frame or while a
+// previous request is in flight. Resolve it once, never on every live update.
+fn locate_message(m: Model) -> #(Model, Effect(Msg)) {
+  let seq = m.locate
+  let next = Model(..m, locate: "")
+  case list.find(m.posts, fn(post) { post.seq == seq }) {
+    Ok(post) if !post.details.deleted -> #(
+      next,
+      effect.from(fn(_) { jump(seq) }),
+    )
+    Error(_) if m.more -> change(next, "older", seq, "")
+    _ -> #(
+      Model(
+        ..next,
+        error: "The original message is unavailable. It may have expired or been removed.",
+      ),
+      effect.none(),
+    )
+  }
+}
+
 /// Keep each draft separate until its corresponding operation succeeds.
 pub fn update(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
   let #(next, fx) = update_message(m, msg)
+  let #(next, fx) = case
+    next.locate != "" && next.pending == "" && next.status == Online
+  {
+    True -> {
+      let #(next, jump) = locate_message(next)
+      #(next, effect.batch([fx, jump]))
+    }
+    False -> #(next, fx)
+  }
   let save =
     m.room != ""
     && !string.starts_with(m.room, "game-")
@@ -1383,17 +1415,18 @@ fn update_message(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       Model(..m, reply_to: seq, selected: "", options: False, search: ""),
       composer_focus(m.room, False),
     )
+    RestoreRoom -> #(
+      Model(..m, search: "", options: False, locate: ""),
+      effect.from(fn(_) { jump("room") }),
+    )
     Latest -> #(
-      Model(..m, search: "", options: False, away: False),
+      Model(..m, search: "", options: False, away: False, locate: ""),
       effect.from(fn(_) { jump("latest") }),
     )
-    Original(seq) -> {
-      let next = Model(..m, search: "", options: False)
-      case list.any(m.posts, fn(p) { p.seq == seq }) {
-        True -> #(next, effect.from(fn(_) { jump(seq) }))
-        False -> change(next, "older", seq, "")
-      }
-    }
+    Original(seq) -> #(
+      Model(..m, search: "", options: False, locate: seq, error: ""),
+      effect.none(),
+    )
     HideHistory -> #(Model(..m, history: no_history), effect.none())
     Edit(post) ->
       case
@@ -1461,10 +1494,6 @@ fn update_message(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         )
         False -> #(m, effect.none())
       }
-    Jump -> #(
-      Model(..m, search: "", options: False),
-      effect.from(fn(_) { jump(m.first) }),
-    )
     Changed(_) if m.editing -> #(m, effect.none())
     Changed(text) -> {
       let pulse = case

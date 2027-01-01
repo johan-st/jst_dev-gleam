@@ -254,7 +254,7 @@ fn expanded_url_card(
           meta_row("Owner", url.created_by),
           ui.button_link(
             "Link details",
-            routes.to_string(routes.UrlShortInfo(url.id)),
+            routes.UrlShortInfo(url.id),
             ui.ColorTeal,
             False,
           ),
@@ -329,7 +329,7 @@ pub fn details(
     ui.page_title("Short link", "url-info"),
     ui.button_link(
       "Back to short links",
-      routes.to_string(routes.UrlShortIndex),
+      routes.UrlShortIndex,
       ui.ColorTeal,
       False,
     ),

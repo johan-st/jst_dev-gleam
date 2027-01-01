@@ -585,7 +585,7 @@ pub fn thread(m: chat.Model) -> Element(chat.Msg) {
           ui.quiet_action(
             "Jump to first unread",
             "Jump to first unread",
-            chat.Jump,
+            chat.Original(first),
           )
         _, _ -> element.none()
       },
@@ -834,7 +834,7 @@ pub fn header(m: chat.Model, unread: Int) -> Element(chat.Msg) {
         _, _, other -> #(other, ui.ColorNeutral)
       }
       ui.conversation_header(
-        routes.to_string(routes.Chat),
+        routes.Chat,
         unread,
         r.peer,
         status,
@@ -858,12 +858,7 @@ pub fn view(m: chat.Model) -> List(Element(chat.Msg)) {
       False ->
         ui.flex_between(
           ui.page_title("Chat", "chat-room-title"),
-          ui.button_link(
-            "All chats",
-            routes.to_string(routes.Chat),
-            ui.ColorNeutral,
-            False,
-          ),
+          ui.button_link("All chats", routes.Chat, ui.ColorNeutral, False),
         )
     },
     chat_index.feedback(m),

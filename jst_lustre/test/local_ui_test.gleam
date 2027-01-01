@@ -188,7 +188,11 @@ pub fn protected_links_retain_the_route_when_signed_out_test() {
   let view = fn(route, auth) {
     page.from_route(False, route, auth, articles, urls)
   }
-  let tabs = list.map(["people", "invites", "roles", "actions"], routes.Access)
+  let tabs =
+    list.map(
+      [routes.People, routes.Invites, routes.Roles, routes.Actions],
+      routes.Access,
+    )
   let links = [
     routes.ArticleEdit("one"),
     routes.UrlShortInfo("one"),
@@ -200,8 +204,9 @@ pub fn protected_links_retain_the_route_when_signed_out_test() {
   list.each(links, fn(route) {
     view(route, session.Pending) |> should.equal(page.Loading(route))
     let prompt = view(route, session.Unauthenticated)
-    let assert page.PageError(page.AuthenticationRequired(_, _)) = prompt
-    page.to_uri(prompt) |> should.equal(routes.to_uri(route))
+    let assert page.PageError(page.AuthenticationRequired(requested, _)) =
+      prompt
+    requested |> should.equal(route)
   })
   view(routes.Join, session.Unauthenticated) |> should.equal(page.PageJoin)
 }

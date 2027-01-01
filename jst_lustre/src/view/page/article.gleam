@@ -1,24 +1,17 @@
 import article.{type Article}
-import gleam/list
-import gleam/option.{type Option, None, Some}
-import gleam/uri
+import gleam/option.{type Option}
 import lustre/attribute as attr
 import lustre/element.{type Element}
 import lustre/element/html
-
-import session
-import utils/error_string
-import utils/jot_to_lustre
-import utils/remote_data.{Errored, Loaded, NotInitialized, Pending}
-
 import routes
+import session
+import utils/jot_to_lustre
 import view/page/partials/article_partials as parts
 import view/ui
 
 pub fn view_article_page(
   article: Article,
   sess: session.Session,
-  edit_msg: fn(uri.Uri) -> msg,
   publish_msg: fn(Article) -> msg,
   unpublish_msg: fn(Article) -> msg,
   delete_msg: fn(Article) -> msg,
@@ -31,7 +24,6 @@ pub fn view_article_page(
     parts.view_article_actions(
       article,
       sess,
-      edit_msg,
       publish_msg,
       unpublish_msg,
       delete_msg,
@@ -71,6 +63,6 @@ pub fn view_article_page(
 pub fn view_article_not_found() -> List(Element(msg)) {
   [
     ui.page_title("Article unavailable", "article-not-found-title"),
-    ui.button_link("Browse all articles", "/articles", ui.ColorTeal, False),
+    ui.button_link("Browse all articles", routes.Articles, ui.ColorTeal, False),
   ]
 }

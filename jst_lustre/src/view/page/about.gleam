@@ -17,7 +17,10 @@ pub fn view() -> List(Element(msg)) {
       ),
       html.p([], [
         html.text("If you find something useful or just want to get in touch, "),
-        ui.link_primary("ping me here", routes.to_string(routes.Notifications)),
+        ui.link_primary(
+          "ping me here",
+          routes.Notifications(routes.ContactChat),
+        ),
         html.text("."),
       ]),
     ]),

@@ -237,7 +237,10 @@ export function connect(id, token, receive, created) {
 export const messageID = () => crypto.randomUUID();
 
 export function jump(seq) {
-  connections.get("room")?.viewport.jump(seq);
+  const view = connections.get("room");
+  if (!view) return;
+  if (seq) view.older = undefined;
+  view.viewport.jump(seq);
 }
 
 export function command(kind, text, id, target) {

@@ -109,7 +109,6 @@ pub opaque type Samples {
     plain_expanded: Bool,
     panel_help: Bool,
     panel_sound: Bool,
-    panel: String,
     preview: chat.Model,
     private_actions: Bool,
     private_reaction: String,
@@ -143,7 +142,6 @@ fn initial_samples() -> Samples {
     plain_expanded: False,
     panel_help: False,
     panel_sound: True,
-    panel: "private",
     selected_file: chat.Empty,
     private_actions: False,
     private_editor: None,
@@ -199,6 +197,7 @@ type Model {
     base_uri: Uri,
     access: access.Model,
     route: Route,
+    dashboard_initial: Option(String),
     game: game.Model,
     lobby: lobby.Model,
     session: Session,
@@ -217,7 +216,6 @@ type Model {
     login_loading: Bool,
     login_failed: Bool,
     // Notification form fields
-    contact_tab: String,
     notification_form_message: String,
     notification_sending: Bool,
     // Profile page state
@@ -278,8 +276,11 @@ pub type Msg {
   AccessMsg(access.Msg)
   GameMsg(game.Msg)
   LobbyMsg(lobby.Msg)
-  UserNavigatedTo(uri: Uri)
-  UserMouseDownNavigation(uri: Uri)
+  LocationChanged(uri: Uri)
+  Navigate(uri: Uri)
+  DashboardFilters(uri: Uri)
+  RetryProfile
+  SampleHome(fn(Samples) -> Samples)
   ProfileMenuToggled
   UiModalToggled
   SampleChanged(fn(Samples) -> Samples)
@@ -298,6 +299,7 @@ pub type Msg {
   ArticleDeleteResponse(
     generation: Int,
     id: String,
+    slug: String,
     result: Result(String, HttpError),
   )
   ArticlePublishClicked(article: Article)
@@ -337,7 +339,6 @@ pub type Msg {
   WindowUnfocused
 
   // Notifications
-  ContactTab(String)
   NotificationFormMessageUpdated(String)
   NotificationSendClicked
   NotificationSendResponse(Result(NotificationResponse, HttpError))
@@ -458,13 +459,11 @@ fn update_site(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       changed,
       model.session != next.session,
     )
-  let choosing = case next.route {
-    routes.Hnefatafl(_) -> True
-    _ -> False
-  }
+  let choosing = is_game(next.route)
   let #(room, members) = game.sync_members(model.game, next.game, choosing)
-  let conversation = case room.panel, next.chat.unread {
-    game.RoomChat, n if n > 0 -> chat.mark_read(next.chat)
+  let conversation = case next.route, next.chat.unread {
+    routes.GameRoom(_, routes.RoomChat(_)), n if n > 0 ->
+      chat.mark_read(next.chat)
     _, _ -> next.chat
   }
   let next = Model(..next, lobby: games, game: room, chat: conversation)
@@ -513,6 +512,137 @@ fn update_site(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
   }
 }
 
+// Browser location changes are the sole source of navigation state.
+type History {
+  Push
+  Replace
+}
+
+fn write_location(
+  current: Route,
+  route: Route,
+  action: History,
+  fragment: Option(String),
+) -> Effect(Msg) {
+  case route {
+    routes.NotFound(_) -> effect.none()
+    _ if route == current && fragment == None -> effect.none()
+    _ -> {
+      let uri = routes.to_uri(route)
+      case action {
+        Push -> modem.push(uri.path, uri.query, fragment)
+        Replace -> modem.replace(uri.path, uri.query, fragment)
+      }
+    }
+  }
+}
+
+fn navigate(model: Model, route: Route) -> Effect(Msg) {
+  write_location(model.route, route, Push, None)
+}
+
+// A successful deletion invalidates the detail page. A late response must
+// leave the user alone if they already navigated somewhere else.
+fn after_delete(model: Model, removed: Route, index: Route) -> Effect(Msg) {
+  case model.route == removed {
+    True -> write_location(model.route, index, Replace, None)
+    False -> effect.none()
+  }
+}
+
+@external(javascript, "./app.ffi.mjs", "watch_dashboard")
+fn watch_dashboard(navigate: fn(String, Bool) -> Nil) -> Nil
+
+@external(javascript, "./app.ffi.mjs", "sync_dashboard")
+fn sync_dashboard() -> Nil
+
+fn dashboard_links() -> Effect(Msg) {
+  use dispatch <- effect.from
+  watch_dashboard(fn(path, replace) {
+    case uri.parse(path) {
+      Ok(uri) ->
+        dispatch(case replace {
+          True -> DashboardFilters(uri)
+          False -> Navigate(uri)
+        })
+      Error(_) -> Nil
+    }
+  })
+}
+
+fn is_game(route: Route) -> Bool {
+  case route {
+    routes.Hnefatafl | routes.GameRoom(..) -> True
+    _ -> False
+  }
+}
+
+// Keep the active sockets, drafts and board when moving within one room.
+// New invitation fragments must still pass through the normal admission flow.
+fn location_changed(model: Model, uri: Uri) -> #(Model, Effect(Msg)) {
+  let route = routes.from_uri(uri)
+  let next = Model(..model, route:, profile_menu_open: False)
+  case model.route, route, uri.fragment {
+    routes.GameRoom(id, _), routes.GameRoom(target, _), None
+    | routes.ChatRoom(id, _), routes.ChatRoom(target, _), None
+      if id == target
+    -> follow_message(model.route, next)
+    routes.Dashboard(_), routes.Dashboard(_), _
+    | routes.Debug(_), routes.Debug(_), _
+    -> #(next, effect.from(fn(_) { sync_dashboard() }))
+    _, _, _ -> {
+      let #(next, effects) = update_navigation(model, uri)
+      let #(next, site_socket) = ensure_site_socket(next)
+      let #(next, chat_socket) = navigate_chat(next, False)
+      let effects = effect.batch([effects, chat_socket, site_socket])
+      case is_game(model.route) || is_game(next.route) {
+        False -> #(next, effects)
+        True -> {
+          let room = game.Model(..game_page(uri), auth: model.session)
+          let attempt = case lobby.opening(model.lobby) {
+            Some(reply) if reply.id == room.id -> reply.attempt
+            _ -> ""
+          }
+          #(
+            Model(..next, game: room),
+            effect.batch([
+              effects,
+              effect.map(game.start_room(room, attempt), GameMsg),
+            ]),
+          )
+        }
+      }
+    }
+  }
+}
+
+fn follow_message(previous: Route, model: Model) -> #(Model, Effect(Msg)) {
+  case routes.message_target(previous), routes.message_target(model.route) {
+    old, new if old == new -> #(model, effect.none())
+    _, Some(seq) -> update_chat(model, chat.Original(seq))
+    Some(_), None -> update_chat(model, chat.RestoreRoom)
+    _, _ -> #(model, effect.none())
+  }
+}
+
+fn open_message(model: Model, seq: String) -> #(Model, Effect(Msg)) {
+  let route = routes.with_message(model.route, Some(seq))
+  case route == model.route {
+    True -> update_chat(model, chat.Original(seq))
+    False -> #(model, navigate(model, route))
+  }
+}
+
+fn update_chat(model: Model, action: chat.Msg) -> #(Model, Effect(Msg)) {
+  let #(next, effects) = chat.update(model.chat, action)
+  let chat_join = case next.status {
+    chat.Online -> ""
+    _ -> model.chat_join
+  }
+  let model = Model(..model, chat: next, chat_join:)
+  #(model, effect.map(effects, ChatMsg))
+}
+
 fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
   case msg {
     SessionBound(generation, _) if generation != model.session_generation -> #(
@@ -535,7 +665,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         lobby.opening(games)
       {
         routes.Games, None, Some(reply) ->
-          modem.push(routes.to_string(routes.Hnefatafl(reply.id)), None, None)
+          navigate(model, routes.GameRoom(reply.id, routes.GameLog))
         _, _, _ -> effect.none()
       }
       #(
@@ -551,12 +681,18 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     GameMsg(game.SignIn) -> update(model, LoginFormToggled)
     GameMsg(game.Created(id, ok)) -> #(
       model,
-      modem.push(routes.to_string(routes.Hnefatafl(id)), None, case ok {
-        True -> None
-        False -> Some("unconfirmed")
-      }),
+      write_location(
+        model.route,
+        routes.GameRoom(id, routes.GameLog),
+        Push,
+        case ok {
+          True -> None
+          False -> Some("unconfirmed")
+        },
+      ),
     )
     GameMsg(action) -> {
+      // Bookmarks always follow the current game. Round and move are local.
       let #(next, effects) = game.update(model.game, action)
       let #(next, socket) = game_chat(Model(..model, game: next))
       #(next, effect.batch([effect.map(effects, GameMsg), socket]))
@@ -617,40 +753,20 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     }
 
     // NAVIGATION
-    UserNavigatedTo(uri) -> {
-      let #(next, effects) = update_navigation(model, uri)
-      let #(next, site_socket) = ensure_site_socket(next)
-      let #(next, chat_socket) = navigate_chat(next, False)
-      let effects = effect.batch([effects, chat_socket])
-      case model.route, next.route {
-        routes.Hnefatafl(_), _ | _, routes.Hnefatafl(_) -> {
-          let room = game.Model(..game_page(uri), auth: model.session)
-          let attempt = case lobby.opening(model.lobby) {
-            Some(reply) if reply.id == room.id -> reply.attempt
-            _ -> ""
-          }
-          #(
-            Model(..next, game: room),
-            effect.batch([
-              effects,
-              site_socket,
-              effect.map(game.start_room(room, attempt), GameMsg),
-            ]),
-          )
-        }
-        _, _ -> #(next, effect.batch([effects, site_socket]))
-      }
-    }
-    UserMouseDownNavigation(uri) -> {
-      case routes.from_uri(uri) {
-        routes.NotFound(_) -> #(model, effect.none())
-        target if target == model.route && uri.fragment == None -> #(
-          Model(..model, profile_menu_open: False),
-          effect.none(),
-        )
-        _ -> #(model, modem.push(uri.path, uri.query, uri.fragment))
-      }
-    }
+    LocationChanged(uri) -> location_changed(model, uri)
+    DashboardFilters(uri) -> #(
+      model,
+      write_location(model.route, routes.from_uri(uri), Replace, None),
+    )
+    Navigate(uri) -> #(
+      Model(..model, profile_menu_open: False),
+      write_location(model.route, routes.from_uri(uri), Push, uri.fragment),
+    )
+    RetryProfile -> load_profile(clear_profile(model))
+    SampleHome(change) -> #(
+      Model(..model, samples: change(model.samples)),
+      navigate(model, routes.UiComponents(routes.Private)),
+    )
     // MENU
     ProfileMenuToggled -> {
       #(
@@ -727,17 +843,14 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       let model =
         Model(..model, article_edits: dict.delete(model.article_edits, id))
       case dict.get(model.article_kv.data, id) {
-        Ok(live) -> #(
-          model,
-          modem.push(routes.to_string(routes.Article(live.slug)), None, None),
-        )
+        Ok(live) -> #(model, navigate(model, routes.Article(live.slug)))
         Error(_) -> #(model, effect.none())
       }
     }
     ArticleDraftSaveClicked(id) -> save_article(model, id)
     ArticleDraftSaved(generation, _, _, _)
       | ArticleUpdateResponse(generation, _)
-      | ArticleDeleteResponse(generation, _, _)
+      | ArticleDeleteResponse(generation, _, _, _)
       | ArticleCreateResponse(generation, _)
       if generation != model.session_generation
     -> #(model, effect.none())
@@ -863,34 +976,17 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       model,
       effect.none(),
     )
-    InboxMsg(chat.Requested(_, _))
-      if model.route != routes.Chat && model.route != routes.Notifications
-    -> #(
-      Model(
-        ..model,
-        inbox: chat.Model(
-          ..chat.reset_picker(model.inbox),
-          draft: "",
-          pending: "",
-        ),
-      ),
-      effect.none(),
-    )
     InboxMsg(chat.Requested(id, _)) -> {
-      // The authorized room shows the current delivery state and retry action.
-      let next = chat.init(id)
-      #(
-        Model(
-          ..model,
-          chat: next,
-          inbox: chat.Model(
-            ..chat.reset_picker(model.inbox),
-            draft: "",
-            pending: "",
-          ),
-        ),
-        modem.push(routes.to_string(routes.ChatRoom(id)), None, None),
-      )
+      let inbox =
+        chat.Model(..chat.reset_picker(model.inbox), draft: "", pending: "")
+      let model = Model(..model, inbox:)
+      case model.route {
+        routes.Chat | routes.Notifications(_) -> #(
+          Model(..model, chat: chat.init(id)),
+          navigate(model, routes.ChatRoom(id, None)),
+        )
+        _ -> #(model, effect.none())
+      }
     }
     InboxMsg(action) -> {
       let #(next, effects) = chat.update(model.inbox, action)
@@ -898,7 +994,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     }
     ChatMsg(chat.Left(id, True)) if id == model.chat.room -> #(
       Model(..model, chat: chat.init(""), drafts: dict.delete(model.drafts, id)),
-      modem.push(routes.to_string(routes.Chat), None, None),
+      write_location(model.route, routes.Chat, Replace, None),
     )
     ChatMsg(chat.Left(id, _)) if id != model.chat.room -> #(
       model,
@@ -911,14 +1007,13 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       }
       update(model, ToolMsg(tools.Submit(action)))
     }
-    ChatMsg(action) -> {
-      let #(next, effects) = chat.update(model.chat, action)
-      let chat_join = case next.status {
-        chat.Online -> ""
-        _ -> model.chat_join
-      }
-      #(Model(..model, chat: next, chat_join:), effect.map(effects, ChatMsg))
+    ChatMsg(chat.Original(seq)) -> open_message(model, seq)
+    ChatMsg(chat.Latest) -> {
+      let #(model, latest) = update_chat(model, chat.Latest)
+      let clear = navigate(model, routes.with_message(model.route, None))
+      #(model, effect.batch([latest, clear]))
     }
+    ChatMsg(action) -> update_chat(model, action)
     ToolMsg(msg) -> {
       let #(next, fx) = tools.update(model.tools, msg, model.base_uri)
       #(Model(..model, tools: next), effect.map(fx, ToolMsg))
@@ -975,18 +1070,15 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           }
           #(
             model,
-            modem.push(
+            navigate(
+              model,
               case
                 article.can_view(created_article, model.session)
                 && article.can_edit(created_article, model.session)
               {
                 True -> routes.ArticleEdit(created_article.id)
                 False -> routes.Articles
-              }
-                |> routes.to_uri
-                |> uri.to_string,
-              None,
-              None,
+              },
             ),
           )
         }
@@ -1013,24 +1105,22 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     ArticleDeleteConfirmClicked(article) -> {
       #(
         Model(..model, delete_confirmation: None),
-        effect.batch([
-          article.article_delete(
-            ArticleDeleteResponse(model.session_generation, article.id, _),
+        article.article_delete(
+          ArticleDeleteResponse(
+            model.session_generation,
             article.id,
-            model.base_uri,
+            article.slug,
+            _,
           ),
-          modem.push(
-            routes.Articles |> routes.to_uri |> uri.to_string,
-            None,
-            None,
-          ),
-        ]),
+          article.id,
+          model.base_uri,
+        ),
       )
     }
     ArticleDeleteCancelClicked -> {
       #(Model(..model, delete_confirmation: None), effect.none())
     }
-    ArticleDeleteResponse(_, id, result) -> {
+    ArticleDeleteResponse(_, id, slug, result) -> {
       case result {
         Ok(_) -> {
           let updated_articles =
@@ -1042,7 +1132,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               article_kv: model.article_kv |> sync.kv_set_data(updated_articles),
               article_edits: dict.delete(model.article_edits, id),
             ),
-            effect.none(),
+            after_delete(model, routes.Article(slug), routes.Articles),
           )
         }
         Error(_) -> #(model, effect.none())
@@ -1166,11 +1256,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               short_url_kv: model.short_url_kv
                 |> sync.kv_set_data(updated_short_urls),
             ),
-            modem.push(
-              uri.to_string(routes.to_uri(routes.UrlShortIndex)),
-              None,
-              None,
-            ),
+            after_delete(model, routes.UrlShortInfo(id), routes.UrlShortIndex),
           )
         }
         Error(_) -> #(model, effect.none())
@@ -1241,10 +1327,6 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       #(Model(..model, expanded_urls: updated_expanded_urls), effect.none())
     }
     // NOTIFICATION HANDLERS
-    ContactTab(tab) -> #(
-      Model(..model, contact_tab: tab, notice: Ready),
-      effect.none(),
-    )
     NotificationFormMessageUpdated(message) -> {
       #(
         Model(..model, notification_form_message: message, notice: Ready),
@@ -1789,11 +1871,7 @@ fn save_article(model: Model, id: String) -> #(Model, Effect(Msg)) {
                 submitted,
                 model.base_uri,
               ),
-              modem.push(
-                routes.to_string(routes.Article(submitted.slug)),
-                None,
-                None,
-              ),
+              navigate(model, routes.Article(submitted.slug)),
             ]),
           )
         }
@@ -1808,7 +1886,8 @@ fn ensure_site_socket(model: Model) -> #(Model, Effect(Msg)) {
   case model.site_ws_started, model.route, model.session {
     True, _, _
     | _, routes.Games, _
-    | _, routes.Hnefatafl(_), _
+    | _, routes.Hnefatafl, _
+    | _, routes.GameRoom(..), _
     | _, _, session.Pending
     -> #(model, effect.none())
     False, _, _ -> open_site_socket(model)
@@ -1837,7 +1916,7 @@ fn open_site_socket(model: Model) -> #(Model, Effect(Msg)) {
 
 fn game_page(uri: Uri) -> game.Model {
   case routes.from_uri(uri) {
-    routes.Hnefatafl(id) -> game.init(id, uri.fragment)
+    routes.GameRoom(id, _) -> game.init(id, uri.fragment)
     _ -> game.init("", None)
   }
 }
@@ -1894,7 +1973,7 @@ fn load_profile(model: Model) -> #(Model, Effect(Msg)) {
 fn load_access(model: Model) -> #(Model, Effect(Msg)) {
   case model.route {
     routes.Access(tab) -> {
-      let screen = access.select_tab(model.access, tab)
+      let screen = access.select_tab(model.access, routes.access_key(tab))
       let #(screen, fetch) = access.load(screen, model.session)
       #(Model(..model, access: screen), effect.map(fetch, AccessMsg))
     }
@@ -1916,7 +1995,6 @@ fn clear_user_forms(model: Model) -> Model {
       short_url_form_short_code: "",
       short_url_save: Ready,
       tools: tools.empty(model.tools.generation + 1),
-      contact_tab: "chat",
       notification_form_message: "",
       notification_sending: False,
       expanded_urls: set.new(),
@@ -1924,6 +2002,14 @@ fn clear_user_forms(model: Model) -> Model {
       delete_confirmation: None,
       game: game.clear_session(model.game),
     ),
+  )
+}
+
+// Queue a deep link until the first authorized room snapshot arrives.
+fn init_chat(room: String, route: Route) -> chat.Model {
+  chat.Model(
+    ..chat.init(room),
+    locate: option.unwrap(routes.message_target(route), ""),
   )
 }
 
@@ -1937,13 +2023,13 @@ fn game_chat(model: Model) -> #(Model, Effect(Msg)) {
     session.Pending -> False
   }
   case model.route, model.game.room, allowed, model.chat.room == room {
-    routes.Hnefatafl(_), Some(_), True, False -> #(
-      Model(..model, chat: chat.init(room)),
+    routes.GameRoom(..), Some(_), True, False -> #(
+      Model(..model, chat: init_chat(room, model.route)),
       effect.map(chat.start(room), fn(msg) {
         SessionBound(model.session_generation, ChatMsg(msg))
       }),
     )
-    routes.Hnefatafl(_), None, _, True -> #(
+    routes.GameRoom(..), None, _, True -> #(
       Model(..model, chat: chat.init("")),
       effect.map(chat.stop(), ChatMsg),
     )
@@ -1968,7 +2054,7 @@ fn navigate_chat(model: Model, changed_identity: Bool) -> #(Model, Effect(Msg)) 
   }
   let model = Model(..model, drafts:)
   let target = case model.route {
-    routes.ChatRoom(id) -> Some(id)
+    routes.ChatRoom(id, _) -> Some(id)
     _ -> None
   }
   case target, model.session {
@@ -1987,12 +2073,12 @@ fn navigate_chat(model: Model, changed_identity: Bool) -> #(Model, Effect(Msg)) 
           case dict.get(drafts, id) {
             Ok(draft) ->
               chat.Model(
-                ..chat.init(id),
+                ..init_chat(id, model.route),
                 draft: draft.text,
                 reply_to: draft.target,
                 outbox: draft.outbox,
               )
-            Error(_) -> chat.init(id)
+            Error(_) -> init_chat(id, model.route)
           }
       }
       #(
@@ -2036,7 +2122,7 @@ fn set_session(model: Model, auth: Session) -> #(Model, Effect(Msg)) {
   }
   let room = game.Model(..model.game, auth:)
   let reconnect = case model.route, model.session == auth {
-    routes.Hnefatafl(_), False -> effect.map(game.start(room), GameMsg)
+    routes.GameRoom(..), False -> effect.map(game.start(room), GameMsg)
     _, _ -> effect.none()
   }
   let #(model, fetch) = load_profile(Model(..model, session: auth, game: room))
@@ -2082,11 +2168,10 @@ fn update_navigation(model: Model, uri: Uri) -> #(Model, Effect(Msg)) {
     routes.Access(_), routes.Access(_) -> model
     routes.Access(_), _ | routes.Join, _ ->
       Model(..model, access: access.clear(model.access))
-    routes.Notifications, routes.Notifications -> model
-    routes.Notifications, _ ->
+    routes.Notifications(_), routes.Notifications(_) -> model
+    routes.Notifications(_), _ ->
       Model(
         ..model,
-        contact_tab: "chat",
         notification_form_message: "",
         inbox: chat.Model(..model.inbox, draft: "", pending: "", error: ""),
       )
@@ -2102,11 +2187,25 @@ fn update_navigation(model: Model, uri: Uri) -> #(Model, Effect(Msg)) {
       )
     routes.Profile, routes.Profile -> model
     routes.Profile, _ -> clear_profile(model)
-    routes.UiComponents, _ -> Model(..model, samples: initial_samples())
+    routes.UiComponents(_), routes.UiComponents(_) -> model
+    routes.UiComponents(_), _ -> Model(..model, samples: initial_samples())
     _, _ -> model
   }
+  let model = case route {
+    routes.Dashboard(query) | routes.Debug(query) ->
+      Model(..model, dashboard_initial: query)
+    routes.UiComponents(tab) -> {
+      let samples = model.samples
+      let preview = case tab {
+        routes.ChatExample -> chat.mark_read(samples.preview)
+        _ -> samples.preview
+      }
+      Model(..model, samples: Samples(..samples, preview:, copied: False))
+    }
+    _ -> Model(..model, dashboard_initial: None)
+  }
   let chat_join = case route, uri.fragment {
-    routes.ChatRoom(_), Some("join=" <> token) -> token
+    routes.ChatRoom(..), Some("join=" <> token) -> token
     _, _ -> ""
   }
   let model =
@@ -2140,9 +2239,9 @@ fn view(model: Model) -> Element(Msg) {
       kv_url: model.short_url_kv,
     )
   case page, session.permission_any(model.session, ["phos.view"]) {
-    page.PageDashboard(query), True ->
+    page.PageDashboard(_), True ->
       html.main([attr.class("fixed inset-0")], [
-        page_debug.phos_frame(model.session, query),
+        page_debug.phos_frame(model.session, model.dashboard_initial),
       ])
     _, _ -> view_site(page, model)
   }
@@ -2156,14 +2255,14 @@ fn view_site(page: page.Page, model: Model) -> Element(Msg) {
   }
   // The board and trace waterfall use the available width on large screens.
   let layout = case page {
-    page.PageHnefatafl(_) -> "hf-game py-4"
-    page.PageDebug -> page_debug.layout(model.session)
+    page.PageHnefatafl(..) -> "hf-game py-4"
+    page.PageDebug(_) -> page_debug.layout(model.session)
     _ -> "max-w-screen-md py-6 sm:py-8 md:py-10"
   }
   html.div(
     [
-      mouse.navigation("mousedown", UserMouseDownNavigation),
-      mouse.navigation("click", UserMouseDownNavigation),
+      mouse.navigation("mousedown", Navigate),
+      mouse.navigation("click", Navigate),
       attr.class(
         "bg-zinc-900 text-zinc-100 selection:bg-pink-700 selection:text-zinc-100 "
         <> case conversation {
@@ -2203,12 +2302,13 @@ fn page_content(page: page.Page, model: Model) -> List(Element(Msg)) {
         False -> element.none()
       },
     ]
-    page.PageHnefatafl(id) ->
+    page.PageHnefatafl(id, tab) ->
       case model.session {
         session.Pending -> view_loading()
         _ -> [
           hnefatafl.view(
             model.game,
+            tab,
             GameMsg,
             case model.chat.room == "game-" <> id {
               True -> Some(element.map(chat_room.game(model.chat), ChatMsg))
@@ -2246,7 +2346,6 @@ fn page_content(page: page.Page, model: Model) -> List(Element(Msg)) {
           view_article.view_article_page(
             article,
             session,
-            UserMouseDownNavigation,
             ArticlePublishClicked,
             ArticleUnpublishClicked,
             ArticleDeleteClicked,
@@ -2320,7 +2419,7 @@ fn page_content(page: page.Page, model: Model) -> List(Element(Msg)) {
         },
       ])
     page.PageDjotDemo(_) -> view_djot_demo(model.djot_demo_content)
-    page.PageUiComponents -> view_ui_components(model.samples)
+    page.PageUiComponents(tab) -> view_ui_components(model.samples, tab)
     page.PageChatIndex ->
       list.append(
         chat_index.view(model.inbox) |> list.map(element.map(_, InboxMsg)),
@@ -2334,12 +2433,16 @@ fn page_content(page: page.Page, model: Model) -> List(Element(Msg)) {
         chat_room.view(model.chat) |> list.map(element.map(_, ChatMsg)),
         [element.map(tools.feedback(model.tools), ToolMsg)],
       )
-    page.PageNotifications -> view_notifications(model)
+    page.PageNotifications(tab) -> view_notifications(model, tab)
     page.PageProfile(_) -> view_profile(model)
-    page.PageDashboard(query) -> [page_debug.phos_frame(model.session, query)]
-    page.PageDebug ->
+    page.PageDashboard(_) -> [
+      page_debug.phos_frame(model.session, model.dashboard_initial),
+    ]
+    page.PageDebug(query) ->
       page_debug.view(
         model.session,
+        model.dashboard_initial,
+        query,
         model.article_kv,
         model.short_url_kv,
         model.sub_time,
@@ -2434,7 +2537,7 @@ fn view_profile(model: Model) -> List(Element(Msg)) {
         ui.ErrorGeneric,
         "Failed to load profile",
         "Please try again",
-        Some(UserNavigatedTo(routes.to_uri(routes.Profile))),
+        Some(RetryProfile),
       ),
     ]
     Loaded(profile, _, _) -> [
@@ -2669,7 +2772,7 @@ fn view_header(model: Model, conversation: Bool) -> Element(Msg) {
         ],
         [
           html.div([attr.classes([#("hidden md:block", conversation)])], [
-            view_internal_link(page.to_uri(page.PageIndex), [view_logo()]),
+            view_internal_link(routes.Index, [view_logo()]),
           ]),
           case conversation {
             True ->
@@ -2714,7 +2817,7 @@ fn view_header(model: Model, conversation: Bool) -> Element(Msg) {
                     attributes: [],
                   ),
                   view_header_link(
-                    target: routes.Notifications,
+                    target: routes.Notifications(routes.ContactChat),
                     current: model.route,
                     label: "Contact",
                     attributes: [],
@@ -2733,7 +2836,7 @@ fn view_header(model: Model, conversation: Bool) -> Element(Msg) {
                   _, True -> element.none()
                   0, _ -> element.none()
                   count, _ ->
-                    view_internal_link(page.to_uri(page.PageChatIndex), [
+                    view_internal_link(routes.Chat, [
                       ui.status_badge(
                         "Chat · " <> int.to_string(count),
                         ui.ColorPink,
@@ -2778,7 +2881,7 @@ fn view_header(model: Model, conversation: Bool) -> Element(Msg) {
                               ui.menu_link(
                                 "Home",
                                 ui.ColorNeutral,
-                                routes.to_string(routes.Index),
+                                routes.Index,
                               ),
                             ])
                           False -> element.none()
@@ -2815,7 +2918,7 @@ fn view_header(model: Model, conversation: Bool) -> Element(Msg) {
                               attributes: top_nav_attributes_small,
                             ),
                             view_header_link(
-                              target: routes.Notifications,
+                              target: routes.Notifications(routes.ContactChat),
                               current: model.route,
                               label: "Contact",
                               attributes: top_nav_attributes_small,
@@ -2827,13 +2930,13 @@ fn view_header(model: Model, conversation: Bool) -> Element(Msg) {
                           list.flatten([
                             [
                               view_header_link(
-                                target: routes.UiComponents,
+                                target: routes.UiComponents(routes.Private),
                                 current: model.route,
                                 label: "UI",
                                 attributes: top_nav_attributes_small,
                               ),
                               view_header_link(
-                                target: routes.Debug,
+                                target: routes.Debug(None),
                                 current: model.route,
                                 label: "Debug",
                                 attributes: top_nav_attributes_small,
@@ -2845,7 +2948,7 @@ fn view_header(model: Model, conversation: Bool) -> Element(Msg) {
                                   ui.menu_link(
                                     "Users & roles",
                                     ui.ColorTeal,
-                                    routes.to_string(routes.Access("people")),
+                                    routes.Access(routes.People),
                                   ),
                                 ]),
                               ]
@@ -2897,7 +3000,7 @@ fn view_header(model: Model, conversation: Bool) -> Element(Msg) {
                                       ui.menu_link(
                                         "Profile",
                                         ui.ColorTeal,
-                                        routes.to_string(routes.Profile),
+                                        routes.Profile,
                                       )
                                   },
                                   ui.button_menu(
@@ -2941,7 +3044,7 @@ fn view_header_link(
       ]),
       attr.attribute("data-route", routes.to_string(to)),
     ]),
-    [view_internal_link(to |> routes.to_uri, [html.text(text)])],
+    [view_internal_link(to, [html.text(text)])],
   )
 }
 
@@ -2976,7 +3079,6 @@ fn view_article_edit(model: Model, article: Article) -> List(Element(Msg)) {
         view_article.view_article_page(
           draft_article,
           session.Unauthenticated,
-          fn(_uri) { NoOp },
           fn(_article) { NoOp },
           fn(_article) { NoOp },
           fn(_article) { NoOp },
@@ -3127,38 +3229,33 @@ fn view_edit_actions(
         article.draft_content(draft),
       ),
     ]),
-    // Action buttons
-    html.div([attr.class("flex justify-between gap-4")], [
-      // Article actions (left side)
-      view_article_actions(article, session.Unauthenticated),
-      // Draft actions (right side)  
-      html.div([attr.class("flex gap-4")], [
-        html.button(
-          [
-            attr.class(
-              "px-4 py-2 bg-zinc-700 text-zinc-300 rounded-md hover:bg-zinc-600 transition-colors duration-200",
-            ),
-            mouse.on_mouse_down_no_right(ArticleDraftDiscardClicked(article.id)),
-            attr.disabled(article.draft_is_saving(draft)),
-          ],
-          [html.text("Discard Changes")],
-        ),
-        html.button(
-          [
-            attr.class(
-              "px-4 py-2 bg-teal-700 text-white rounded-md hover:bg-teal-600 transition-colors duration-200",
-            ),
-            mouse.on_mouse_down_no_right(ArticleDraftSaveClicked(article.id)),
-            attr.disabled(article.draft_is_saving(draft)),
-          ],
-          [
-            case article.draft_is_saving(draft) {
-              True -> html.text("Saving...")
-              False -> html.text("Save Article")
-            },
-          ],
-        ),
-      ]),
+    // Draft actions
+    html.div([attr.class("flex justify-end gap-4")], [
+      html.button(
+        [
+          attr.class(
+            "px-4 py-2 bg-zinc-700 text-zinc-300 rounded-md hover:bg-zinc-600 transition-colors duration-200",
+          ),
+          mouse.on_mouse_down_no_right(ArticleDraftDiscardClicked(article.id)),
+          attr.disabled(article.draft_is_saving(draft)),
+        ],
+        [html.text("Discard Changes")],
+      ),
+      html.button(
+        [
+          attr.class(
+            "px-4 py-2 bg-teal-700 text-white rounded-md hover:bg-teal-600 transition-colors duration-200",
+          ),
+          mouse.on_mouse_down_no_right(ArticleDraftSaveClicked(article.id)),
+          attr.disabled(article.draft_is_saving(draft)),
+        ],
+        [
+          case article.draft_is_saving(draft) {
+            True -> html.text("Saving...")
+            False -> html.text("Save Article")
+          },
+        ],
+      ),
     ]),
   ]
 }
@@ -3673,86 +3770,11 @@ fn url_actions(model: Model) -> url_list.Callbacks(Msg) {
 fn view_not_found(_requested_uri: Uri) -> List(Element(Msg)) {
   [
     ui.page_title("Page not found", "not-found"),
-    ui.button_link("Go home", "/", ui.ColorTeal, False),
+    ui.button_link("Go home", routes.Index, ui.ColorTeal, False),
   ]
 }
 
 // VIEW HELPERS ----------------------------------------------------------------
-
-// removed: moved to partials/article_partials.gleam
-
-// removed: moved to partials/article_partials.gleam
-
-// removed: moved to partials/article_partials.gleam
-
-fn view_article_actions(
-  article: Article,
-  session: session.Session,
-) -> Element(Msg) {
-  // Determine permissions
-  let can_edit = article.can_edit(article, session)
-  let can_publish = article.can_publish(article, session)
-  let can_delete = article.can_delete(article, session)
-
-  html.div([attr.class("flex justify-start h-10")], [
-    case can_edit {
-      True ->
-        html.button(
-          [
-            attr.class(
-              "text-gray-500 pe-4 text-underline pb-2 hover:text-teal-300 hover:border-teal-300 border-b border-zinc-700",
-            ),
-            mouse.on_mouse_down_no_right(
-              UserMouseDownNavigation(
-                routes.to_uri(routes.ArticleEdit(article.id)),
-              ),
-            ),
-          ],
-          [html.text("Edit")],
-        )
-      False -> element.none()
-    },
-    case can_publish && { article.published_at == None } {
-      True ->
-        html.button(
-          [
-            attr.class(
-              "text-gray-500 pe-4 text-underline pb-2 hover:text-green-300 hover:border-green-300 border-b border-zinc-700",
-            ),
-            mouse.on_mouse_down_no_right(ArticlePublishClicked(article)),
-          ],
-          [html.text("Publish")],
-        )
-      False -> element.none()
-    },
-    case can_publish && { article.published_at != None } {
-      True ->
-        html.button(
-          [
-            attr.class(
-              "text-gray-500 pe-4 text-underline pb-2 hover:text-yellow-300 hover:border-yellow-300 border-b border-zinc-700",
-            ),
-            mouse.on_mouse_down_no_right(ArticleUnpublishClicked(article)),
-          ],
-          [html.text("Unpublish")],
-        )
-      False -> element.none()
-    },
-    case can_delete {
-      True ->
-        html.button(
-          [
-            attr.class(
-              "text-gray-500 pe-4 text-underline pb-2 hover:text-red-400 hover:border-red-400 border-b border-zinc-700",
-            ),
-            mouse.on_mouse_down_no_right(ArticleDeleteClicked(article)),
-          ],
-          [html.text("Delete")],
-        )
-      False -> element.none()
-    },
-  ])
-}
 
 fn view_title(title: String, slug: String) -> Element(msg) {
   html.h1(
@@ -3783,8 +3805,8 @@ fn view_article_listing_loading() -> List(Element(Msg)) {
   ]
 }
 
-fn view_internal_link(uri: Uri, content: List(Element(Msg))) -> Element(Msg) {
-  html.a([attr.class(""), attr.href(uri.to_string(uri))], content)
+fn view_internal_link(route: Route, content: List(Element(Msg))) -> Element(Msg) {
+  html.a([attr.href(routes.to_string(route))], content)
 }
 
 fn view_djot_demo(content: String) -> List(Element(Msg)) {
@@ -4206,7 +4228,10 @@ fn sample_attachment(samples: Samples) -> chat.Model {
   )
 }
 
-fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
+fn view_ui_components(
+  samples: Samples,
+  tab: routes.ExampleTab,
+) -> List(Element(Msg)) {
   let toggle_options =
     SampleChanged(fn(s) {
       Samples(
@@ -4218,12 +4243,12 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
     SampleChanged(fn(s) { Samples(..s, private_actions: !s.private_actions) })
   let private =
     ui.Tab(
-      "private",
+      routes.UiComponents(routes.Private),
       "Private",
       0,
       html.div([attr.class("flex flex-col flex-1 min-h-0 gap-2")], [
         ui.conversation_header(
-          routes.to_string(routes.Chat),
+          routes.Chat,
           2,
           "Sam",
           "Online",
@@ -4404,7 +4429,7 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
   let url = "https://jst.dev/games"
   let share =
     ui.Tab(
-      "links",
+      routes.UiComponents(routes.Links),
       "Links",
       0,
       ui.copy_field(
@@ -4428,8 +4453,8 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
           "Panel examples",
           html.div([attr.class("flex w-full items-center gap-1")], [
             html.div([attr.class("min-w-0 flex-1")], [
-              case samples.panel {
-                "private" ->
+              case tab {
+                routes.Private ->
                   ui.participant(
                     board.piece("A"),
                     "Computer",
@@ -4442,7 +4467,7 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
                     board.piece("D"),
                     "You",
                     "You · Defenders",
-                    samples.panel == "chat",
+                    tab == routes.ChatExample,
                     None,
                   )
               },
@@ -4450,11 +4475,10 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
             ui.quiet_action(
               "Reset",
               "Reset example",
-              SampleChanged(fn(s) {
+              SampleHome(fn(s) {
                 let initial = initial_samples()
                 Samples(
                   ..s,
-                  panel: initial.panel,
                   preview: initial.preview,
                   private_draft: "",
                   private_reply: initial.private_reply,
@@ -4480,7 +4504,7 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
           [
             private,
             ui.Tab(
-              "request",
+              routes.UiComponents(routes.Request),
               "Request",
               0,
               ui.inline_form(
@@ -4492,29 +4516,18 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
                 },
                 "Start chat",
                 ui.ButtonStateNormal,
-                SampleChanged(fn(s) {
-                  Samples(..s, panel: "private", username: "")
-                }),
+                SampleHome(fn(s) { Samples(..s, username: "") }),
               ),
             ),
             ui.Tab(
-              "chat",
+              routes.UiComponents(routes.ChatExample),
               "Chat",
               samples.preview.unread,
               element.map(chat_room.thread(samples.preview), sample_chat),
             ),
             share,
           ],
-          samples.panel,
-          fn(panel) {
-            SampleChanged(fn(s) {
-              let preview = case panel {
-                "chat" -> chat.mark_read(s.preview)
-                _ -> s.preview
-              }
-              Samples(..s, panel:, preview:, copied: False)
-            })
-          },
+          routes.UiComponents(tab),
         ),
       ]),
     ])
@@ -4622,24 +4635,9 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
             html.text("Neutral"),
           ]),
           html.div([attr.class("flex flex-wrap gap-3")], [
-            ui.button(
-              "Normal",
-              ui.ColorNeutral,
-              ui.ButtonStateNormal,
-              UserNavigatedTo(routes.to_uri(routes.UiComponents)),
-            ),
-            ui.button(
-              "Pending",
-              ui.ColorNeutral,
-              ui.ButtonStatePending,
-              UserNavigatedTo(routes.to_uri(routes.UiComponents)),
-            ),
-            ui.button(
-              "Disabled",
-              ui.ColorNeutral,
-              ui.ButtonStateDisabled,
-              UserNavigatedTo(routes.to_uri(routes.UiComponents)),
-            ),
+            ui.button("Normal", ui.ColorNeutral, ui.ButtonStateNormal, NoOp),
+            ui.button("Pending", ui.ColorNeutral, ui.ButtonStatePending, NoOp),
+            ui.button("Disabled", ui.ColorNeutral, ui.ButtonStateDisabled, NoOp),
           ]),
         ]),
         // Pink Variant - All States
@@ -4648,24 +4646,9 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
             html.text("Pink"),
           ]),
           html.div([attr.class("flex flex-wrap gap-3")], [
-            ui.button(
-              "Normal",
-              ui.ColorPink,
-              ui.ButtonStateNormal,
-              UserNavigatedTo(routes.to_uri(routes.UiComponents)),
-            ),
-            ui.button(
-              "Pending",
-              ui.ColorPink,
-              ui.ButtonStatePending,
-              UserNavigatedTo(routes.to_uri(routes.UiComponents)),
-            ),
-            ui.button(
-              "Disabled",
-              ui.ColorPink,
-              ui.ButtonStateDisabled,
-              UserNavigatedTo(routes.to_uri(routes.UiComponents)),
-            ),
+            ui.button("Normal", ui.ColorPink, ui.ButtonStateNormal, NoOp),
+            ui.button("Pending", ui.ColorPink, ui.ButtonStatePending, NoOp),
+            ui.button("Disabled", ui.ColorPink, ui.ButtonStateDisabled, NoOp),
           ]),
         ]),
         // Teal Variant - All States
@@ -4674,24 +4657,9 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
             html.text("Teal"),
           ]),
           html.div([attr.class("flex flex-wrap gap-3")], [
-            ui.button(
-              "Normal",
-              ui.ColorTeal,
-              ui.ButtonStateNormal,
-              UserNavigatedTo(routes.to_uri(routes.UiComponents)),
-            ),
-            ui.button(
-              "Pending",
-              ui.ColorTeal,
-              ui.ButtonStatePending,
-              UserNavigatedTo(routes.to_uri(routes.UiComponents)),
-            ),
-            ui.button(
-              "Disabled",
-              ui.ColorTeal,
-              ui.ButtonStateDisabled,
-              UserNavigatedTo(routes.to_uri(routes.UiComponents)),
-            ),
+            ui.button("Normal", ui.ColorTeal, ui.ButtonStateNormal, NoOp),
+            ui.button("Pending", ui.ColorTeal, ui.ButtonStatePending, NoOp),
+            ui.button("Disabled", ui.ColorTeal, ui.ButtonStateDisabled, NoOp),
           ]),
         ]),
         // Orange Variant - All States
@@ -4700,24 +4668,9 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
             html.text("Orange"),
           ]),
           html.div([attr.class("flex flex-wrap gap-3")], [
-            ui.button(
-              "Normal",
-              ui.ColorOrange,
-              ui.ButtonStateNormal,
-              UserNavigatedTo(routes.to_uri(routes.UiComponents)),
-            ),
-            ui.button(
-              "Pending",
-              ui.ColorOrange,
-              ui.ButtonStatePending,
-              UserNavigatedTo(routes.to_uri(routes.UiComponents)),
-            ),
-            ui.button(
-              "Disabled",
-              ui.ColorOrange,
-              ui.ButtonStateDisabled,
-              UserNavigatedTo(routes.to_uri(routes.UiComponents)),
-            ),
+            ui.button("Normal", ui.ColorOrange, ui.ButtonStateNormal, NoOp),
+            ui.button("Pending", ui.ColorOrange, ui.ButtonStatePending, NoOp),
+            ui.button("Disabled", ui.ColorOrange, ui.ButtonStateDisabled, NoOp),
           ]),
         ]),
         // Red Variant - All States
@@ -4726,24 +4679,9 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
             html.text("Red"),
           ]),
           html.div([attr.class("flex flex-wrap gap-3")], [
-            ui.button(
-              "Normal",
-              ui.ColorRed,
-              ui.ButtonStateNormal,
-              UserNavigatedTo(routes.to_uri(routes.UiComponents)),
-            ),
-            ui.button(
-              "Pending",
-              ui.ColorRed,
-              ui.ButtonStatePending,
-              UserNavigatedTo(routes.to_uri(routes.UiComponents)),
-            ),
-            ui.button(
-              "Disabled",
-              ui.ColorRed,
-              ui.ButtonStateDisabled,
-              UserNavigatedTo(routes.to_uri(routes.UiComponents)),
-            ),
+            ui.button("Normal", ui.ColorRed, ui.ButtonStateNormal, NoOp),
+            ui.button("Pending", ui.ColorRed, ui.ButtonStatePending, NoOp),
+            ui.button("Disabled", ui.ColorRed, ui.ButtonStateDisabled, NoOp),
           ]),
         ]),
         // Green Variant - All States
@@ -4752,24 +4690,9 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
             html.text("Green"),
           ]),
           html.div([attr.class("flex flex-wrap gap-3")], [
-            ui.button(
-              "Normal",
-              ui.ColorGreen,
-              ui.ButtonStateNormal,
-              UserNavigatedTo(routes.to_uri(routes.UiComponents)),
-            ),
-            ui.button(
-              "Pending",
-              ui.ColorGreen,
-              ui.ButtonStatePending,
-              UserNavigatedTo(routes.to_uri(routes.UiComponents)),
-            ),
-            ui.button(
-              "Disabled",
-              ui.ColorGreen,
-              ui.ButtonStateDisabled,
-              UserNavigatedTo(routes.to_uri(routes.UiComponents)),
-            ),
+            ui.button("Normal", ui.ColorGreen, ui.ButtonStateNormal, NoOp),
+            ui.button("Pending", ui.ColorGreen, ui.ButtonStatePending, NoOp),
+            ui.button("Disabled", ui.ColorGreen, ui.ButtonStateDisabled, NoOp),
           ]),
         ]),
         html.h3([attr.class("text-lg font-medium text-zinc-100 mb-4 mt-8")], [
@@ -4820,7 +4743,10 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
     ]),
     html.section([attr.class("my-6")], [
       ui.context_heading(
-        "Games", "/games", "Hnefatafl", "sample-context-title",
+        "Games",
+        routes.Games,
+        "Hnefatafl",
+        "sample-context-title",
         ui.status_badge("Room ABCD2345", ui.ColorNeutral),
       ),
       html.div([attr.class("max-w-sm")], [
@@ -5079,8 +5005,13 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
           ),
           html.div([attr.class("flex flex-wrap gap-3 mt-4")], [
             ui.submit("Save", ui.ColorTeal, ui.ButtonStateDisabled),
-            ui.button_link("Current page", "/ui-components", ui.ColorPink, True),
-            ui.button_link("Articles", "/articles", ui.ColorNeutral, False),
+            ui.button_link(
+              "Current page",
+              routes.UiComponents(tab),
+              ui.ColorPink,
+              True,
+            ),
+            ui.button_link("Articles", routes.Articles, ui.ColorNeutral, False),
           ]),
         ]),
       ]),
@@ -5125,7 +5056,7 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
         ]),
       ]),
       ui.card_with_title("menu-items", "Menu items", [
-        ui.menu_link("Articles", ui.ColorTeal, "/articles"),
+        ui.menu_link("Articles", ui.ColorTeal, routes.Articles),
         ui.button_menu_custom(
           [html.text("Custom menu item")],
           ui.ColorNeutral,
@@ -5158,36 +5089,11 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
           html.text("Notices"),
         ]),
         html.div([attr.class("space-y-4")], [
-          ui.notice(
-            "Neutral message",
-            ui.ColorNeutral,
-            True,
-            Some(UserNavigatedTo(routes.to_uri(routes.UiComponents))),
-          ),
-          ui.notice(
-            "Success message",
-            ui.ColorGreen,
-            True,
-            Some(UserNavigatedTo(routes.to_uri(routes.UiComponents))),
-          ),
-          ui.notice(
-            "Warning message",
-            ui.ColorOrange,
-            True,
-            Some(UserNavigatedTo(routes.to_uri(routes.UiComponents))),
-          ),
-          ui.notice(
-            "Error message",
-            ui.ColorRed,
-            True,
-            Some(UserNavigatedTo(routes.to_uri(routes.UiComponents))),
-          ),
-          ui.notice(
-            "Info message",
-            ui.ColorTeal,
-            True,
-            Some(UserNavigatedTo(routes.to_uri(routes.UiComponents))),
-          ),
+          ui.notice("Neutral message", ui.ColorNeutral, True, Some(NoOp)),
+          ui.notice("Success message", ui.ColorGreen, True, Some(NoOp)),
+          ui.notice("Warning message", ui.ColorOrange, True, Some(NoOp)),
+          ui.notice("Error message", ui.ColorRed, True, Some(NoOp)),
+          ui.notice("Info message", ui.ColorTeal, True, Some(NoOp)),
           ui.notice("Primary message", ui.ColorPink, False, None),
         ]),
       ]),
@@ -5201,7 +5107,7 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
             ui.ErrorNetwork,
             "Network Error",
             "Failed to connect to server",
-            Some(UserNavigatedTo(routes.to_uri(routes.UiComponents))),
+            Some(NoOp),
           ),
           ui.error_state(
             ui.ErrorNotFound,
@@ -5213,13 +5119,13 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
             ui.ErrorPermission,
             "Access Denied",
             "You don't have permission to access this resource",
-            Some(UserNavigatedTo(routes.to_uri(routes.UiComponents))),
+            Some(NoOp),
           ),
           ui.error_state(
             ui.ErrorGeneric,
             "Something Went Wrong",
             "An unexpected error occurred",
-            Some(UserNavigatedTo(routes.to_uri(routes.UiComponents))),
+            Some(NoOp),
           ),
         ]),
       ]),
@@ -5305,12 +5211,7 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
         ui.empty_state(
           "No Items Found",
           "There are no items to display at the moment.",
-          Some(ui.button(
-            "Create New",
-            ui.ColorTeal,
-            ui.ButtonStateNormal,
-            UserNavigatedTo(routes.to_uri(routes.UiComponents)),
-          )),
+          Some(ui.button("Create New", ui.ColorTeal, ui.ButtonStateNormal, NoOp)),
         ),
       ]),
     ]),
@@ -5364,7 +5265,7 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
         html.div([attr.class("space-y-4")], [
           html.p([attr.class("text-zinc-300")], [
             html.text("Regular text with "),
-            ui.link_primary("primary link", routes.to_string(routes.UiComponents)),
+            ui.link_primary("primary link", routes.UiComponents(tab)),
             html.text(" embedded."),
           ]),
         ]),
@@ -5398,18 +5299,15 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
   ]
 }
 
-fn view_notifications(model: Model) -> List(Element(Msg)) {
+fn view_notifications(
+  model: Model,
+  tab: routes.ContactTab,
+) -> List(Element(Msg)) {
   let chat =
     html.div([attr.class("grid gap-3 pt-1")], [
       element.map(chat_index.feedback(model.inbox), InboxMsg),
       case model.inbox.error != "" && model.inbox.status == chat.Online {
-        True ->
-          ui.button_link(
-            "All chats",
-            routes.to_string(routes.Chat),
-            ui.ColorNeutral,
-            False,
-          )
+        True -> ui.button_link("All chats", routes.Chat, ui.ColorNeutral, False)
         False -> element.none()
       },
       case model.inbox.can_request {
@@ -5443,11 +5341,10 @@ fn view_notifications(model: Model) -> List(Element(Msg)) {
         ),
       ]),
       [
-        ui.Tab("chat", "Chat", 0, chat),
-        ui.Tab("push", "One-way message", 0, push),
+        ui.Tab(routes.Notifications(routes.ContactChat), "Chat", 0, chat),
+        ui.Tab(routes.Notifications(routes.OneWay), "One-way message", 0, push),
       ],
-      model.contact_tab,
-      ContactTab,
+      routes.Notifications(tab),
     ),
   ]
 }
@@ -5503,7 +5400,7 @@ fn init(_) -> #(Model, Effect(Msg)) {
   let access = access.empty(result.unwrap(uri.origin(uri), ""))
   // Only the invitation form needs its one-use fragment.
   let base_uri = case route {
-    routes.Join | routes.ChatRoom(_) -> uri.Uri(..uri, fragment: None)
+    routes.Join | routes.ChatRoom(..) -> uri.Uri(..uri, fragment: None)
     _ -> uri
   }
 
@@ -5511,6 +5408,7 @@ fn init(_) -> #(Model, Effect(Msg)) {
     Model(
       access:,
       route:,
+      dashboard_initial: None,
       game: game.Model(..game_page(uri), auth: session.Pending),
       lobby: lobby.init(),
       session: session.Pending,
@@ -5533,7 +5431,6 @@ fn init(_) -> #(Model, Effect(Msg)) {
       login_loading: False,
       login_failed: False,
       // Notification form fields
-      contact_tab: "chat",
       notification_form_message: "",
       notification_sending: False,
       // profile state
@@ -5605,7 +5502,8 @@ fn init(_) -> #(Model, Effect(Msg)) {
   #(
     model,
     effect.batch([
-      modem.init(UserNavigatedTo),
+      modem.init(LocationChanged),
+      dashboard_links(),
       navigation,
       site_socket,
       session.watch_changes(SessionChanged),

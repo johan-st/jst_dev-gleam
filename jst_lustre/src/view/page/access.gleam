@@ -1013,14 +1013,14 @@ pub fn view(model: Model, auth: session.Session) -> List(Element(Msg)) {
 
 fn tabs(page: Page) -> Element(msg) {
   let tab = fn(key, title, count) {
-    let current = page.tab == key
+    let current = page.tab == routes.access_key(key)
     let color = case current {
       True -> ui.ColorPink
       False -> ui.ColorNeutral
     }
     ui.button_link(
       title <> " (" <> int.to_string(count) <> ")",
-      routes.to_string(routes.Access(key)),
+      routes.Access(key),
       color,
       current,
     )
@@ -1032,15 +1032,15 @@ fn tabs(page: Page) -> Element(msg) {
     ],
     [
       case page.can_manage {
-        True -> tab("people", "People", page.people_count)
+        True -> tab(routes.People, "People", page.people_count)
         False -> element.none()
       },
       case page.can_revoke || page.can_invite {
-        True -> tab("invites", "Invitations", page.invite_count)
+        True -> tab(routes.Invites, "Invitations", page.invite_count)
         False -> element.none()
       },
-      tab("roles", "Roles", page.role_count),
-      tab("actions", "Actions", list.length(page.catalog)),
+      tab(routes.Roles, "Roles", page.role_count),
+      tab(routes.Actions, "Actions", list.length(page.catalog)),
     ],
   )
 }
@@ -1895,7 +1895,7 @@ fn join(
       ),
       ui.content_container([
         notice(problem, message),
-        ui.button_link("Go to jst.dev", "/", ui.ColorTeal, False),
+        ui.button_link("Go to jst.dev", routes.Index, ui.ColorTeal, False),
       ]),
     ]
   }

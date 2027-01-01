@@ -101,7 +101,7 @@ export function connect(id, round, acceptedAttempt, receive, delivered, status) 
       if (kind) {
         await post(id + "/" + kind, { token: params.get("challenge") ?? params.get(kind) }, room.attempt);
         if (current !== room) return;
-        history.replaceState(history.state, "", location.pathname);
+        history.replaceState(history.state, "", location.pathname + location.search);
       }
     } catch (e) {
       if (current !== room) return;

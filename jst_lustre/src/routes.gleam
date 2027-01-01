@@ -1,7 +1,36 @@
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
+import gleam/string
 import gleam/uri.{type Uri}
 
+/// Tabs are destinations. Each has a canonical URL and a round-trip test.
+pub type ContactTab {
+  ContactChat
+  OneWay
+}
+
+pub type GameTab {
+  GameLog
+  RoomChat(message: Option(String))
+  Rules
+}
+
+pub type AccessTab {
+  People
+  Roles
+  Invites
+  Actions
+}
+
+pub type ExampleTab {
+  Private
+  Request
+  ChatExample
+  Links
+}
+
+/// Keep navigation independent of the current session and loaded data.
 pub type Route {
   Index
   Articles
@@ -10,29 +39,30 @@ pub type Route {
   About
   DjotDemo
   Games
-  Hnefatafl(room: String)
+  Hnefatafl
+  GameRoom(room: String, tab: GameTab)
 
   // CHAT
   Chat
-  ChatRoom(String)
+  ChatRoom(room: String, message: Option(String))
 
-  // URL SHORTENER 
+  // URL SHORTENER
   UrlShortIndex
   UrlShortInfo(String)
 
   // UI COMPONENTS
-  UiComponents
+  UiComponents(tab: ExampleTab)
 
   // NOTIFICATIONS
-  Notifications
+  Notifications(tab: ContactTab)
 
   // PROFILE
   Profile
-  Access(tab: String)
+  Access(tab: AccessTab)
   Join
 
   // DEBUG
-  Debug
+  Debug(query: Option(String))
   Dashboard(query: Option(String))
 
   /// It's good practice to store whatever `Uri` we failed to match in case we
@@ -40,100 +70,186 @@ pub type Route {
   NotFound(uri: Uri)
 }
 
-fn drop_trailing_empty(segs: List(String)) -> List(String) {
-  case segs {
-    [] -> []
-    [""] -> []
-    _ -> {
-      let rev = list.reverse(segs)
-      case rev {
-        [last, ..rest] if last == "" -> list.reverse(rest)
-        _ -> segs
+fn field(query: List(#(String, String)), name: String) -> String {
+  list.key_find(query, name) |> result.unwrap("")
+}
+
+// JetStream sequences are decimal strings, potentially larger than a JS integer.
+fn message(query: List(#(String, String))) -> Option(String) {
+  let seq = field(query, "message")
+  case seq {
+    "" | "0" <> _ -> None
+    _ ->
+      case
+        string.length(seq) <= 20
+        && list.all(string.to_graphemes(seq), fn(c) {
+          string.contains("0123456789", c)
+        })
+      {
+        True -> Some(seq)
+        False -> None
       }
-    }
   }
 }
 
-fn access_tab(uri: Uri) -> String {
-  case uri.query {
-    Some(query) ->
-      case uri.parse_query(query) {
-        Ok(fields) ->
-          case list.key_find(fields, "tab") {
-            Ok("roles") -> "roles"
-            Ok("invites") -> "invites"
-            Ok("actions") -> "actions"
-            _ -> "people"
-          }
-        Error(_) -> "people"
-      }
-    _ -> "people"
-  }
-}
-
+/// Parse both incoming browser locations and internal links. Invitation
+/// fragments are redeemed separately and never become part of a route.
 pub fn from_uri(uri: Uri) -> Route {
-  case uri.path_segments(uri.path) |> drop_trailing_empty {
-    [] | [""] -> Index
+  let query = case uri.query {
+    Some(raw) -> uri.parse_query(raw) |> result.unwrap([])
+    None -> []
+  }
+  let tab = field(query, "tab")
+  case uri.path_segments(uri.path) {
+    [] -> Index
     ["articles"] -> Articles
-    ["article", slug] -> Article(slug)
-    ["article", id, "edit"] -> ArticleEdit(id)
+    ["article", slug] -> Article(segment(slug))
+    ["article", id, "edit"] -> ArticleEdit(segment(id))
     ["about"] -> About
     ["djot-demo"] -> DjotDemo
     ["games"] -> Games
-    ["games", "hnefatafl"] -> Hnefatafl("")
-    ["games", "hnefatafl", room] -> Hnefatafl(room)
+    ["games", "hnefatafl"] -> Hnefatafl
+    ["games", "hnefatafl", room] -> {
+      let panel = case tab {
+        "chat" -> RoomChat(message(query))
+        "rules" -> Rules
+        _ -> GameLog
+      }
+      GameRoom(segment(room), panel)
+    }
     ["chat"] -> Chat
-    ["chat", room_id] -> ChatRoom(room_id)
+    ["chat", id] -> ChatRoom(segment(id), message(query))
     ["url"] -> UrlShortIndex
-    ["url", uid] -> UrlShortInfo(uid)
-    ["ui-components"] -> UiComponents
-    ["push-me"] -> Notifications
+    ["url", uid] -> UrlShortInfo(segment(uid))
+    ["ui-components"] ->
+      UiComponents(case tab {
+        "request" -> Request
+        "chat" -> ChatExample
+        "links" -> Links
+        _ -> Private
+      })
+    ["push-me"] | ["notifications"] ->
+      Notifications(case tab {
+        "push" -> OneWay
+        _ -> ContactChat
+      })
     ["profile"] -> Profile
-    ["admin", "users"] -> Access(access_tab(uri))
+    ["admin", "users"] ->
+      Access(case tab {
+        "roles" -> Roles
+        "invites" -> Invites
+        "actions" -> Actions
+        _ -> People
+      })
     ["join"] | ["join", "accept"] -> Join
-    ["debug"] -> Debug
+    ["debug"] -> Debug(uri.query)
     ["dashboard"] -> Dashboard(uri.query)
     _ -> NotFound(uri)
   }
 }
 
+fn segment(encoded: String) -> String {
+  uri.percent_decode(encoded) |> result.unwrap(encoded)
+}
+
+/// The directory API uses the same keys as the browser.
+pub fn access_key(tab: AccessTab) -> String {
+  case tab {
+    People -> "people"
+    Roles -> "roles"
+    Invites -> "invites"
+    Actions -> "actions"
+  }
+}
+
+fn message_fields(seq: Option(String)) -> List(#(String, String)) {
+  case seq {
+    None -> []
+    Some(id) -> [#("message", id)]
+  }
+}
+
+fn game_fields(tab: GameTab) -> List(#(String, String)) {
+  case tab {
+    GameLog -> []
+    RoomChat(seq) -> [#("tab", "chat"), ..message_fields(seq)]
+    Rules -> [#("tab", "rules")]
+  }
+}
+
+fn query_string(fields: List(#(String, String))) -> String {
+  case fields {
+    [] -> ""
+    _ -> "?" <> uri.query_to_string(fields)
+  }
+}
+
+/// The only formatter for page links and programmatic navigation.
 pub fn to_string(route: Route) -> String {
   case route {
     Index -> "/"
     About -> "/about"
     Articles -> "/articles"
-    Article(slug) -> "/article/" <> slug
-    ArticleEdit(id) -> "/article/" <> id <> "/edit"
+    Article(slug) -> "/article/" <> uri.percent_encode(slug)
+    ArticleEdit(id) -> "/article/" <> uri.percent_encode(id) <> "/edit"
     DjotDemo -> "/djot-demo"
     Games -> "/games"
-    Hnefatafl("") -> "/games/hnefatafl"
-    Hnefatafl(room) -> "/games/hnefatafl/" <> room
+    Hnefatafl -> "/games/hnefatafl"
+    GameRoom(room, tab) ->
+      "/games/hnefatafl/"
+      <> uri.percent_encode(room)
+      <> query_string(game_fields(tab))
     Chat -> "/chat"
-    ChatRoom(room_id) -> "/chat/" <> room_id
+    ChatRoom(id, seq) ->
+      "/chat/" <> uri.percent_encode(id) <> query_string(message_fields(seq))
     UrlShortIndex -> "/url"
-    UrlShortInfo(short) -> "/url/" <> short
-    UiComponents -> "/ui-components"
-    Notifications -> "/push-me"
+    UrlShortInfo(id) -> "/url/" <> uri.percent_encode(id)
+    UiComponents(Private) -> "/ui-components"
+    UiComponents(Request) -> "/ui-components?tab=request"
+    UiComponents(ChatExample) -> "/ui-components?tab=chat"
+    UiComponents(Links) -> "/ui-components?tab=links"
+    Notifications(ContactChat) -> "/push-me"
+    Notifications(OneWay) -> "/push-me?tab=push"
     Profile -> "/profile"
-    Access(tab) -> "/admin/users?tab=" <> tab
+    Access(tab) -> "/admin/users?tab=" <> access_key(tab)
     Join -> "/join"
-    Debug -> "/debug"
+    Debug(None) -> "/debug"
+    Debug(Some(query)) -> "/debug?" <> query
     Dashboard(None) -> "/dashboard"
     Dashboard(Some(query)) -> "/dashboard?" <> query
-    NotFound(uri) -> "/404?uri=" <> uri.to_string(uri)
+    NotFound(uri) -> uri.to_string(uri)
   }
 }
 
+/// Only intentional message jumps create a link. Ordinary scrolling stays local.
+pub fn message_target(route: Route) -> Option(String) {
+  case route {
+    ChatRoom(_, seq) | GameRoom(_, RoomChat(seq)) -> seq
+    _ -> None
+  }
+}
+
+/// Set or clear the target without leaving the current conversation.
+pub fn with_message(route: Route, message: Option(String)) -> Route {
+  case route {
+    ChatRoom(id, _) -> ChatRoom(id, message)
+    GameRoom(id, RoomChat(_)) -> GameRoom(id, RoomChat(message))
+    _ -> route
+  }
+}
+
+/// Build a relative URI, keeping query parameters out of the path.
 pub fn to_uri(route: Route) -> Uri {
   let assert Ok(uri) = route |> to_string |> uri.parse
   uri
 }
 
+/// Highlight parent links independently of selected tabs or linked messages.
 pub fn is_sub(route route: Route, maybe_sub sub: Route) -> Bool {
-  let route_segs = route |> to_string |> uri.path_segments
-  let maybe_sub_segs = sub |> to_string |> uri.path_segments
-
-  do_is_sub(route_segs, maybe_sub_segs)
+  do_is_sub(
+    uri.path_segments(to_uri(route).path),
+    uri.path_segments(to_uri(sub).path),
+  )
 }
 
 fn do_is_sub(main, sub) {

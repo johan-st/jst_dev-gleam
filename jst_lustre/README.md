@@ -9,13 +9,44 @@ gleam test
 
 ```
 
+## Navigation
+
+| Action | Address and browser history |
+| --- | --- |
+| Open a page, room, tab, linked message, trace, span or event | Push one entry per change. Back and Forward restore the destination. |
+| Change dashboard filters or sorting | Replace the current URL so a refresh keeps the filters. |
+| Leave a chat or delete the article or short link on screen | Replace the unavailable page with its list after success. |
+| Redeem an invitation | Remove the secret fragment in place. |
+| Review moves, switch rounds, scroll, edit a draft or receive a live update | Leave the address and history alone. A game bookmark always opens the current board. |
+
+Define new destinations in [routes.gleam](src/routes.gleam). Give links and
+`ui.Tab` a typed route. Use `navigate` for programmatic transitions and let
+Modem report the location change. Resolve data and permissions in
+[page.gleam](src/view/page.gleam) so a signed-out visit keeps the requested URL.
+
+Add a canonical URL to [routes_test.gleam](test/routes_test.gleam) for every new
+route or tab. `gleam test` checks the exported constructors and verifies that
+each example formats and parses in both directions. Exercise refresh, Back,
+Forward and warm switches in the corresponding Chrome suite.
+
+### How routing evolved
+
+- In 2024, `61e13ed` introduced Modem for initial loads and link navigation.
+- In 2025, `e98f5a8` added typed routes. `164a676` restored slug and ID parsing
+  independent of loaded articles. `d622176` added mouse-down navigation and
+  `17ad028` served the SPA shell for deep links. After `9b5293f`, the two URL
+  builders disagreed on whether Contact lived at `/notifications` or `/push-me`.
+- In December 2026, `bceddce` unified initial and in-app navigation, including
+  admin tabs. Game and Contact tabs kept local selections in `7144cda` and
+  `93b7ed0`. Phos was embedded in Debug in `621c283` and at `/dashboard` in
+  `2aec385`. Its Home link navigated inside the frame, leaving the outer URL
+  unchanged. The parent now owns browser history for both embeds.
+
 ## Development Priorities
 
 ### High Priority
-- [ ] Clean up routes/pages code (remove duplicates, clarify usage)
 - [ ] Implement NATS article listening
 - [ ] Add proper states for initial article meta and localStorage data loading
-- [ ] Fix navigation inconsistencies (direct links vs page loads)
 - [ ] Implement hash-based anchor scrolling
 
 ### Medium Priority
@@ -26,7 +57,6 @@ gleam test
 ### Low Priority
 - [ ] Add timestamps to articles
 - [ ] Implement progressive loading for article metadata
-- [ ] Fix history duplication and navigation handling
 
 ### Done
 

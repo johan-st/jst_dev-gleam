@@ -1,5 +1,5 @@
 import gleam/json
-import gleam/option.{Some}
+import gleam/option.{None, Some}
 import gleam/string
 import gleam/uri
 import gleeunit/should
@@ -9,21 +9,21 @@ import session
 import view/page/debug
 
 pub fn phos_needs_an_active_permission_test() {
-  debug.phos_panel(session.Pending) |> should.equal([])
-  debug.phos_panel(session.Unauthenticated) |> should.equal([])
+  debug.phos_panel(session.Pending, None, None) |> should.equal([])
+  debug.phos_panel(session.Unauthenticated, None, None) |> should.equal([])
   let assert Ok(auth) =
     json.parse(
       "{\"subject\":\"viewer\",\"expiresAt\":1900000000,\"permissions\":[]}",
       session.session_decoder(),
     )
-  debug.phos_panel(auth) |> should.equal([])
+  debug.phos_panel(auth, None, None) |> should.equal([])
   let assert Ok(viewer) =
     json.parse(
       "{\"subject\":\"viewer\",\"expiresAt\":1900000000,\"permissions\":[\"phos.view\"]}",
       session.session_decoder(),
     )
   let html =
-    debug.phos_panel(viewer)
+    debug.phos_panel(viewer, None, None)
     |> element.fragment
     |> element.to_string
   string.contains(html, "<iframe") |> should.be_true

@@ -3,6 +3,7 @@ import gleam/option.{None}
 import gleam/string
 import gleeunit/should
 import lustre/element
+import routes
 import view/ui
 
 @external(javascript, "./ui_catalogue.ffi.mjs", "missing_examples")
@@ -70,14 +71,30 @@ pub fn dropdown_options_have_an_opaque_background_and_readable_text_test() {
 
 pub fn tabbed_panel_keeps_the_views_mounted_and_one_tab_in_the_focus_order_test() {
   let tabs = [
-    ui.Tab("log", "Game log", 0, element.text("Starting position")),
-    ui.Tab("chat", "Chat", 3, element.text("A saved draft")),
+    ui.Tab(
+      routes.GameRoom("ABCD2345", routes.GameLog),
+      "Game log",
+      0,
+      element.text("Starting position"),
+    ),
+    ui.Tab(
+      routes.GameRoom("ABCD2345", routes.RoomChat(None)),
+      "Chat",
+      3,
+      element.text("A saved draft"),
+    ),
   ]
   let view =
-    ui.tabbed_panel("room", "Views", element.none(), tabs, "log", fn(tab) {
-      tab
-    })
+    ui.tabbed_panel(
+      "room",
+      "Views",
+      element.none(),
+      tabs,
+      routes.GameRoom("ABCD2345", routes.GameLog),
+    )
     |> element.to_string
+  string.contains(view, "href=\"/games/hnefatafl/ABCD2345?tab=chat\"")
+  |> should.be_true
   string.contains(view, "role=\"tablist\"") |> should.be_true
   string.contains(view, "aria-controls=\"room-panel-1\"") |> should.be_true
   string.contains(view, "aria-labelledby=\"room-tab-1\"") |> should.be_true
