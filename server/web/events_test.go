@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
+
+	rights "jst_dev/server/access/api"
 )
 
 func loggedHandler(mux *http.ServeMux, output *bytes.Buffer) http.Handler {
@@ -154,6 +157,52 @@ func TestRequestEventsRedactPageAndPanicData(t *testing.T) {
 	readEvent(t, out.String(), map[string]any{"status": 500.0, "reason": "panic", "outcome": "failed"})
 	if !strings.Contains(out.String(), "TestRequestEventsRedactPageAndPanicData") {
 		t.Fatal("missing failure location")
+	}
+}
+
+func TestAccessEventsDistinguishRefreshFromDenialAndFailure(t *testing.T) {
+	for _, tt := range []struct {
+		name                     string
+		err                      error
+		canceled, denied, failed float64
+		code                     any
+	}{
+		{"refresh", context.Canceled, 1, 0, 0, nil},
+		{"denied", rights.ErrDenied, 0, 1, 0, nil},
+		{"deadline", context.DeadlineExceeded, 0, 0, 1, "timeout"},
+		{"backend", errors.New("private upstream error"), 0, 0, 1, "*errors.errorString"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /live", func(w http.ResponseWriter, r *http.Request) {
+				ctx := r.Context()
+				accessTiming(ctx, time.Now(), nil)
+				w.WriteHeader(http.StatusSwitchingProtocols)
+				_ = socketWrite(ctx, nil)
+				if tt.err == context.Canceled {
+					stream, cancel := context.WithCancel(ctx)
+					socketRead(stream, &websocket.CloseError{Code: websocket.CloseGoingAway, Text: "private"})
+					cancel()
+					accessTiming(stream, time.Now(), stream.Err())
+					return
+				}
+				accessTiming(ctx, time.Now(), tt.err)
+			})
+			loggedHandler(mux, &out).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/live", nil))
+			lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+			if len(lines) != 2 {
+				t.Fatalf("expected first frame and close, got %d", len(lines))
+			}
+			readEvent(t, lines[0], map[string]any{"access_checks": 1.0, "access_errors": 0.0})
+			readEvent(t, lines[1], map[string]any{
+				"msg": "socket_closed", "access_checks": 2.0, "access_errors": tt.failed,
+				"access_canceled": tt.canceled, "access_denied": tt.denied, "access_failure": tt.code,
+			})
+			if tt.err == context.Canceled {
+				readEvent(t, lines[1], map[string]any{"close_code": 1001.0, "outcome": "ok"})
+			}
+		})
 	}
 }
 

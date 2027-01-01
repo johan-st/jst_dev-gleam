@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 
+	rights "jst_dev/server/access/api"
 	"jst_dev/server/jst_log"
 	tracing "jst_dev/server/phos/api"
 )
@@ -32,6 +33,8 @@ type requestEvent struct {
 	account, reason, mode, reference       string
 	browser                                *browserEvent
 	calls, failures, checks, denials       int
+	checksCanceled, checkErrors            int
+	checkFailure                           string
 	callTime, checkTime                    time.Duration
 	slowest                                time.Duration
 	service, serviceFailure                string
@@ -103,8 +106,17 @@ func accessTiming(ctx context.Context, start time.Time, err error) {
 		defer e.mu.Unlock()
 		e.checks++
 		e.checkTime += time.Since(start)
-		if err != nil {
+		// Refreshing a board cancels its old socket, sometimes during a
+		// receipt check. Keep those cancellations separate from policy
+		// decisions and failures of the authorization service.
+		switch {
+		case errors.Is(err, context.Canceled):
+			e.checksCanceled++
+		case errors.Is(err, rights.ErrDenied):
 			e.denials++
+		case err != nil:
+			e.checkErrors++
+			e.checkFailure = jst_log.ErrorCode(err)
 		}
 	}
 }
@@ -191,7 +203,11 @@ func (e *requestEvent) emit(name string, status, bytes int, first time.Duration)
 		fields = append(fields, "response_bytes", bytes, "first_byte_ms", first.Milliseconds())
 	}
 	if e.checks > 0 {
-		fields = append(fields, "access_checks", e.checks, "access_errors", e.denials, "access_ms", e.checkTime.Milliseconds())
+		fields = append(fields, "access_checks", e.checks, "access_ms", e.checkTime.Milliseconds(),
+			"access_canceled", e.checksCanceled, "access_denied", e.denials, "access_errors", e.checkErrors)
+		if e.checkFailure != "" {
+			fields = append(fields, "access_failure", e.checkFailure)
+		}
 	}
 	if e.calls > 0 {
 		fields = append(fields, "nats_calls", e.calls, "nats_errors", e.failures, "nats_ms", e.callTime.Milliseconds(),
