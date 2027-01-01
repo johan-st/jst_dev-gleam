@@ -4,6 +4,7 @@ import article.{type Article, ArticleV1}
 import article_feed
 import birl
 import games/board
+import games/grid
 import games/hnefatafl as game
 import games/lobby
 import gleam/dict.{type Dict}
@@ -57,6 +58,7 @@ import view/page/article_list
 import view/page/chat_index
 import view/page/chat_room
 import view/page/debug as page_debug
+import view/page/grid as grid_page
 import view/page/hnefatafl
 import view/page/index
 import view/page/profile_notifications as alerts
@@ -103,6 +105,7 @@ pub opaque type Samples {
     search: String,
     public_account: Bool,
     choice: Bool,
+    cell_selected: Bool,
     choice_sound: Bool,
     act: Bool,
     can_delegate: Bool,
@@ -137,6 +140,7 @@ fn initial_samples() -> Samples {
     search: "",
     public_account: True,
     choice: True,
+    cell_selected: False,
     choice_sound: True,
     act: False,
     can_delegate: False,
@@ -206,6 +210,7 @@ type Model {
     route: Route,
     dashboard_initial: Option(String),
     game: game.Model,
+    grid: grid.Model,
     lobby: lobby.Model,
     session: Session,
     session_generation: Int,
@@ -282,6 +287,7 @@ pub type Msg {
   SessionBound(Int, Msg)
   AccessMsg(access.Msg)
   GameMsg(game.Msg)
+  GridMsg(grid.Msg)
   LobbyMsg(lobby.Msg)
   LocationChanged(uri: Uri)
   Navigate(uri: Uri)
@@ -710,6 +716,10 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         ]),
       )
     }
+    GridMsg(action) -> #(
+      Model(..model, grid: grid.update(model.grid, action)),
+      effect.none(),
+    )
     GameMsg(game.SignIn) -> update(model, LoginFormToggled)
     GameMsg(game.Created(id, ok)) -> #(
       model,
@@ -1922,11 +1932,12 @@ fn save_article(model: Model, id: String) -> #(Model, Effect(Msg)) {
   }
 }
 
-// Game links use their own socket until the first non-game route.
+// Games own their connections. Local Grid needs no socket at all.
 fn ensure_site_socket(model: Model) -> #(Model, Effect(Msg)) {
   case model.site_ws_started, model.route, model.session {
     True, _, _
     | _, routes.Games, _
+    | _, routes.Grid, _
     | _, routes.Hnefatafl, _
     | _, routes.GameRoom(..), _
     | _, _, session.Pending
@@ -2296,7 +2307,7 @@ fn view_site(page: page.Page, model: Model) -> Element(Msg) {
   }
   // The board and trace waterfall use the available width on large screens.
   let layout = case page {
-    page.PageHnefatafl(..) -> "hf-game py-4"
+    page.PageGrid | page.PageHnefatafl(..) -> "game-page py-4"
     page.PageDebug(_) -> page_debug.layout(model.session)
     _ -> "max-w-screen-md py-6 sm:py-8 md:py-10"
   }
@@ -2357,7 +2368,9 @@ fn page_content(page: page.Page, model: Model) -> List(Element(Msg)) {
         True -> element.map(hnefatafl.new_game(), GameMsg)
         False -> element.none()
       },
+      element.map(ui.game_card(grid_page.feature()), GridMsg),
     ]
+    page.PageGrid -> [element.map(grid_page.view(model.grid), GridMsg)]
     page.PageHnefatafl(id, tab) ->
       case model.session {
         session.Pending -> view_loading()
@@ -4828,6 +4841,22 @@ fn view_ui_components(
         ]),
       ]),
     ]),
+    element.map(ui.game_card(grid_page.feature()), GridMsg),
+    html.section([attr.class("my-6 space-y-3")], [
+      html.h2([attr.class("text-lg font-semibold")], [html.text("Board cells")]),
+      ui.help_text("Select the first node to toggle its highlight. The second is disabled."),
+      html.div([attr.class("grid grid-cols-2 w-28 bg-zinc-950/40")], [
+        ui.board_cell(
+          "A1 Teal node", samples.cell_selected, False,
+          SampleChanged(fn(s) { Samples(..s, cell_selected: !s.cell_selected) }),
+          grid_page.piece(grid.Teal, "4", False),
+        ),
+        ui.board_cell(
+          "B1 Pink node", False, True, NoOp,
+          grid_page.piece(grid.Pink, "2", False),
+        ),
+      ]),
+    ]),
     sample_panel,
     // Form Components Section
     html.section([attr.class("space-y-6")], [
@@ -5112,7 +5141,7 @@ fn view_ui_components(
         ),
         ui.disclosure(
           "Plain details",
-          ui.Plain("hf-rules text-sm leading-relaxed space-y-3 text-zinc-400"),
+          ui.Plain("game-rules text-sm leading-relaxed space-y-3 text-zinc-400"),
           samples.plain_expanded,
           SampleChanged(fn(s) {
             Samples(..s, plain_expanded: !s.plain_expanded)
@@ -5505,6 +5534,7 @@ fn init(_) -> #(Model, Effect(Msg)) {
       route:,
       dashboard_initial: None,
       game: game.Model(..game_page(uri), auth: session.Pending),
+      grid: grid.init(),
       lobby: lobby.init(),
       session: session.Pending,
       session_generation: 0,

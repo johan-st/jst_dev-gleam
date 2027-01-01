@@ -1764,6 +1764,82 @@ pub fn sound_toggle(label: String, enabled: Bool, toggle: msg) -> Element(msg) {
   )
 }
 
+/// A game directory entry with a non-interactive preview of the board.
+pub type GameCard(msg) {
+  GameCard(
+    route: Route,
+    title: String,
+    subtitle: String,
+    players: String,
+    detail: String,
+    description: String,
+    link: String,
+    preview: Element(msg),
+  )
+}
+
+/// Keep the entire entry a single link for keyboard and mouse navigation.
+pub fn game_card(game: GameCard(msg)) -> Element(msg) {
+  card(string.lowercase(game.title), [
+    html.a(
+      [attr.href(routes.to_string(game.route)), attr.class("game-feature")],
+      [
+        html.div([attr.class("space-y-4")], [
+          html.div([], [
+            html.h2([attr.class("text-2xl font-semibold")], [
+              html.text(game.title),
+            ]),
+            html.p([attr.class("font-light italic text-zinc-400")], [
+              html.text(game.subtitle),
+            ]),
+          ]),
+          html.div([attr.class("flex flex-wrap gap-2")], [
+            status_badge(game.players, ColorTeal),
+            status_badge(game.detail, ColorNeutral),
+          ]),
+          html.p([attr.class("text-zinc-300")], [html.text(game.description)]),
+          html.span([attr.class("game-link inline-block")], [
+            html.text(game.link),
+          ]),
+        ]),
+        html.div(
+          [attr.class("game-mini"), attr.attribute("aria-hidden", "true")],
+          [game.preview],
+        ),
+      ],
+    ),
+  ])
+}
+
+/// A square board target with a native keyboard action and a named position.
+/// The game supplies its piece, legal moves and selection.
+pub fn board_cell(
+  label: String,
+  selected: Bool,
+  disabled: Bool,
+  action: msg,
+  piece: Element(msg),
+) -> Element(msg) {
+  html.button(
+    [
+      attr.type_("button"),
+      attr.attribute("data-ui", "board-cell"),
+      attr.attribute("aria-label", label),
+      attr.attribute("aria-pressed", case selected {
+        True -> "true"
+        False -> "false"
+      }),
+      attr.title(label),
+      attr.disabled(disabled),
+      attr.class(
+        "relative grid w-full aspect-square min-w-0 place-items-center touch-manipulation enabled:cursor-pointer disabled:cursor-default enabled:hover:bg-zinc-500/20 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-teal-300 aria-pressed:bg-zinc-500/20 aria-pressed:ring-2 aria-pressed:ring-inset aria-pressed:ring-zinc-200",
+      ),
+      event.on_click(action),
+    ],
+    [piece],
+  )
+}
+
 /// Reserve the check mark's column for both states of a choice.
 pub fn icon_choice(
   icon: Element(msg),

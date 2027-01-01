@@ -1035,7 +1035,59 @@ async function dashboardNavigation(admin) {
   console.log("PASS Phos and Debug navigation, filters, trace history and top-level Home");
 }
 
+// Grid is a local match. Neither the move nor a trip to Games needs a room.
+async function gridGame(browser) {
+  const page = await browser.newPage({ baseURL, viewport: { width: 360, height: 800 } });
+  page.setDefaultTimeout(7500);
+  const cell = square => page.getByRole("button", { name: new RegExp("^" + square + " ") });
+  const end = button(page, "End turn");
+  const path = "/games/grid";
+  await page.goto(path);
+  await visible(page, "Teal’s turn");
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.reload();
+  await cell("D4").press("Space");
+  await visible(page, "Choose a highlighted node to feed D4.");
+  assert.ok(await end.isDisabled());
+  await cell("C3").press("Enter");
+  await visible(page, "C3 → D4 · 2 supply");
+  await button(page, "Undo").click();
+  await page.getByRole("button", { name: "D4 · Place node" }).waitFor();
+  assert.ok(await cell("D4").isEnabled());
+  await cell("C3").click();
+  await cell("D4").click();
+  await end.click();
+  await visible(page, "Pink’s turn");
+  assert.match(await cell("D4").getAttribute("aria-label"), /Teal node · 2 supply/);
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const requests = [];
+  page.on("request", r => requests.push(r.url()));
+  await page.getByRole("link", { name: "‹ Games" }).click();
+  await page.getByRole("link", { name: /Play Grid/ }).press("Enter");
+  await visible(page, "Pink’s turn");
+  await page.goBack();
+  await page.waitForURL(baseURL + "/games");
+  await page.goForward();
+  await visible(page, "Pink’s turn");
+  assert.deepEqual(requests, []);
+  await page.locator("nav button").first().click();
+  await login(page, "johan-st");
+  assert.equal(page.url(), baseURL + path);
+  await visible(page, "Pink’s turn");
+  await cell("G3").click();
+  await cell("F4").click();
+  await end.click();
+  await visible(page, "Turn 3");
+  await button(page, "Restart game").click();
+  await button(page, "Restart").press("Enter");
+  await visible(page, "Turn 1");
+  await page.close();
+  console.log("PASS Grid guest play, keyboard, history, sign-in and restart");
+}
+
 async function run(browser) {
+  await gridGame(browser);
   const admin = await browser.newContext({ baseURL });
   await registerMembers(browser, admin);
   await dashboardNavigation(admin);

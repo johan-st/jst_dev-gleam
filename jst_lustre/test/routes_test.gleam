@@ -31,6 +31,7 @@ pub fn every_route_and_tab_has_a_shareable_url_test() {
     #(routes.About, "/about"),
     #(routes.DjotDemo, "/djot-demo"),
     #(routes.Games, "/games"),
+    #(routes.Grid, "/games/grid"),
     #(routes.Hnefatafl, "/games/hnefatafl"),
     #(board(routes.GameLog), room),
     #(board(routes.RoomChat(None)), room <> "?tab=chat"),

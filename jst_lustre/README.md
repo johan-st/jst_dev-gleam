@@ -9,6 +9,21 @@ gleam test
 
 ```
 
+## Grid prototype
+
+Open `/games/grid` for two players sharing a device. No account is needed.
+The match stays in the Lustre model while you navigate. Reload to start over.
+
+Try placing a node at **D4** and feeding it from **C3**. End Teal's turn,
+then end Pink's turn without building. Connect **C5** to **D4** and end
+Teal's turn again. D4 now holds eight supply from two branches. Extend it
+toward the opposing core or wait to build a larger reserve.
+
+The [rules](src/games/grid.gleam) use abstract supply. The
+[board](src/view/page/grid.gleam) renders the same legal moves and delivery
+amounts as the turn resolver. Run `gleam test` to check the
+[play examples](test/grid_test.gleam).
+
 ## Navigation
 
 | Action | Address and browser history |
