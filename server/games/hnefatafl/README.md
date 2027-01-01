@@ -75,7 +75,7 @@ A member invitation sends an alert linking to Games. The game also publishes an 
 
 At the end of a game, either player can select **Offer rematch**. The other player can accept or decline, and the sender can cancel. If both players offer at once, the game starts immediately. Players swap sides each game. Defenders move first. The room and spectator link stay the same.
 
-Use the game picker above the timeline to replay earlier games. **Go to live game** returns to the current board. Viewers reviewing a move stay on that position when the next game starts.
+Use the game picker above the timeline to replay earlier games. Copy the address while reviewing a move to share that position with someone who has access. **Latest move** goes to the end of the selected game. **Back to current game** returns from an earlier game, and **Go to latest** resumes live play in the current one. Bookmark the room without `round` or `move` to follow future games.
 
 ## Local development on Windows
 

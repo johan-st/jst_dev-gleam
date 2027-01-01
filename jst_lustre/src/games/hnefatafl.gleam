@@ -7,6 +7,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 import lustre/effect.{type Effect}
+import routes.{type Replay, Replay}
 import session
 
 pub type Move {
@@ -89,8 +90,11 @@ pub type Model {
     id: String,
     side: String,
     room: Option(Room),
-    target_round: Int,
+    // A live subscription can also serve a pinned move in the current round.
+    socket_round: Option(Int),
+    replay: Replay,
     selected: String,
+    // The displayed cursor stays on the old board until the requested one arrives.
     cursor: Option(Int),
     online: Bool,
     pending: Bool,
@@ -225,6 +229,11 @@ pub fn valid_room(id: String) -> Bool {
 
 /// Build the page model. Joining a seat requires a deliberate click.
 pub fn init(id: String, fragment: Option(String)) -> Model {
+  init_at(id, fragment, routes.latest)
+}
+
+/// Keep the requested position until the server supplies its board.
+pub fn init_at(id: String, fragment: Option(String), replay: Replay) -> Model {
   let invited = case fragment {
     Some("join=" <> _) | Some("challenge=" <> _) -> True
     _ -> False
@@ -238,7 +247,8 @@ pub fn init(id: String, fragment: Option(String)) -> Model {
     id:,
     side: "defenders",
     room: None,
-    target_round: 0,
+    socket_round: replay.round,
+    replay:,
     selected: "",
     cursor: None,
     online: False,
@@ -266,7 +276,7 @@ pub fn init(id: String, fragment: Option(String)) -> Model {
 /// Retain the current route so the verified session can reconnect.
 pub fn clear_session(model: Model) -> Model {
   Model(
-    ..init(model.id, None),
+    ..init_at(model.id, None, model.replay),
     auth: session.Pending,
     invited: model.invited,
     challenge_link: model.challenge_link,
@@ -404,7 +414,7 @@ pub fn start_room(model: Model, accepted_attempt: String) -> Effect(Msg) {
     _, False, True ->
       connect(
         model.id,
-        model.target_round,
+        option.unwrap(model.socket_round, 0),
         accepted_attempt,
         fn(raw) { dispatch(Snapshot(raw)) },
         fn(round, ply) { dispatch(Receipt(round, ply)) },
@@ -491,31 +501,56 @@ pub fn can_rematch(model: Model, room: Room) -> Bool {
   && frame_at(room, latest(room)).end != ""
 }
 
-/// Zero follows the live game. Keep a replay selection while the new socket opens.
+/// Show the requested round even while the previous board is still on screen.
 pub fn selected_round(model: Model, room: Room) -> Int {
-  case model.target_round {
-    0 -> room.current_round
-    round -> round
+  option.unwrap(model.replay.round, room.current_round)
+}
+
+/// Only seek on the board that belongs to the selected round.
+pub fn replay_ready(model: Model, room: Room) -> Bool {
+  selected_round(model, room) == room.round
+}
+
+/// Apply direct links, Back/Forward, and local controls through the same path.
+/// A Modem notification for a position we just wrote must be a no-op.
+pub fn restore(model: Model, replay: Replay) -> #(Model, Effect(Msg)) {
+  case model.room {
+    _ if replay == model.replay -> #(model, effect.none())
+    Some(room) -> {
+      let next = Model(..model, replay:)
+      case replay_ready(next, room) {
+        True -> {
+          // Use the board immediately, even when returning to a live subscription.
+          let next = seek(next, room)
+          case model.socket_round == None && !archived(room) {
+            True -> #(next, effect.none())
+            False -> subscribe(next)
+          }
+        }
+        False -> subscribe(next)
+      }
+    }
+    None -> subscribe(Model(..model, replay:))
   }
 }
 
-fn choose_round(model: Model, room: Room, round: Int) -> #(Model, Effect(Msg)) {
-  let target_round = case round >= room.current_round {
-    True -> 0
-    False -> round
+fn subscribe(model: Model) -> #(Model, Effect(Msg)) {
+  case model.socket_round == model.replay.round {
+    True -> #(model, effect.none())
+    False -> {
+      let next =
+        Model(
+          ..model,
+          socket_round: model.replay.round,
+          selected: "",
+          motion: Still,
+          online: False,
+          pending: False,
+          delivery: NoDelivery,
+        )
+      #(next, start(next))
+    }
   }
-  let next =
-    Model(
-      ..model,
-      target_round:,
-      cursor: None,
-      selected: "",
-      motion: Still,
-      online: False,
-      pending: False,
-      delivery: NoDelivery,
-    )
-  #(next, start(next))
 }
 
 /// Keep move numbers independent of stream sequence and seat events.
@@ -537,20 +572,27 @@ pub fn frame_at(room: Room, index: Int) -> Frame {
   frame
 }
 
-fn seek(model: Model, room: Room, index: Int) -> #(Model, Effect(Msg)) {
-  let before = position(model, room)
-  let after = int.clamp(index, 0, latest(room))
-  let cursor = case after == latest(room) {
-    True -> None
-    False -> Some(after)
+// A link to the current last move is still a pin. Only an absent move
+// follows subsequent play. Discard out-of-range moves on the matching board.
+fn resolve(replay: Replay, room: Room) -> Replay {
+  let end = latest(room)
+  case replay.move {
+    Some(n) if n < 0 || n > end -> Replay(..replay, move: None)
+    _ -> replay
   }
+}
+
+fn seek(model: Model, room: Room) -> Model {
+  let before = position(model, room)
+  let replay = resolve(model.replay, room)
+  let after = option.unwrap(replay.move, latest(room))
   let motion = case after - before {
     1 -> Forward(frame_at(room, before).board)
     -1 -> Backward(frame_at(room, before))
     0 -> model.motion
     _ -> Still
   }
-  #(Model(..model, cursor:, selected: "", motion:), effect.none())
+  Model(..model, replay:, cursor: replay.move, selected: "", motion:)
 }
 
 fn confirms(model: Model, room: Room) -> Bool {
@@ -669,8 +711,11 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
   case msg {
     ChooseRound(number) ->
       case model.room {
-        Some(room) -> choose_round(model, room, number)
-        None -> #(model, effect.none())
+        Some(room) if number > 0 && number < room.current_round ->
+          restore(model, Replay(Some(number), None))
+        Some(room) if number == room.current_round ->
+          restore(model, routes.latest)
+        _ -> #(model, effect.none())
       }
     Rematch(action) ->
       case model.room, model.online, model.pending {
@@ -792,6 +837,8 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       let next = Model(..model, invited: False, notice: "")
       #(next, effect.batch([sound(model, "select"), start(next)]))
     }
+    Status("invalid round") if model.socket_round != None ->
+      restore(model, routes.latest)
     Status("closed") | Status("private") -> {
       let reason = case msg, model.auth {
         Status("closed"), _ -> "This game has been closed."
@@ -801,7 +848,11 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           "This game is private. Sign in with your player account or use the browser you joined as a guest."
       }
       #(
-        Model(..init(model.id, None), auth: model.auth, notice: reason),
+        Model(
+          ..init_at(model.id, None, model.replay),
+          auth: model.auth,
+          notice: reason,
+        ),
         effect.none(),
       )
     }
@@ -826,7 +877,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         _ -> #(False, update(model, Status("Could not read the game.")))
       }
       let #(next, effect) = result
-      case model.online && ok {
+      case ok && { model.online || !next.online } {
         True -> #(next, effect)
         False -> #(
           next,
@@ -853,13 +904,21 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         Some(room) -> square(model, room, name)
         None -> #(model, effect.none())
       }
-    Seek(_) | Live ->
-      case model.room, msg {
-        Some(room), Live if room.round != room.current_round ->
-          choose_round(model, room, room.current_round)
-        Some(room), Live -> seek(model, room, latest(room))
-        Some(room), Seek(index) -> seek(model, room, index)
-        _, _ -> #(model, effect.none())
+    Live -> restore(model, routes.latest)
+    Seek(index) ->
+      case model.room {
+        None -> #(model, effect.none())
+        Some(room) -> {
+          let end = latest(room)
+          case replay_ready(model, room) {
+            False -> #(model, effect.none())
+            True if index < end ->
+              restore(model, Replay(Some(room.round), Some(int.max(0, index))))
+            True if room.round != room.current_round ->
+              restore(model, Replay(Some(room.round), None))
+            True -> restore(model, routes.latest)
+          }
+        }
       }
     Copy(kind, token) -> #(
       model,
@@ -885,24 +944,36 @@ fn receipt(id: String, room: Room) -> Effect(Msg) {
   }
 }
 
+// The journal only appends moves. A delayed or superseded board must never
+// shorten the timeline or clear a move intended for a different round.
+fn matches_subscription(model: Model, room: Room) -> Bool {
+  let requested = option.unwrap(model.socket_round, room.current_round)
+  case model.room {
+    _ if room.round != requested -> False
+    Some(old) if room.current_round < old.current_round -> False
+    Some(old) if room.round == old.round -> latest(room) >= latest(old)
+    _ -> True
+  }
+}
+
 fn received(model: Model, room: Room) -> #(Model, Effect(Msg)) {
-  // A rematch must not pull a reviewer away from a position. Pin that socket
-  // to the completed round until the viewer explicitly returns to live play.
-  case model.room, model.cursor {
-    Some(old), Some(_)
-      if old.round == old.current_round && old.round < room.round
+  case matches_subscription(model, room), model.room {
+    False, _ -> #(model, effect.none())
+    // A rematch on a live socket must not pull a reviewer off the board.
+    True, Some(old)
+      if model.socket_round == None
+      && old.round == old.current_round
+      && old.round < room.round
+      && model.replay != routes.latest
     -> {
       let pinned = Room(..old, current_round: room.current_round, legal: [])
-      let next =
+      subscribe(
         Model(
           ..model,
           room: Some(pinned),
-          target_round: old.round,
-          online: False,
-          pending: False,
-          delivery: NoDelivery,
-        )
-      #(next, start(next))
+          replay: Replay(Some(old.round), model.replay.move),
+        ),
+      )
     }
     _, _ -> {
       let #(motion, cue) = feedback(model, room)
@@ -913,10 +984,7 @@ fn received(model: Model, room: Room) -> #(Model, Effect(Msg)) {
           || old.rematch_version != room.rematch_version
         None -> True
       }
-      let cursor = case model.room {
-        Some(old) if old.round != room.round -> None
-        _ -> model.cursor
-      }
+      let replay = resolve(model.replay, room)
       let selected = case changed {
         True -> ""
         False -> model.selected
@@ -934,10 +1002,7 @@ fn received(model: Model, room: Room) -> #(Model, Effect(Msg)) {
         Model(
           ..model,
           room: Some(room),
-          target_round: case archived(room) {
-            True -> room.round
-            False -> 0
-          },
+          replay:,
           links_open: case model.room {
             Some(old) if room.watch != "" && room.watch == old.watch ->
               model.links_open
@@ -948,7 +1013,7 @@ fn received(model: Model, room: Room) -> #(Model, Effect(Msg)) {
           pending: model.pending && !changed,
           delivery:,
           selected:,
-          cursor:,
+          cursor: replay.move,
           motion:,
         ),
         effect.batch([cue, receipt(model.id, room)]),

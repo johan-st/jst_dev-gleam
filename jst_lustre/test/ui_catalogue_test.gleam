@@ -72,13 +72,13 @@ pub fn dropdown_options_have_an_opaque_background_and_readable_text_test() {
 pub fn tabbed_panel_keeps_the_views_mounted_and_one_tab_in_the_focus_order_test() {
   let tabs = [
     ui.Tab(
-      routes.GameRoom("ABCD2345", routes.GameLog),
+      routes.GameRoom("ABCD2345", routes.GameLog, routes.latest),
       "Game log",
       0,
       element.text("Starting position"),
     ),
     ui.Tab(
-      routes.GameRoom("ABCD2345", routes.RoomChat(None)),
+      routes.GameRoom("ABCD2345", routes.RoomChat(None), routes.latest),
       "Chat",
       3,
       element.text("A saved draft"),
@@ -90,7 +90,7 @@ pub fn tabbed_panel_keeps_the_views_mounted_and_one_tab_in_the_focus_order_test(
       "Views",
       element.none(),
       tabs,
-      routes.GameRoom("ABCD2345", routes.GameLog),
+      routes.GameRoom("ABCD2345", routes.GameLog, routes.latest),
     )
     |> element.to_string
   string.contains(view, "href=\"/games/hnefatafl/ABCD2345?tab=chat\"")

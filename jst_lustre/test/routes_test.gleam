@@ -22,7 +22,7 @@ fn parse(path: String) -> routes.Route {
 pub fn every_route_and_tab_has_a_shareable_url_test() {
   let assert Ok(missing) = uri.parse("/unknown?x=y")
   let room = "/games/hnefatafl/ABCD2345"
-  let board = routes.GameRoom("ABCD2345", _)
+  let board = routes.GameRoom("ABCD2345", _, routes.latest)
   let examples = [
     #(routes.Index, "/"),
     #(routes.Articles, "/articles"),
@@ -36,6 +36,22 @@ pub fn every_route_and_tab_has_a_shareable_url_test() {
     #(board(routes.RoomChat(None)), room <> "?tab=chat"),
     #(board(routes.RoomChat(Some("77"))), room <> "?tab=chat&message=77"),
     #(board(routes.Rules), room <> "?tab=rules"),
+    #(
+      routes.GameRoom("ABCD2345", routes.GameLog, routes.Replay(Some(2), None)),
+      room <> "?round=2",
+    ),
+    #(
+      routes.GameRoom("ABCD2345", routes.GameLog, routes.Replay(None, Some(0))),
+      room <> "?move=0",
+    ),
+    #(
+      routes.GameRoom(
+        "ABCD2345",
+        routes.GameLog,
+        routes.Replay(Some(2), Some(5)),
+      ),
+      room <> "?round=2&move=5",
+    ),
     #(routes.Chat, "/chat"),
     #(routes.ChatRoom("id", None), "/chat/id"),
     #(
@@ -76,14 +92,47 @@ pub fn every_route_and_tab_has_a_shareable_url_test() {
 }
 
 pub fn message_links_keep_the_same_room_and_tab_test() {
-  let room = routes.GameRoom("ABCD2345", routes.RoomChat(None))
+  let replay = routes.Replay(Some(1), Some(0))
+  let room = routes.GameRoom("ABCD2345", routes.RoomChat(None), replay)
   let linked = routes.with_message(room, Some("42"))
   routes.to_string(linked)
-  |> should.equal("/games/hnefatafl/ABCD2345?tab=chat&message=42")
+  |> should.equal(
+    "/games/hnefatafl/ABCD2345?tab=chat&message=42&round=1&move=0",
+  )
+  routes.to_uri(linked) |> routes.from_uri |> should.equal(linked)
   routes.message_target(linked) |> should.equal(Some("42"))
   routes.with_message(linked, None) |> should.equal(room)
-  let board = routes.GameRoom("ABCD2345", routes.GameLog)
+  let board = routes.GameRoom("ABCD2345", routes.GameLog, replay)
   routes.with_message(board, Some("42")) |> should.equal(board)
+}
+
+pub fn clean_replay_removes_only_invalid_coordinates_test() {
+  let room = "/games/hnefatafl/ABCD2345"
+  let examples = [
+    #("?round=0&move=-1", ""),
+    #("?move&round=", ""),
+    #("?round=2&move=1.5", "?round=2"),
+    #("?round=-1&move=0#watch=secret", "?move=0#watch=secret"),
+    #("?round=9007199254740992&move=5", "?move=5"),
+    #("?tab=chat&message=42&move=x&round=3", "?tab=chat&message=42&round=3"),
+    #(
+      "?tab=rules&%6Dove=bad&from=a%2Bb#join=abc",
+      "?tab=rules&from=a%2Bb#join=abc",
+    ),
+    #("?move=0&round=1", "?move=0&round=1"),
+    #("?round=2&move=7", "?round=2&move=7"),
+    #("", ""),
+  ]
+  list.each(examples, fn(example) {
+    let #(raw, expected) = example
+    let assert Ok(url) = uri.parse(room <> raw)
+    let clean = routes.clean_replay(url)
+    uri.to_string(clean) |> should.equal(room <> expected)
+    routes.clean_replay(clean) |> should.equal(clean)
+    routes.from_uri(clean) |> should.equal(parse(room <> expected))
+  })
+  let assert Ok(other) = uri.parse("/dashboard?round=0&move=-1")
+  routes.clean_replay(other) |> should.equal(other)
 }
 
 pub fn old_links_and_invalid_state_are_safe_test() {
@@ -93,9 +142,25 @@ pub fn old_links_and_invalid_state_are_safe_test() {
   parse("/chat/id?message=x#join=secret")
   |> should.equal(routes.ChatRoom("id", None))
   parse("/games/hnefatafl/ABCD2345?tab=no&round=-2&move=9#watch=secret")
-  |> should.equal(routes.GameRoom("ABCD2345", routes.GameLog))
+  |> should.equal(routes.GameRoom(
+    "ABCD2345",
+    routes.GameLog,
+    routes.Replay(None, Some(9)),
+  ))
   parse("/games/hnefatafl/ABCD2345?move=-1&round=2&tab=rules")
-  |> should.equal(routes.GameRoom("ABCD2345", routes.Rules))
+  |> should.equal(routes.GameRoom(
+    "ABCD2345",
+    routes.Rules,
+    routes.Replay(Some(2), None),
+  ))
+  let latest = routes.GameRoom("ABCD2345", routes.GameLog, routes.latest)
+  list.each(
+    ["round=0&move=", "round=abc&move=1.5", "round=9007199254740992&move=1e3"],
+    fn(query) {
+      parse("/games/hnefatafl/ABCD2345?" <> query)
+      |> should.equal(latest)
+    },
+  )
   routes.is_sub(
     routes.Notifications(routes.ContactChat),
     routes.Notifications(routes.OneWay),

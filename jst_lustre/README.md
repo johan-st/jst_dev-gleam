@@ -17,7 +17,15 @@ gleam test
 | Change dashboard filters or sorting | Replace the current URL so a refresh keeps the filters. |
 | Leave a chat or delete the article or short link on screen | Replace the unavailable page with its list after success. |
 | Redeem an invitation | Remove the secret fragment in place. |
-| Review moves, switch rounds, scroll, edit a draft or receive a live update | Leave the address and history alone. A game bookmark always opens the current board. |
+| Review moves, switch rounds or return to live play | Replace the current URL. Back and Forward still move between pages, tabs and linked messages. |
+| Scroll, edit a draft or receive a live move | Keep the current address and history. |
+
+Game room links omit both replay fields for live play. `?round=2` follows the
+last move in round 2. `?move=0` opens the starting position of the current
+round. Selecting a past move writes both values, for example
+`?round=2&move=5`, so a rematch cannot change what the link shows. A number
+in a shared link pins that move even if it is currently the last one.
+Tabs and linked messages retain these fields.
 
 Define new destinations in [routes.gleam](src/routes.gleam). Give links and
 `ui.Tab` a typed route. Use `navigate` for programmatic transitions and let

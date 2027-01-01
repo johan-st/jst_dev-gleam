@@ -87,7 +87,7 @@ pub fn from_route(
     routes.Index -> PageIndex
     routes.Games -> PageGames
     routes.Hnefatafl -> PageHnefatafl("", routes.GameLog)
-    routes.GameRoom(id, tab) -> PageHnefatafl(id, tab)
+    routes.GameRoom(id, tab, _) -> PageHnefatafl(id, tab)
     routes.Articles -> {
       case articles.state {
         sync.NotInitialized | sync.Connecting | sync.CatchingUp ->
