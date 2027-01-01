@@ -31,8 +31,10 @@ changes inbox visibility. Guests need the site open to receive live alerts.
 
 Sign in on a guest chat link in the same browser and choose **Move chat to my
 account** to transfer that conversation. This ends guest access. Signing in
-alone never moves messages. Drafts and unconfirmed sends stay in memory while
-switching private rooms and clear on refresh, sign-out or access changes.
+alone never moves messages. Private text drafts and reply references survive reload in the same tab.
+They are restored only after the server authorizes the room and confirms
+the participant. Sign-out, permission changes and departure clear drafts.
+Files and unconfirmed sends stay in memory.
 
 The conversation scrolls between the header and the composer. Open **Options**
 to search loaded messages, insert emoji, mute, archive, report, close or block.
@@ -46,14 +48,16 @@ cancelling restores your text draft. You can retry an interrupted upload.
 Select a thumbnail to open the full image. **Download** saves the file
 without leaving the chat.
 
-Open a message's menu to copy, quote, react, report, edit or delete. Editing
+Open a message's menu to copy, reply, react, report, edit or delete. Editing
 uses the composer and keeps the unsent draft separate. Press Enter to save,
 Shift+Enter for another line or Escape to cancel. **Edited** shows earlier
 versions with their timestamps, newest first. Only current members
 can request them. Deleting your message leaves **Message deleted** in its place
 with the author and original time. It clears access to that message's history,
 reactions and file. Moderator removals and deletions made before tombstones were
-introduced stay hidden. Quotes are copies and keep their original wording.
+introduced stay hidden. Choose **Reply** to link to a message. Tap the preview to jump to the
+original. Previews follow edits and lose their text after removal or expiry.
+Existing plain-text quotes keep their original wording.
 
 Private history loads 50 messages at a time, up to 500 within seven days.
 Game chat keeps the latest 50 messages within seven days. Either supports
@@ -134,8 +138,11 @@ receive the responder grant. The browser receives no membership IDs.
   current member and visible message again for every download.
 - [The client](jst_lustre/src/chat.gleam) tracks optimistic sends by ID.
   The inbox connection lives for the session. Leaving a thread closes its
-  separate connection. Read positions advance in a foreground room at the
-  newest messages. Presence expires after 25 seconds without a pulse.
+  separate connection. Open at the first unread message. Read positions advance through visible
+  incoming messages in an active tab. Jumping to latest explicitly catches
+  up. Scroll up to load earlier history. A `send` command can include a
+  decimal sequence in `target` to reply to a retained message in this room.
+  `older` with a target loads through its page. Only the reference is stored. Presence expires after 25 seconds without a pulse.
   Typing clears after three seconds. No presence history is persisted.
 - [Rate limits](server/web/chat_limits.go) share per-identity budgets across
   connections to one app instance. Guest traffic also has a per-address cap.

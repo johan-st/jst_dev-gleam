@@ -27,6 +27,7 @@ var (
 	ErrConflict = errors.New("room changed")
 	ErrInvalid  = errors.New("invalid chat command")
 	ErrTooSoon  = errors.New("please wait before retrying notification")
+	ErrReply    = errors.New("reply target is unavailable")
 )
 
 // Room is a complete .meta event. An empty Kind denotes the original two-seat format.
@@ -137,6 +138,7 @@ type Revision struct {
 
 // Message keeps the display identity and seat at send time for game replay.
 type Message struct {
+	ReplyTo  uint64    `json:"reply_to,omitempty"`
 	File     string    `json:"file,omitempty"`
 	Image    bool      `json:"image,omitempty"`
 	Edit     uint64    `json:"edit,omitempty"`

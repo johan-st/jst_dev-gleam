@@ -147,6 +147,12 @@ fn visible_message(
       True -> ui.status_badge("New messages", ui.ColorPink)
       False -> element.none()
     },
+    case p.details.reply {
+      chat.Reply(seq: "", ..) -> element.none()
+      chat.Reply(deleted: True, ..) -> ui.help_text("↩ Message deleted")
+      chat.Reply(text: "", ..) -> ui.help_text("↩ Message unavailable")
+      ref -> ui.reply_link(ref.name, ref.text, chat.Original(ref.seq))
+    },
     ui.chat_message(name, p.mine, chat.clock(p.at), actions, body, report),
     edit_history(m, p),
     case p.details.reactions {
@@ -204,7 +210,8 @@ fn actions_for(m: chat.Model, p: chat.Post) -> Element(chat.Msg) {
           True -> "Remove this file from the chat for everyone?"
           False if p.details.edited ->
             "Delete this message and its edit history? Existing quotes will keep their original text."
-          False -> "Delete this message for everyone in the chat? Existing quotes will keep their original text."
+          False ->
+            "Delete this message for everyone in the chat? Existing quotes will keep their original text."
         }),
       ]),
       html.div([attr.class("grid grid-cols-2 gap-1")], [
@@ -239,11 +246,11 @@ fn actions_for(m: chat.Model, p: chat.Post) -> Element(chat.Msg) {
         case m.can_send && m.attachment == chat.Empty {
           True ->
             ui.compact_action(
-              "Quote",
-              "Quote message",
+              "Reply",
+              "Reply to message",
               ui.ColorNeutral,
               ui.ButtonStateNormal,
-              chat.Quote(p),
+              chat.ReplyTo(p.seq),
             )
           False -> element.none()
         },
@@ -495,6 +502,7 @@ pub fn thread(m: chat.Model) -> Element(chat.Msg) {
               && m.search == ""
               && p.seq != m.first
               && p.role == ""
+              && p.details.reply.seq == ""
               && !prev.details.deleted
               && p.details.actor != ""
               && prev.details.actor == p.details.actor
@@ -505,15 +513,23 @@ pub fn thread(m: chat.Model) -> Element(chat.Msg) {
         None -> #(True, False)
       }
       let row =
-        html.div([], [
-          case separator {
-            True ->
-              html.div([attr.class("text-center py-1")], [ui.help_text(day)])
-            False -> element.none()
-          },
-          membership_changes(changes),
-          message(m, p, seen, latest, grouped),
-        ])
+        html.div(
+          [
+            case !p.mine && !p.details.deleted {
+              True -> attr.attribute("data-incoming", "")
+              False -> attr.none()
+            },
+          ],
+          [
+            case separator {
+              True ->
+                html.div([attr.class("text-center py-1")], [ui.help_text(day)])
+              False -> element.none()
+            },
+            membership_changes(changes),
+            message(m, p, seen, latest, grouped),
+          ],
+        )
       #(Some(p), [#(p.seq, row), ..acc.1])
     })
   let recent = case posts {
@@ -527,20 +543,30 @@ pub fn thread(m: chat.Model) -> Element(chat.Msg) {
   let empty = case string.starts_with(m.room, "game-") {
     True ->
       "Players and spectators share the last 50 messages from the past seven days."
-    False -> case m.rooms {
-      [room, ..] if room.id == m.room && room.status == "waiting" && m.can_send && m.status == chat.Online ->
-        "You can send the first message now. Keep this site open for live replies."
-      _ -> "No messages yet."
-    }
+    False ->
+      case m.rooms {
+        [room, ..]
+          if room.id == m.room
+          && room.status == "waiting"
+          && m.can_send
+          && m.status == chat.Online
+        ->
+          "You can send the first message now. Keep this site open for live replies."
+        _ -> "No messages yet."
+      }
   }
   html.div(
     [
       attr.class("flex flex-col flex-1 min-w-0 min-h-0 gap-1"),
       attr.attribute("data-ui", "chat-thread"),
+      attr.attribute("data-filtered", case m.search == "" {
+        True -> "false"
+        False -> "true"
+      }),
     ],
     [
       case m.more, m.first {
-        True, _ if !m.editing ->
+        True, _ if !m.editing && m.options ->
           ui.quiet_action(
             "Load earlier messages",
             "Load earlier messages",
@@ -569,6 +595,42 @@ pub fn thread(m: chat.Model) -> Element(chat.Msg) {
       html.span([attr.class("sr-only"), attr.role("status")], [
         html.text(typing_label(m)),
       ]),
+      case m.away && m.search == "" && !m.options && !m.editing {
+        True ->
+          ui.latest_button(
+            case m.rooms {
+              [room] -> room.unread
+              _ -> 0
+            },
+            chat.Latest,
+          )
+        False -> element.none()
+      },
+      case
+        m.can_send
+        && m.reply_to != ""
+        && !m.editing
+        && m.attachment == chat.Empty
+      {
+        True ->
+          html.div([attr.class("flex items-center gap-2 min-w-0")], [
+            case
+              list.find(m.posts, fn(post) {
+                post.seq == m.reply_to && !post.details.deleted
+              })
+            {
+              Ok(p) ->
+                ui.reply_link(
+                  p.name,
+                  string.slice(p.text, 0, 120),
+                  chat.Original(p.seq),
+                )
+              Error(_) -> ui.help_text("Replying to an earlier message")
+            },
+            ui.quiet_action("Cancel", "Cancel reply", chat.ReplyTo("")),
+          ])
+        False -> element.none()
+      },
       case m.can_send {
         True -> chat_index.composer(m)
         False -> element.none()
@@ -746,7 +808,7 @@ pub fn active(m: chat.Model) -> Bool {
 }
 
 /// Bring navigation and presence into the same row on small screens.
-pub fn header(m: chat.Model) -> Element(chat.Msg) {
+pub fn header(m: chat.Model, unread: Int) -> Element(chat.Msg) {
   case m.rooms {
     [r, ..] -> {
       let presence = case list.length(r.participants) {
@@ -764,6 +826,7 @@ pub fn header(m: chat.Model) -> Element(chat.Msg) {
       }
       ui.conversation_header(
         routes.to_string(routes.Chat),
+        unread,
         r.peer,
         status,
         color,

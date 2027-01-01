@@ -243,6 +243,13 @@ func TestChatGameFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	seq := r.Posts[0].Seq
+	reply := api.Message{ID: uuid.NewString(), Sender: "lee", Name: "Lee", Role: "spectator", Text: "reply", ReplyTo: seq}
+	if err := s.PostGame(ctx, "game-ABCD2346", reply); !errors.Is(err, api.ErrReply) {
+		t.Fatal("cross-game reply", err)
+	}
+	if err := s.PostGame(ctx, id, reply); err != nil {
+		t.Fatal(err)
+	}
 	if s.GameReport(ctx, id, seq, true) == nil || s.GameReport(ctx, id, seq, false) != nil {
 		t.Fatal("flag required")
 	}
@@ -252,6 +259,10 @@ func TestChatGameFlags(t *testing.T) {
 	}
 	if s.GameReport(ctx, id, seq, true) != nil {
 		t.Fatal("failed to hide")
+	}
+	reply.ID = uuid.NewString()
+	if err := s.PostGame(ctx, id, reply); !errors.Is(err, api.ErrReply) {
+		t.Fatal("replied to hidden post", err)
 	}
 	r, err = s.GameFlags(ctx, r)
 	if err != nil {

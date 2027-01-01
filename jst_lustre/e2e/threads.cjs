@@ -90,6 +90,51 @@ async function run(browser) {
   await text(host,"A fresh room").waitFor();
   assert.equal(await text(host,"Personal reply").count(),0);
   console.log("PASS new rooms, inviting to existing history, decline and leave");
+  await host.bringToFront();
+  await text(a,"Read").waitFor();
+  const freshThread=host.url();
+  await host.goto("/chat");
+  const line=i=>"Unread "+i+" of 51";
+  for(let i=1;i<=51;i++){
+    if(i>10) await a.waitForTimeout(510); // Stay below the per-user send limit.
+    await send(a,line(i));
+  }
+  await text(host,"51 unread").waitFor();
+  await host.goto(freshThread);
+  await button(host,"Jump to latest").waitFor();
+  const seq=await host.getByRole("log").locator("[data-seq]").filter({hasText:line(1)}).getAttribute("data-seq");
+  const original=p=>p.getByRole("log").locator('[data-seq="'+seq+'"]');
+  const atOriginal=p=>p.waitForFunction(id=>{
+    const log=document.querySelector('[role="log"]');
+    const row=log?.querySelector('[data-seq="'+id+'"]')?.getBoundingClientRect();
+    return row && row.bottom>log.getBoundingClientRect().top && row.top<log.getBoundingClientRect().bottom;
+  },seq);
+  await atOriginal(host);
+  await message(host).fill("Draft after refresh");
+  await text(a,"johan-st is typing…").waitFor();
+  assert.equal(await text(a,"Sent").count(),1,"unseen bottom was marked read");
+  await button(host,"Jump to latest").click();
+  await text(a,"Read").waitFor();
+  await host.reload();
+  await host.waitForFunction(()=>document.querySelector('[aria-label="Message"]')?.value==="Draft after refresh");
+  await button(a,"Conversation options").click();
+  await button(a,"Load earlier messages").click();
+  await button(a,"Conversation options").click();
+  await button(original(a),"Message actions").click();
+  await button(a,"Reply to message").click();
+  await send(a,"Linked answer");
+  await text(host,"Linked answer").waitFor();
+  assert.equal(await original(host).count(),0);
+  await button(host,"Go to original message").click();
+  await atOriginal(host);
+  await button(original(a),"Message actions").click();
+  await button(a,"Delete message").click();
+  await button(a,"Confirm delete").click();
+  await original(host).getByText("Message deleted",{exact:true}).waitFor();
+  assert.equal(await button(host,"Go to original message").count(),0);
+  assert.equal(await text(host,line(1)).count(),0);
+  console.log("PASS 51 unread, visible receipts, latest, draft restore, linked reply and tombstone");
+
   await guest.goto("/push-me");
   await text(guest,"Either way, I’ll get a push notification on my phone.").waitFor();
   await guest.getByText("I’ll get a link to join the chat", {exact:false}).waitFor();

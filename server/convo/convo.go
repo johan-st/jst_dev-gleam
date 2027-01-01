@@ -445,6 +445,11 @@ func (s *Store) Send(ctx context.Context, id string, p api.Message) ([]string, e
 	if !r.Readable(p.Sender) || !r.CanSend() {
 		return nil, api.ErrDenied
 	}
+	if p.ReplyTo != 0 {
+		if _, ok := r.FindVisible(p.ReplyTo); !ok {
+			return nil, api.ErrReply
+		}
+	}
 	created, err := s.publishPost(ctx, r, p)
 	if err != nil || !created || !r.Member(p.Sender) {
 		return nil, err
@@ -467,6 +472,22 @@ func validPlayer(p api.Message) bool {
 func (s *Store) PostGame(ctx context.Context, id string, p api.Message) error {
 	if api.GameID(id) == "" || !validPlayer(p) {
 		return api.ErrInvalid
+	}
+	if p.ReplyTo != 0 {
+		r, err := s.Read(ctx, id)
+		if errors.Is(err, api.ErrDenied) {
+			return api.ErrReply
+		}
+		if err != nil {
+			return err
+		}
+		r, err = s.GameFlags(ctx, r)
+		if err != nil {
+			return err
+		}
+		if _, ok := r.FindVisible(p.ReplyTo); !ok {
+			return api.ErrReply
+		}
 	}
 	return s.appendPost(ctx, api.State{ID: id}, p)
 }

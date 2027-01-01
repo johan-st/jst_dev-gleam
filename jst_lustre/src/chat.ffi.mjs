@@ -1,3 +1,4 @@
+import { observeThread } from "./chat_viewport.ffi.mjs";
 import { ensureVisitor } from "./visitor.ffi.mjs";
 import { report } from "./diagnostics.ffi.mjs";
 
@@ -25,6 +26,43 @@ async function post(path, body, attempt) {
   if (response.status !== 204) return response.json();
 }
 
+// Drafts stay in this tab and require a matching authorized room identity.
+const prefix = "jst.chat.draft.";
+function removeDraft(id) {
+  try { sessionStorage.removeItem(prefix + id); } catch { /* Optional storage. */ }
+}
+
+export function clearDrafts() {
+  try {
+    for (const key of Object.keys(sessionStorage)) {
+      if (key.startsWith(prefix)) sessionStorage.removeItem(key);
+    }
+  } catch { /* The in-memory model still works. */ }
+}
+
+export function saveDraft(id, text, target) {
+  const view = connections.get("room");
+  if (view?.id !== id || !view.scope) return;
+  if ((!text && !target) || text.length > 16384) return removeDraft(id);
+  try {
+    sessionStorage.setItem(prefix + id, JSON.stringify({scope:view.scope, text, target}));
+  } catch { removeDraft(id); }
+}
+
+function restoreDraft(view, frame) {
+  const scope = frame.rooms[0].draft_scope;
+  if (!scope) return;
+  view.scope = scope;
+  try {
+    const draft = JSON.parse(sessionStorage.getItem(prefix + view.id));
+    if (draft?.scope !== scope) return removeDraft(view.id);
+    if (typeof draft.text === "string" && typeof draft.target === "string" && /^\d*$/.test(draft.target)) {
+      frame.saved_text = draft.text;
+      frame.saved_target = draft.target;
+    }
+  } catch { removeDraft(view.id); }
+}
+
 export function leave(id) {
   const old = connections.get(channel(id));
   connections.delete(channel(id));
@@ -38,7 +76,7 @@ export function leave(id) {
 }
 
 export function leaveChat(id, done) {
-  post(encodeURIComponent(id) + "/leave", {}).then(() => done(true), () => done(false));
+  post(encodeURIComponent(id) + "/leave", {}).then(() => { removeDraft(id); done(true); }, () => done(false));
 }
 
 export function connect(id, token, receive, created) {
@@ -49,18 +87,7 @@ export function connect(id, token, receive, created) {
   let retries = 0;
   connections.set(channel(id), view);
   const active = () => connections.get(channel(id)) === view;
-  // Report only a rendered, foreground conversation at the newest message.
-  const mark = () => {
-    if (!active() || !view.unread || !document.hasFocus() || document.hidden ||
-        view.socket?.readyState !== WebSocket.OPEN) return;
-    const log = document.querySelector('[data-ui="chat-thread"] [role="log"]');
-    if (!log || !log.clientHeight || Math.abs(log.scrollTop) > 2 ||
-        !log.querySelector('[data-seq="' + view.unread + '"]')) return;
-    const bounds = log.getBoundingClientRect();
-    if (bounds.bottom <= 0 || bounds.bottom > innerHeight + 2) return;
-    view.socket.send(JSON.stringify({ kind: "read", text: view.unread }));
-    view.unread = "";
-  };
+  if (id) view.viewport = observeThread(view);
   const pulse = () => {
     if (!active() || !view.joined || view.socket?.readyState !== WebSocket.OPEN) return;
     const text = document.hidden || !document.hasFocus() ? "away" : "online";
@@ -70,9 +97,6 @@ export function connect(id, token, receive, created) {
     view.pulse = setInterval(pulse, 10000);
     for (const event of ["focus", "blur", "visibilitychange"]) {
       window.addEventListener(event, pulse, {signal:view.controller.signal});
-    }
-    for (const event of ["focus", "visibilitychange", "scroll", "resize"]) {
-      window.addEventListener(event, mark, {capture:true, passive:true, signal:view.controller.signal});
     }
   }
   const retry = () => {
@@ -131,7 +155,11 @@ export function connect(id, token, receive, created) {
         guard();
         const f = JSON.parse(data);
         if (f.kind === "ping" && !id) return;
-        if (f.kind === "denied") leave(id);
+        if (f.kind === "remove") removeDraft(f.id);
+        if (f.kind === "denied") {
+          removeDraft(id);
+          leave(id);
+        }
         if (f.kind === "ready") {
           view.delay = 500;
           retries = 0;
@@ -156,7 +184,15 @@ export function connect(id, token, receive, created) {
         if (f.limit) view.limit = f.limit;
         if (f.reset) view.after = "";
         if (f.messages?.length) view.after = f.messages.at(-1).seq;
+        if (id && f.kind === "ready" && f.rooms?.length) {
+          restoreDraft(view, f);
+          if (f.saved_text !== undefined) data = JSON.stringify(f);
+        }
         receive(data);
+        if (view.older && view.older.id === f.id && (f.kind === "ack" || f.kind === "error")) {
+          if (f.kind === "ack") view.viewport.jump(view.older.target);
+          view.older = undefined;
+        }
         if (id && f.rooms?.length) {
           const joined = view.joined;
           view.joined = !id.startsWith("game-") && f.rooms[0].status === "open" && (f.rooms[0].participants?.length ?? 2) === 2;
@@ -169,13 +205,13 @@ export function connect(id, token, receive, created) {
             clearTimeout(view.presence);
             view.lastSeen = undefined;
           }
-          view.unread = f.rooms[0].latest;
-          if (view.unread) requestAnimationFrame(() => requestAnimationFrame(mark));
+          view.viewport.update(f.rooms[0], f.more);
         }
       };
     } catch (error) {
       if (!active()) return;
       if ([400, 401, 403, 404, 405].includes(error.status)) {
+        removeDraft(id);
         leave(id);
         receive('{"kind":"denied"}');
       } else {
@@ -190,11 +226,7 @@ export function connect(id, token, receive, created) {
 export const messageID = () => crypto.randomUUID();
 
 export function jump(seq) {
-  requestAnimationFrame(() => requestAnimationFrame(() => {
-    const thread = document.querySelector('[data-ui="chat-thread"]');
-    if (!seq) return thread?.querySelector("textarea")?.focus();
-    thread?.querySelector('[data-seq="' + CSS.escape(seq) + '"]')?.scrollIntoView({block:"center"});
-  }));
+  connections.get("room")?.viewport.jump(seq);
 }
 
 export function command(kind, text, id, target) {
@@ -252,6 +284,7 @@ export function command(kind, text, id, target) {
     return;
   }
   if (view.socket?.readyState !== WebSocket.OPEN) return view.receive('{"kind":"offline"}');
+  if (kind === "older" && target) view.older = { id, target };
   view.socket.send(JSON.stringify({ kind, text, id, target }));
   view.timers.set(id, setTimeout(() => view.timeout("chat_command_timeout"), 10000));
 }

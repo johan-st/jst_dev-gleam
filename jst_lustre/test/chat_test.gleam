@@ -81,6 +81,39 @@ pub fn disabled_chat_and_two_typers_test() {
   chat.can_submit(chat.Model(..m, draft: "test")) |> should.be_false
 }
 
+pub fn saved_reply_is_scoped_and_deleted_source_detaches_test() {
+  let m =
+    chat.init("a")
+    |> chat.receive(
+      "{\"kind\":\"ready\",\"rooms\":[{\"id\":\"a\",\"status\":\"open\",\"name\":\"Guest\"}],\"saved_text\":\"Draft\",\"saved_target\":\"42\",\"can_send\":true}",
+    )
+  chat.save_draft(m).target |> should.equal("42")
+  let #(m, _) = chat.update(m, chat.Changed("Updated"))
+  let m = chat.receive(m, ready)
+  m.draft |> should.equal("Updated")
+  let m =
+    chat.receive(
+      m,
+      "{\"kind\":\"update\",\"messages\":[{\"seq\":\"42\",\"text\":\"\",\"at\":1,\"mine\":false,\"deleted\":true}]}",
+    )
+  m.reply_to |> should.equal("")
+  m.draft |> should.equal("Updated")
+  chat.receive(m, "{\"kind\":\"denied\"}").draft |> should.equal("")
+}
+
+pub fn expired_reply_preview_is_redacted_test() {
+  let m =
+    chat.init("a")
+    |> chat.receive(ready)
+    |> chat.receive(
+      "{\"kind\":\"update\",\"messages\":[{\"seq\":\"45\",\"text\":\"Answer\",\"at\":12,\"mine\":false,\"reply_to\":\"42\",\"reply_text\":\"Original\",\"reply_at\":3}]}",
+    )
+  let m = chat.receive(m, "{\"kind\":\"ping\",\"cutoff\":3}")
+  let assert [post] = m.posts
+  post.details.reply.text |> should.equal("")
+  post.details.reply.seq |> should.equal("42")
+}
+
 pub fn claimed_request_disappears_test() {
   let list = chat.init("") |> chat.receive(ready)
   let list = chat.receive(list, "{\"kind\":\"remove\",\"id\":\"a\"}")

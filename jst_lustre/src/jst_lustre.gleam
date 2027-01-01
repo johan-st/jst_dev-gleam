@@ -1952,7 +1952,7 @@ fn navigate_chat(model: Model, changed_identity: Bool) -> #(Model, Effect(Msg)) 
       case
         string.starts_with(id, "game-")
         || current.status == chat.Denied
-        || { current.draft == "" && current.outbox == [] }
+        || { current.draft == "" && current.reply_to == "" && current.outbox == [] }
       {
         True -> dict.delete(model.drafts, id)
         False -> dict.insert(model.drafts, id, chat.save_draft(current))
@@ -1981,6 +1981,7 @@ fn navigate_chat(model: Model, changed_identity: Bool) -> #(Model, Effect(Msg)) 
               chat.Model(
                 ..chat.init(id),
                 draft: draft.text,
+                reply_to: draft.target,
                 outbox: draft.outbox,
               )
             Error(_) -> chat.init(id)
@@ -2013,6 +2014,10 @@ fn set_session(model: Model, auth: Session) -> #(Model, Effect(Msg)) {
     session.subject(model.session) != session.subject(auth)
     || session.permissions(model.session) != session.permissions(auth)
     || session.wide(model.session) != session.wide(auth)
+  let clear = case identity_changed && model.session != session.Pending {
+    True -> effect.map(chat.forget_drafts(), ChatMsg)
+    False -> effect.none()
+  }
   let model = case identity_changed {
     False -> model
     True ->
@@ -2028,7 +2033,7 @@ fn set_session(model: Model, auth: Session) -> #(Model, Effect(Msg)) {
   }
   let #(model, fetch) = load_profile(Model(..model, session: auth, game: room))
   let #(model, directory) = load_access(model)
-  #(model, effect.batch([fetch, directory, reconnect]))
+  #(model, effect.batch([fetch, directory, reconnect, clear]))
 }
 
 // Bind sockets only after the session generation has advanced.
@@ -2666,7 +2671,7 @@ fn view_header(model: Model, conversation: Bool) -> Element(Msg) {
                     "flex-1 min-w-0 md:flex-none md:w-full md:order-last md:border-t md:border-zinc-700 md:mt-2",
                   ),
                 ],
-                [element.map(chat_room.header(model.chat), ChatMsg)],
+                [element.map(chat_room.header(model.chat, chat.attention(list.filter(model.inbox.rooms, fn(r) { r.id != model.chat.room }))), ChatMsg)],
               )
             False -> element.none()
           },
@@ -2716,9 +2721,10 @@ fn view_header(model: Model, conversation: Bool) -> Element(Msg) {
             html.div(
               [attr.role("status"), attr.attribute("aria-live", "polite")],
               [
-                case chat.attention(model.inbox.rooms) {
-                  0 -> element.none()
-                  count ->
+                case chat.attention(model.inbox.rooms), conversation {
+                  _, True -> element.none()
+                  0, _ -> element.none()
+                  count, _ ->
                     view_internal_link(page.to_uri(page.PageChatIndex), [
                       ui.status_badge(
                         "Chat · " <> int.to_string(count),
@@ -4201,6 +4207,7 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
       html.div([attr.class("flex flex-col flex-1 min-h-0 gap-2")], [
         ui.conversation_header(
           routes.to_string(routes.Chat),
+          2,
           "Sam",
           "Online",
           ui.ColorGreen,
@@ -4211,6 +4218,8 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
           True ->
             ui.conversation_options(toggle_options, [
               ui.help_text("Up to 500 messages · 7 days"),
+              ui.reply_link("Sam", "Is tomorrow still good?", toggle_options),
+              ui.latest_button(3, toggle_options),
             ])
           False -> element.none()
         },

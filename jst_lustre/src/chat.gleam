@@ -52,6 +52,12 @@ pub type Reaction {
   Reaction(name: String, emoji: String, mine: Bool)
 }
 
+pub type Reply {
+  Reply(seq: String, name: String, text: String, at: Int, deleted: Bool)
+}
+
+const no_reply = Reply("", "", "", 0, False)
+
 pub type Details {
   Details(
     edited: Bool,
@@ -62,13 +68,26 @@ pub type Details {
     other: String,
     actor: String,
     reactions: List(Reaction),
+    reply: Reply,
     file: Bool,
     image: Bool,
   )
 }
 
 /// Metadata for a plain message in the UI catalog.
-pub const plain = Details(False, "", 0, False, "", "", "", [], False, False)
+pub const plain = Details(
+  False,
+  "",
+  0,
+  False,
+  "",
+  "",
+  "",
+  [],
+  no_reply,
+  False,
+  False,
+)
 
 pub type Version {
   Version(text: String, at: Int)
@@ -94,16 +113,20 @@ pub type Post {
 }
 
 pub type Outgoing {
-  Outgoing(id: String, text: String, failed: Bool)
+  Outgoing(id: String, text: String, failed: Bool, target: String)
 }
 
 pub type Draft {
-  Draft(text: String, outbox: List(Outgoing))
+  Draft(text: String, outbox: List(Outgoing), target: String)
 }
 
 /// Leave the displayed conversation behind. Keep only the user's unsent work.
 pub fn save_draft(m: Model) -> Draft {
-  Draft(m.draft, list.map(m.outbox, fn(o) { Outgoing(..o, failed: True) }))
+  Draft(
+    m.draft,
+    list.map(m.outbox, fn(o) { Outgoing(..o, failed: True) }),
+    m.reply_to,
+  )
 }
 
 pub type Attachment {
@@ -149,6 +172,8 @@ pub type Model {
     can_send: Bool,
     can_close: Bool,
     draft: String,
+    reply_to: String,
+    away: Bool,
     pending: String,
     typers: List(#(String, String)),
     error: String,
@@ -195,7 +220,9 @@ pub type Msg {
   Search(String)
   Select(String)
   Change(String, String, String)
-  Quote(Post)
+  ReplyTo(String)
+  Original(String)
+  Latest
   HideHistory
   Edit(Post)
   EditText(String)
@@ -258,6 +285,17 @@ fn upload(
 @external(javascript, "./chat.ffi.mjs", "jump")
 fn jump(seq: String) -> Nil
 
+@external(javascript, "./chat.ffi.mjs", "saveDraft")
+fn persist_draft(room: String, text: String, target: String) -> Nil
+
+@external(javascript, "./chat.ffi.mjs", "clearDrafts")
+fn clear_drafts() -> Nil
+
+/// Discard tab-scoped drafts on account or permission changes.
+pub fn forget_drafts() -> Effect(Msg) {
+  effect.from(fn(_) { clear_drafts() })
+}
+
 @external(javascript, "./chat.ffi.mjs", "messageID")
 fn message_id() -> String
 
@@ -296,6 +334,8 @@ pub fn init(room: String) -> Model {
     can_send: False,
     can_close: False,
     draft: "",
+    reply_to: "",
+    away: False,
     pending: "",
     typers: [],
     error: "",
@@ -345,6 +385,7 @@ pub fn stop() -> Effect(Msg) {
 /// Stop private activity on sign-out or scope changes.
 pub fn disconnect() -> Effect(Msg) {
   effect.from(fn(_) {
+    clear_drafts()
     leave("room")
     leave("")
   })
@@ -445,6 +486,15 @@ fn post_decoder() -> Decoder(Post) {
     [],
     decode.list(reaction_decoder()),
   )
+  use reply_to <- decode.optional_field("reply_to", "", decode.string)
+  use reply_name <- decode.optional_field("reply_name", "", decode.string)
+  use reply_text <- decode.optional_field("reply_text", "", decode.string)
+  use reply_at <- decode.optional_field("reply_at", 0, decode.int)
+  use reply_deleted <- decode.optional_field(
+    "reply_deleted",
+    False,
+    decode.bool,
+  )
   use file <- decode.optional_field("file", False, decode.bool)
   use image <- decode.optional_field("image", False, decode.bool)
   decode.success(Post(
@@ -464,6 +514,7 @@ fn post_decoder() -> Decoder(Post) {
       other,
       actor,
       reactions,
+      Reply(reply_to, reply_name, reply_text, reply_at, reply_deleted),
       file,
       image,
     ),
@@ -479,6 +530,19 @@ fn version_decoder() -> Decoder(Version) {
 // A room reset may remove a post, replace its text or leave a tombstone.
 // Do not keep a detached editor or an older version of the post on screen.
 fn reconcile(m: Model) -> Model {
+  // A deleted target must never trap the draft in a permanent retry loop.
+  let m = case
+    m.reply_to != ""
+    && list.any(m.posts, fn(p) { p.seq == m.reply_to && p.details.deleted })
+  {
+    True ->
+      Model(
+        ..m,
+        reply_to: "",
+        error: "Original message deleted. Your draft is still here.",
+      )
+    False -> m
+  }
   let m = case
     m.selected != ""
     && {
@@ -525,7 +589,26 @@ fn reduce(m: Model) -> Decoder(Model) {
   use kind <- decode.field("kind", decode.string)
   use cutoff <- decode.optional_field("cutoff", 0, decode.int)
   let m = case cutoff > 0 {
-    True -> Model(..m, posts: list.filter(m.posts, fn(p) { p.at > cutoff }))
+    True -> {
+      let retained = list.filter(m.posts, fn(p) { p.at > cutoff })
+      Model(
+        ..m,
+        posts: list.map(retained, fn(p) {
+          let ref = p.details.reply
+          case ref.at != 0 && ref.at <= cutoff {
+            True ->
+              Post(
+                ..p,
+                details: Details(
+                  ..p.details,
+                  reply: Reply(..no_reply, seq: ref.seq),
+                ),
+              )
+            False -> p
+          }
+        }),
+      )
+    }
     False -> m
   }
   case kind {
@@ -538,6 +621,9 @@ fn reduce(m: Model) -> Decoder(Model) {
       }
     }
     "ready" | "update" -> {
+      use saved <- decode.optional_field("saved_text", "", decode.string)
+      use target <- decode.optional_field("saved_target", "", decode.string)
+      let restore = !m.initialized && m.draft == "" && m.reply_to == ""
       use can_invite <- decode.optional_field("can_invite", False, decode.bool)
       use rooms <- decode.optional_field(
         "rooms",
@@ -617,6 +703,14 @@ fn reduce(m: Model) -> Decoder(Model) {
           ..m,
           status: Online,
           initialized: True,
+          draft: case restore {
+            True -> saved
+            False -> m.draft
+          },
+          reply_to: case restore {
+            True -> target
+            False -> m.reply_to
+          },
           presence: case rooms {
             [room, ..] if room.status == "open" ->
               case m.rooms {
@@ -643,6 +737,10 @@ fn reduce(m: Model) -> Decoder(Model) {
           typers:,
         ),
       )
+    }
+    "viewport" -> {
+      use away <- decode.field("away", decode.bool)
+      decode.success(Model(..m, away:))
     }
     "remove" -> {
       use id <- decode.field("id", decode.string)
@@ -691,6 +789,11 @@ fn reduce(m: Model) -> Decoder(Model) {
         True -> ""
         False -> m.pending
       }
+      use target <- decode.optional_field("target", "", decode.string)
+      let failed_reply =
+        list.find(m.outbox, fn(o) {
+          target != "" && o.id == id && target == o.target
+        })
       let outbox =
         list.map(m.outbox, fn(o) {
           case o.id == id {
@@ -698,7 +801,19 @@ fn reduce(m: Model) -> Decoder(Model) {
             False -> o
           }
         })
-      decode.success(Model(..m, error:, pending:, outbox:))
+      case failed_reply {
+        Ok(o) if m.draft == "" && m.reply_to == "" ->
+          decode.success(
+            Model(
+              ..m,
+              error:,
+              pending:,
+              draft: o.text,
+              outbox: list.filter(outbox, fn(item) { item.id != id }),
+            ),
+          )
+        _ -> decode.success(Model(..m, error:, pending:, outbox:))
+      }
     }
     "history" -> {
       use id <- decode.field("id", decode.string)
@@ -892,6 +1007,27 @@ pub fn slots(m: Model) -> Int {
 
 /// Keep each draft separate until its corresponding operation succeeds.
 pub fn update(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
+  let #(next, fx) = update_message(m, msg)
+  let save =
+    m.room != ""
+    && !string.starts_with(m.room, "game-")
+    && next.status != Denied
+    && { next.draft != m.draft || next.reply_to != m.reply_to }
+  case save {
+    True -> #(
+      next,
+      effect.batch([
+        fx,
+        effect.from(fn(_) {
+          persist_draft(next.room, next.draft, next.reply_to)
+        }),
+      ]),
+    )
+    False -> #(next, fx)
+  }
+}
+
+fn update_message(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
   case msg {
     NotifyAgain -> change(m, "retry-notification", m.room, "")
     NewChat -> {
@@ -981,6 +1117,13 @@ pub fn update(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       Model(..m, pending: "", error: "Could not leave this chat. Try again."),
       effect.none(),
     )
+    Frame("earlier") ->
+      case
+        m.more && m.search == "" && !m.editing && m.picker == "" && !m.options
+      {
+        True -> change(m, "older", "", "")
+        False -> #(m, effect.none())
+      }
     Frame(raw) -> {
       let next = receive(m, raw)
       case m.editing && !next.editing && next.can_send {
@@ -1100,17 +1243,20 @@ pub fn update(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         True -> #(m, effect.none())
         False -> change(m, kind, target, text)
       }
-    Quote(post) -> {
-      let excerpt =
-        post.text |> string.replace("\n", " ") |> string.slice(0, 160)
-      #(
-        Model(
-          ..m,
-          selected: "",
-          draft: "> " <> post.name <> ": " <> excerpt <> "\n" <> m.draft,
-        ),
-        effect.from(fn(_) { jump("") }),
-      )
+    ReplyTo(seq) -> #(
+      Model(..m, reply_to: seq, selected: "", options: False, search: ""),
+      composer_focus(m.room, False),
+    )
+    Latest -> #(
+      Model(..m, search: "", options: False, away: False),
+      effect.from(fn(_) { jump("latest") }),
+    )
+    Original(seq) -> {
+      let next = Model(..m, search: "", options: False)
+      case list.any(m.posts, fn(p) { p.seq == seq }) {
+        True -> #(next, effect.from(fn(_) { jump(seq) }))
+        False -> change(next, "older", seq, "")
+      }
     }
     HideHistory -> #(Model(..m, history: no_history), effect.none())
     Edit(post) ->
@@ -1226,10 +1372,11 @@ pub fn update(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                 selected: "",
                 deleting: False,
                 copied: False,
-                outbox: [Outgoing(id, text, False), ..m.outbox],
+                reply_to: "",
+                outbox: [Outgoing(id, text, False, m.reply_to), ..m.outbox],
               ),
               effect.batch([
-                send("send", text, id),
+                effect.from(fn(_) { command("send", text, id, m.reply_to) }),
                 composer_focus(m.room, True),
               ]),
             )
@@ -1250,7 +1397,10 @@ pub fn update(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                 False -> item
               }
             })
-          #(Model(..m, outbox:, error: ""), send("send", o.text, id))
+          #(
+            Model(..m, outbox:, error: ""),
+            effect.from(fn(_) { command("send", o.text, id, o.target) }),
+          )
         }
         _, _, _ -> #(m, effect.none())
       }

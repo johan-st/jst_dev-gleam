@@ -1848,6 +1848,7 @@ fn linked_text(body: String) -> List(Element(msg)) {
 /// One row of navigation, context and secondary controls for a conversation.
 pub fn conversation_header(
   inbox: String,
+  unread: Int,
   title: String,
   status: String,
   color: Color,
@@ -1869,6 +1870,10 @@ pub fn conversation_header(
           [html.text("←")],
         ),
         html.text("Chats"),
+        case unread > 0 {
+          True -> status_badge(int.to_string(unread), ColorPink)
+          False -> element_none()
+        },
       ],
     ),
     html.h1(
@@ -2209,6 +2214,37 @@ pub fn chat_message(
         ],
       )
   }
+}
+
+/// A single-line reference stays outside the editable message text.
+pub fn reply_link(author: String, excerpt: String, open: msg) -> Element(msg) {
+  html.button([
+    attr.type_("button"),
+    attr.attribute("aria-label", "Go to original message"),
+    attr.title(author <> " · " <> excerpt),
+    attr.class("block w-full text-left truncate border-l-2 border-teal-600 bg-teal-500/5 py-2 px-2.5 text-xs text-zinc-300 hover:bg-teal-500/10 focus-visible:outline-teal-400"),
+    event.on_click(open),
+  ], [
+    html.strong([attr.class("text-teal-300")], [html.text("↩ " <> author <> " · ")]),
+    html.text(excerpt),
+  ])
+}
+
+/// Overlay the catch-up action so the composer and history keep their height.
+pub fn latest_button(unread: Int, action: msg) -> Element(msg) {
+  let label = case unread > 0 {
+    True -> int.to_string(unread) <> " new ↓"
+    False -> "Latest ↓"
+  }
+  html.div([attr.class("relative shrink-0 h-0")], [
+    html.button([
+      attr.type_("button"),
+      attr.attribute("aria-label", "Jump to latest"),
+      attr.title("Jump to latest and mark as read"),
+      attr.class("absolute bottom-1 right-2 z-10 min-h-10 border-l-2 border-teal-500 bg-zinc-800 px-3 text-sm text-teal-300 shadow-lg hover:bg-zinc-700 focus-visible:outline-teal-400"),
+      event.on_click(action),
+    ], [html.text(label)]),
+  ])
 }
 
 /// Newest first in the model. Anchor the latest reply beside the composer.

@@ -352,23 +352,28 @@ type chatReaction struct {
 }
 
 type chatPost struct {
-	Actor     string         `json:"actor,omitempty"`
-	Reactions []chatReaction `json:"reactions,omitempty"`
-	Deleted   bool           `json:"deleted,omitempty"`
-	Revision  string         `json:"revision,omitempty"`
-	EditedAt  int64          `json:"edited_at,omitempty"`
-	Edited    bool           `json:"edited,omitempty"`
-	Reaction  string         `json:"reaction,omitempty"`
-	Other     string         `json:"other,omitempty"`
-	File      bool           `json:"file,omitempty"`
-	Image     bool           `json:"image,omitempty"`
-	ID        string         `json:"id,omitempty"`
-	Name      string         `json:"name,omitempty"`
-	Role      string         `json:"role,omitempty"`
-	Seq       string         `json:"seq"`
-	Text      string         `json:"text"`
-	Mine      bool           `json:"mine"`
-	At        int64          `json:"at"`
+	Actor        string         `json:"actor,omitempty"`
+	Reactions    []chatReaction `json:"reactions,omitempty"`
+	ReplyTo      string         `json:"reply_to,omitempty"`
+	ReplyAt      int64          `json:"reply_at,omitempty"`
+	ReplyName    string         `json:"reply_name,omitempty"`
+	ReplyText    string         `json:"reply_text,omitempty"`
+	ReplyDeleted bool           `json:"reply_deleted,omitempty"`
+	Deleted      bool           `json:"deleted,omitempty"`
+	Revision     string         `json:"revision,omitempty"`
+	EditedAt     int64          `json:"edited_at,omitempty"`
+	Edited       bool           `json:"edited,omitempty"`
+	Reaction     string         `json:"reaction,omitempty"`
+	Other        string         `json:"other,omitempty"`
+	File         bool           `json:"file,omitempty"`
+	Image        bool           `json:"image,omitempty"`
+	ID           string         `json:"id,omitempty"`
+	Name         string         `json:"name,omitempty"`
+	Role         string         `json:"role,omitempty"`
+	Seq          string         `json:"seq"`
+	Text         string         `json:"text"`
+	Mine         bool           `json:"mine"`
+	At           int64          `json:"at"`
 }
 
 type chatFrame struct {
@@ -403,6 +408,7 @@ type chatSession struct {
 	after            uint64
 	limit            int
 	editVersion      uint64
+	replyFloor       uint64
 	expiry           map[string]time.Time
 	visible          map[string]uint64
 }
@@ -504,7 +510,7 @@ func (b chatBoundary) gameRole(r *http.Request, id string) (string, error) {
 	return result.View.Role, nil
 }
 
-func (s *chatSession) sendGame(ctx context.Context, c chatCommand) error {
+func (s *chatSession) sendGame(ctx context.Context, c chatCommand, replyTo uint64) error {
 	name := "Guest " + strings.ToUpper(digest(s.room + "/" + s.user)[:5])
 	if id := userIDFromRequest(s.r); id != "" {
 		username, err := s.Users.Username(ctx, id)
@@ -517,7 +523,7 @@ func (s *chatSession) sendGame(ctx context.Context, c chatCommand) error {
 	if err != nil {
 		return err
 	}
-	return s.store.PostGame(ctx, s.room, api.Message{ID: c.ID, Sender: s.user, Name: name, Role: role, Text: c.Text})
+	return s.store.PostGame(ctx, s.room, api.Message{ID: c.ID, Sender: s.user, Name: name, Role: role, Text: c.Text, ReplyTo: replyTo})
 }
 
 func chatResponder(r api.State) string {
@@ -734,7 +740,13 @@ func (s *chatSession) update(rows []api.State, initial bool) bool {
 		f.Cutoff = now.Add(-api.Retention).UnixMilli()
 		if s.game == "" {
 			r = r.HistoryWindow()
-			all, _ := r.Since(0, now)
+		}
+		all, _ := r.Since(0, now)
+		if s.game == "" {
+			if limit := chatPageThrough(all, v.First); limit > s.limit {
+				s.limit = limit
+				s.after = 0
+			}
 			f.More = len(all) > s.limit
 			f.Limit = s.limit
 			// Rebuild on message mutations, including a reconnect to an edited thread.
@@ -743,6 +755,7 @@ func (s *chatSession) update(rows []api.State, initial bool) bool {
 			}
 			s.editVersion = r.EditVersion
 		}
+		sources := s.replySources(all, initial)
 		posts, reset := r.Since(s.after, now)
 		if len(posts) > s.limit {
 			posts = posts[len(posts)-s.limit:]
@@ -781,6 +794,9 @@ func (s *chatSession) update(rows []api.State, initial bool) bool {
 					}
 				}
 				post.Other = strings.Join(other, " ")
+			}
+			if !p.Deleted && p.ReplyTo != 0 {
+				post.setReply(r, p.ReplyTo, sources[p.ReplyTo])
 			}
 			if p.Edited {
 				post.EditedAt = p.EditedAt.UnixMilli()
@@ -850,11 +866,19 @@ func (s *chatSession) command(c chatCommand) bool {
 	case "close":
 		err = s.store.Close(ctx, s.room, s.user)
 	case "send":
+		var replyTo uint64
+		if c.Target != "" {
+			replyTo, err = strconv.ParseUint(c.Target, 10, 64)
+			if err != nil || replyTo == 0 {
+				err = api.ErrReply
+				break
+			}
+		}
 		if s.game != "" {
-			err = s.sendGame(ctx, c)
+			err = s.sendGame(ctx, c, replyTo)
 		} else {
 			var recipients []string
-			recipients, err = s.store.Send(ctx, s.room, api.Message{ID: c.ID, Sender: s.user, Text: c.Text})
+			recipients, err = s.store.Send(ctx, s.room, api.Message{ID: c.ID, Sender: s.user, Text: c.Text, ReplyTo: replyTo})
 			if err == nil {
 				s.notifyReply(s.room, c.ID, recipients)
 			}
@@ -863,6 +887,9 @@ func (s *chatSession) command(c chatCommand) bool {
 		return s.store.Typing(ctx, s.room, s.user) == nil
 	}
 	if err != nil {
+		if errors.Is(err, api.ErrReply) {
+			return s.write(chatFrame{Kind: "error", ID: c.ID, Target: c.Target, Error: "The original message is unavailable."})
+		}
 		if errors.Is(err, api.ErrDenied) || errors.Is(err, rights.ErrDenied) {
 			return s.denied()
 		}
@@ -1088,7 +1115,16 @@ func (s *chatSession) change(ctx context.Context, c chatCommand) bool {
 		if c.Kind == "history" {
 			return s.history(r, c)
 		}
-		s.limit = min(api.History, s.limit+api.Window)
+		if c.Target == "" {
+			s.limit = min(api.History, s.limit+api.Window)
+		} else {
+			posts, _ := r.HistoryWindow().Since(0, time.Now())
+			limit := chatPageThrough(posts, c.Target)
+			if limit == 0 {
+				return s.write(chatFrame{Kind: "error", ID: c.ID, Target: c.Target, Error: "The original message is unavailable."})
+			}
+			s.limit = max(s.limit, limit)
+		}
 		s.after = 0
 		if !s.update([]api.State{r}, false) {
 			return false
