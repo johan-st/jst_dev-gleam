@@ -4,6 +4,13 @@
 
 ## Reproduce offline
 
+To run the regression test against Phos v0.3.0, use a temporary copy of its
+`internal/dashboard/ui` directory. Copy [join_test.gleam](testdata/join_test.gleam)
+and [join_ffi.mjs](testdata/join_ffi.mjs) into `test/` and
+[join-spans.json](testdata/join-spans.json) into `test/fixtures/`. Run
+`gleam test` from the copied UI directory. The test checks span identity,
+ancestry, parentage and filtering using synthetic data.
+
 Use the [synthetic span feed](testdata/join-spans.json) with the test helpers in `internal/dashboard/ui/test/span_feed_test.gleam`. Import `dashboard/spans as raw`, decode the fixture with `raw.parse`, and call `raw.apply(raw.empty(), frame)`. Pass the resulting data to `project.page` with this route.
 
 ```text
