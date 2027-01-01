@@ -15,7 +15,7 @@ export function missing_examples() {
 // when moving them into view/ui. A new page starts at zero.
 const legacy = new Map([
     ["games/board.gleam", 1],
-    ["jst_lustre.gleam", 23],
+    ["jst_lustre.gleam", 19],
     ["view/page/hnefatafl.gleam", 4],
     ["view/page/url_list.gleam", 2],
 ])

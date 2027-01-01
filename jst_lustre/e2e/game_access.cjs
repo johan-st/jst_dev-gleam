@@ -303,7 +303,39 @@ async function computerGames(board, lobby, guest) {
   assert.equal(turn.receipt, false);
   await visible(board, "Move 2 of 2");
   await visible(guest, "Move 2 of 2");
+  const length = () => board.evaluate(() => history.length);
+  const beforeReview = await length();
   await button(board, "Previous move").press("Enter");
+  await visible(board, "Move 1 of 2");
+  assert.equal(board.url(), room);
+  await button(board, "Previous move").click();
+  await button(board, "Next move").click();
+  await visible(board, "Move 1 of 2");
+  assert.equal(board.url(), room);
+  assert.equal(await length(), beforeReview, "review steps should leave history untouched");
+  const traffic = [];
+  const track = r => traffic.push(new URL(r.url()).pathname);
+  board.on("request", track);
+  board.on("websocket", track);
+  const rules = board.getByRole("tab", {name:"Rules", exact:true});
+  await rules.click();
+  await board.waitForURL(room + "?tab=rules");
+  await rules.click();
+  assert.equal(await length(), beforeReview + 1);
+  await board.goBack();
+  await visible(board, "Move 1 of 2");
+  assert.equal(board.url(), room);
+  await board.goForward();
+  await board.locator('[role="tab"][aria-selected="true"]').filter({hasText:"Rules"}).waitFor();
+  board.off("request", track);
+  board.off("websocket", track);
+  assert.deepEqual(traffic, [], "changing tabs should reuse the board and chat");
+  await guest.goto(board.url());
+  await guest.locator('[role="tab"][aria-selected="true"]').filter({hasText:"Rules"}).waitFor();
+  await guest.getByRole("tab", {name:"Game log"}).click();
+  await visible(guest, "Move 2 of 2");
+  assert.equal(guest.url(), room, "shared room should follow the current game");
+  await board.goBack();
   await visible(board, "Move 1 of 2");
   await board.reload();
   await visible(board, "Move 2 of 2");
@@ -494,13 +526,83 @@ async function shortLinkCreation(browser, admin, alice) {
   await button(reader, "Delete link").waitFor();
   await button(reader, "Update destination").waitFor();
   await absent(reader, "Live updates stopped.");
+  const beforeDelete = await reader.evaluate(() => history.length);
+  await button(reader, "Delete link").click();
+  await button(reader, "Delete").click();
+  await reader.waitForURL(baseURL + "/url");
+  assert.equal(await reader.evaluate(() => history.length), beforeDelete, "deleted details should be replaced");
   await reader.close();
   console.log("PASS cached links stay readable with a warning until the list and details recover");
+}
+
+// The isolated server has no Phos sidecar. Exercise the same native links,
+// History API and popstate events as its embedded document.
+async function dashboardNavigation(admin) {
+  const page = await admin.newPage();
+  page.setDefaultTimeout(7500);
+  let loads = 0;
+  await page.route("**/dashboard/frame*", route => {
+    loads++;
+    return route.fulfill({ contentType: "text/html", body: `
+      <a href="/">Home</a><a href="/dashboard">Dashboard</a>
+      <a href="/dashboard?sort=errors">Errors</a>
+      <button onclick="history.pushState(null,'','/dashboard?sort=slowest')">Sort</button>
+      <button onclick="history.pushState(null,'','/dashboard?sort=slowest&trace_id=abc')">Trace</button>
+      <output></output>
+      <script>
+        const show = () => document.querySelector("output").textContent = location.search;
+        addEventListener("popstate", show);
+        show();
+      </script>` });
+  });
+  const frame = page.frameLocator("iframe[data-phos]");
+  const home = frame.getByRole("link", {name:"Home"});
+  const length = () => page.evaluate(() => history.length);
+  for (const path of ["/dashboard", "/debug"]) {
+    await page.goto(path);
+    await home.waitFor();
+    const count = await length();
+    const initial = loads;
+    await frame.getByRole("link", {name:"Errors"}).click();
+    await page.waitForURL(baseURL + path + "?sort=errors");
+    await frame.getByText("?sort=errors", {exact:true}).waitFor();
+    assert.equal(await length(), count);
+    await frame.getByText("Sort", {exact:true}).click();
+    const filtered = baseURL + path + "?sort=slowest";
+    await page.waitForURL(filtered);
+    assert.equal(await length(), count);
+    await frame.getByText("Trace", {exact:true}).click();
+    const trace = filtered + "&trace_id=abc";
+    await page.waitForURL(trace);
+    assert.equal(await length(), count + 1);
+    await page.goBack();
+    await frame.getByText("?sort=slowest", {exact:true}).waitFor();
+    assert.equal(page.url(), filtered);
+    await page.goForward();
+    await frame.getByText("?sort=slowest&trace_id=abc", {exact:true}).waitFor();
+    assert.equal(page.url(), trace);
+    assert.equal(loads, initial);
+    await page.reload();
+    await frame.getByText("?sort=slowest&trace_id=abc", {exact:true}).waitFor();
+    const document = await page.evaluate(() => performance.timeOrigin);
+    if (path === "/dashboard") await home.click();
+    else await home.press("Enter");
+    await page.waitForURL(baseURL + "/");
+    await page.locator("main").getByText("This was going to be a blog.").waitFor();
+    assert.equal(await page.evaluate(() => performance.timeOrigin), document);
+    assert.equal(page.frames().length, 1, "the site opened inside the Phos iframe");
+    await page.goBack();
+    await home.waitFor();
+    assert.equal(page.url(), trace);
+  }
+  await page.close();
+  console.log("PASS Phos and Debug navigation, filters, trace history and top-level Home");
 }
 
 async function run(browser) {
   const admin = await browser.newContext({ baseURL });
   await registerMembers(browser, admin);
+  await dashboardNavigation(admin);
   const shared = await browser.newContext({ baseURL });
   const lobby = await shared.newPage();
   const board = await shared.newPage();

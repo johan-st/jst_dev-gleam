@@ -350,7 +350,7 @@ fn room_actions(m: chat.Model, r: chat.Room) -> Element(chat.Msg) {
     _ ->
       ui.button_link(
         "Open chat",
-        routes.to_string(routes.ChatRoom(r.id)),
+        routes.ChatRoom(r.id, None),
         ui.ColorTeal,
         False,
       )
@@ -435,7 +435,7 @@ pub fn view(m: chat.Model) -> List(Element(chat.Msg)) {
       True if !m.can_invite ->
         ui.button_link(
           "Start a guest chat",
-          routes.to_string(routes.Notifications),
+          routes.Notifications(routes.ContactChat),
           ui.ColorTeal,
           False,
         )

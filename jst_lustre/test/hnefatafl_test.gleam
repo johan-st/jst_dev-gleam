@@ -23,7 +23,8 @@ fn creator() -> session.Session {
 pub fn guests_can_host_without_member_access_test() {
   let guest = game.init("", None)
   let render = fn(model) {
-    room_view.view(model, fn(msg) { msg }, None, 0) |> element.to_string
+    room_view.view(model, routes.GameLog, fn(msg) { msg }, None, 0)
+    |> element.to_string
   }
   game.allowed(guest, "create") |> should.be_false
   game.allowed(guest, "unknown") |> should.be_false
@@ -310,7 +311,7 @@ pub fn timeline_test() {
 }
 
 pub fn navigation_test() {
-  let room = routes.Hnefatafl("ABCD2345")
+  let room = routes.GameRoom("ABCD2345", routes.GameLog)
   room |> routes.to_uri |> routes.from_uri |> should.equal(room)
   routes.is_sub(routes.Games, room) |> should.be_true
   game.init("ABCD2345", Some("join=secret")).invited |> should.be_true
@@ -435,26 +436,26 @@ pub fn closed_game_clears_the_board_and_host_links_test() {
   closed.notice |> should.equal("This game has been closed.")
 }
 
-pub fn room_tabs_do_not_change_the_board_or_open_a_new_session_test() {
+pub fn game_bookmarks_do_not_pin_the_replay_test() {
   let board =
-    game.init("ABCD2345", None) |> send(snapshot(start <> "," <> moved))
-  board.panel |> should.equal(game.GameLog)
-  let prior = board |> send(game.Seek(0))
-  let chat = prior |> send(game.SelectPanel(game.RoomChat))
-  chat.panel |> should.equal(game.RoomChat)
-  let updated = chat |> send(snapshot(start <> "," <> moved))
-  updated.panel |> should.equal(game.RoomChat)
-  let log =
-    updated
-    |> send(game.SelectPanel(game.Rules))
-    |> send(game.SelectPanel(game.GameLog))
-  log.cursor |> should.equal(Some(0))
-  log.room |> should.equal(board.room)
-  game.clear_session(chat).panel |> should.equal(game.GameLog)
+    game.init("ABCD2345", None)
+    |> send(round_snapshot(start <> "," <> moved, 1, 2, "", 0))
+  let prior = send(board, game.Seek(0))
+  let view = render_room(prior)
+  string.contains(view, "href=\"/games/hnefatafl/ABCD2345?tab=rules\"")
+  |> should.be_true
+  string.contains(view, "round=") |> should.be_false
+  string.contains(view, "move=") |> should.be_false
 }
 
 fn render_room(model: game.Model) -> String {
-  room_view.view(model, fn(msg) { msg }, Some(element.text("Chat")), 0)
+  room_view.view(
+    model,
+    routes.GameLog,
+    fn(msg) { msg },
+    Some(element.text("Chat")),
+    0,
+  )
   |> element.to_string
 }
 

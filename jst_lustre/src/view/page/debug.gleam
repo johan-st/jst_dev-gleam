@@ -10,6 +10,7 @@ import lustre/attribute as attr
 import lustre/element.{type Element}
 import lustre/element/html
 import lustre/event
+import routes
 import session.{type Session}
 import sync
 import utils/short_url.{type ShortUrl}
@@ -40,6 +41,7 @@ pub fn phos_frame(auth: Session, query: Option(String)) -> Element(msg) {
       }
       html.iframe([
         attr.src(src),
+        attr.attribute("data-phos", ""),
         attr.title("Phos trace dashboard"),
         attr.class("block h-full w-full border-0 bg-zinc-950"),
       ])
@@ -48,7 +50,11 @@ pub fn phos_frame(auth: Session, query: Option(String)) -> Element(msg) {
 }
 
 /// Remove the frame itself on logout so the live connection closes.
-pub fn phos_panel(auth: Session) -> List(Element(msg)) {
+pub fn phos_panel(
+  auth: Session,
+  initial: Option(String),
+  query: Option(String),
+) -> List(Element(msg)) {
   case session.permission_any(auth, ["phos.view"]) {
     True -> [
       html.section([attr.id("phos-dashboard"), attr.class("my-6")], [
@@ -58,7 +64,7 @@ pub fn phos_panel(auth: Session) -> List(Element(msg)) {
           ]),
           html.a(
             [
-              attr.href("/dashboard"),
+              attr.href(routes.to_string(routes.Dashboard(query))),
               attr.target("_blank"),
               attr.rel("noopener noreferrer"),
               // Keep Modem's document listener from cancelling native navigation.
@@ -79,7 +85,7 @@ pub fn phos_panel(auth: Session) -> List(Element(msg)) {
               "h-[80vh] min-h-[560px] overflow-hidden rounded-lg border border-zinc-700",
             ),
           ],
-          [phos_frame(auth, None)],
+          [phos_frame(auth, initial)],
         ),
       ]),
     ]
@@ -89,6 +95,8 @@ pub fn phos_panel(auth: Session) -> List(Element(msg)) {
 
 pub fn view(
   auth: Session,
+  initial: Option(String),
+  query: Option(String),
   kv_article: sync.KV(String, Article),
   kv_short_url: sync.KV(String, ShortUrl),
   sub_time: sync.Subscription(TimeMsg),
@@ -236,7 +244,7 @@ pub fn view(
     ])
   [
     header,
-    ..list.append(phos_panel(auth), [
+    ..list.append(phos_panel(auth, initial, query), [
       html.div([attr.class("mx-auto max-w-screen-md")], [diagnostics]),
     ])
   ]

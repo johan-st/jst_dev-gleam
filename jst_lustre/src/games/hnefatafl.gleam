@@ -82,13 +82,6 @@ pub type Picker {
   Available(List(Member))
 }
 
-/// The selected panel belongs to this room, independent of the live board.
-pub type Panel {
-  GameLog
-  RoomChat
-  Rules
-}
-
 pub type Model {
   Model(
     auth: session.Session,
@@ -112,7 +105,6 @@ pub type Model {
     opponent: Opponent,
     members: Picker,
     inviting: Bool,
-    panel: Panel,
     rules_open: Bool,
     links_open: Bool,
   )
@@ -140,7 +132,6 @@ pub type Msg {
   Copy(String, String)
   Copied(String)
   ToggleSound
-  SelectPanel(Panel)
   ToggleRules
   ShowLinks(Bool)
   Rematch(String)
@@ -266,7 +257,6 @@ pub fn init(id: String, fragment: Option(String)) -> Model {
     opponent: PlayerLink,
     members: Unloaded,
     inviting: False,
-    panel: GameLog,
     rules_open: False,
     links_open: False,
   )
@@ -702,7 +692,6 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           }
         _, _, _ -> #(model, effect.none())
       }
-    SelectPanel(panel) -> #(Model(..model, panel:), effect.none())
     ToggleRules -> #(
       Model(..model, rules_open: !model.rules_open),
       effect.none(),

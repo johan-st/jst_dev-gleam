@@ -9,6 +9,7 @@ import lustre/element.{type Element, none as element_none}
 import lustre/element/html
 import lustre/element/svg
 import lustre/event
+import routes.{type Route}
 import utils/mouse
 
 // TYPES ---------------------------------------------------------------------
@@ -118,7 +119,7 @@ pub fn page_title(title: String, id: String) -> Element(msg) {
 /// Keep page context aligned with the title at all viewport widths.
 pub fn context_heading(
   parent: String,
-  href: String,
+  route: Route,
   title: String,
   id: String,
   context: Element(msg),
@@ -126,7 +127,7 @@ pub fn context_heading(
   html.header([attr.class("mb-4")], [
     html.a(
       [
-        attr.href(href),
+        attr.href(routes.to_string(route)),
         attr.class(
           "inline-flex items-center min-h-7 text-sm text-pink-500 hover:text-pink-400 underline decoration-pink-500/30 underline-offset-2 focus-visible:text-pink-400",
         ),
@@ -262,10 +263,11 @@ fn menu_style(variant: Color, state: ButtonState) -> attr.Attribute(msg) {
 }
 
 /// Internal link with the same appearance as a menu action.
-pub fn menu_link(text: String, variant: Color, href: String) -> Element(msg) {
-  html.a([menu_style(variant, ButtonStateNormal), attr.href(href)], [
-    html.text(text),
-  ])
+pub fn menu_link(text: String, variant: Color, route: Route) -> Element(msg) {
+  html.a(
+    [menu_style(variant, ButtonStateNormal), attr.href(routes.to_string(route))],
+    [html.text(text)],
+  )
 }
 
 /// Menu button with custom content (e.g., icons)
@@ -442,7 +444,7 @@ pub fn submit(text: String, color: Color, state: ButtonState) -> Element(msg) {
 /// An internal link styled as an action, with an optional current-page marker.
 pub fn button_link(
   text: String,
-  href: String,
+  route: Route,
   color: Color,
   current: Bool,
 ) -> Element(msg) {
@@ -452,7 +454,7 @@ pub fn button_link(
         "inline-flex items-center justify-center "
         <> button_style(color, ButtonStateNormal),
       ),
-      attr.href(href),
+      attr.href(routes.to_string(route)),
       case current {
         True -> attr.attribute("aria-current", "page")
         False -> attr.none()
@@ -1385,13 +1387,13 @@ pub fn empty_state(
 // LINKS ----------------------------------------------------------------------
 
 /// Render an inline link with native keyboard and modified-click navigation.
-pub fn link_primary(text: String, href: String) -> Element(msg) {
+pub fn link_primary(text: String, route: Route) -> Element(msg) {
   html.a(
     [
       attr.class(
         "text-pink-500 hover:text-pink-400 transition-colors duration-200 underline decoration-pink-500/30 hover:decoration-pink-400 underline-offset-2",
       ),
-      attr.href(href),
+      attr.href(routes.to_string(route)),
     ],
     [html.text(text)],
   )
@@ -1855,7 +1857,7 @@ fn linked_text(body: String) -> List(Element(msg)) {
 
 /// One row of navigation, context and secondary controls for a conversation.
 pub fn conversation_header(
-  inbox: String,
+  inbox: Route,
   unread: Int,
   title: String,
   status: String,
@@ -1866,7 +1868,7 @@ pub fn conversation_header(
   html.div([attr.class("flex items-center gap-2 min-w-0 font-sans")], [
     html.a(
       [
-        attr.href(inbox),
+        attr.href(routes.to_string(inbox)),
         attr.attribute("aria-label", "All chats"),
         attr.class(
           "inline-flex items-center gap-1 shrink-0 h-11 px-1 text-sm text-teal-300 hover:text-teal-200 focus-visible:underline",
@@ -2298,24 +2300,23 @@ pub fn chat_log(
 }
 
 /// A panel is kept mounted so controls, scroll positions and focus survive updates.
-pub type Tab(value, msg) {
-  Tab(value: value, label: String, unread: Int, content: Element(msg))
+pub type Tab(msg) {
+  Tab(route: Route, label: String, unread: Int, content: Element(msg))
 }
 
 @external(javascript, "../app.ffi.mjs", "focus_element")
 fn focus_element(id: String) -> Nil
 
-fn tab_keys(
-  prefix: String,
-  tabs: List(Tab(value, msg)),
-  index: Int,
-  select: fn(value) -> msg,
-) -> attr.Attribute(msg) {
+@external(javascript, "../app.ffi.mjs", "activate_tab")
+fn activate_tab(id: String) -> Nil
+
+fn tab_keys(prefix: String, count: Int, index: Int) -> attr.Attribute(msg) {
   use ev <- event.on("keydown")
-  let last = list.length(tabs) - 1
+  let last = count - 1
   let target = case decode.run(ev, decode.at(["key"], decode.string)) {
     Ok("Home") -> 0
     Ok("End") -> last
+    Ok(" ") -> index
     Ok("ArrowLeft") if index == 0 -> last
     Ok("ArrowLeft") -> index - 1
     Ok("ArrowRight") if index == last -> 0
@@ -2325,32 +2326,29 @@ fn tab_keys(
   case target {
     -1 -> Error([])
     _ -> {
-      let assert [tab, ..] = list.drop(tabs, target)
       event.prevent_default(ev)
-      focus_element(prefix <> "-tab-" <> int.to_string(target))
-      Ok(select(tab.value))
+      activate_tab(prefix <> "-tab-" <> int.to_string(target))
+      Error([])
     }
   }
 }
 
-/// A fixed header and tab strip above independently scrollable, local views.
-/// The caller provides a height and owns selection and unread counts.
+/// Each tab is a real link. The router owns selection for initial loads,
+/// mouse, keyboard, Back and Forward. Inactive panels stay mounted.
 pub fn tabbed_panel(
   id: String,
   label: String,
   header: Element(msg),
-  tabs: List(Tab(value, msg)),
-  selected: value,
-  select: fn(value) -> msg,
+  tabs: List(Tab(msg)),
+  selected: Route,
 ) -> Element(msg) {
   let buttons =
     list.index_map(tabs, fn(tab, i) {
-      let active = tab.value == selected
+      let active = tab.route == selected
       let suffix = int.to_string(i)
-      let change = select(tab.value)
-      html.button(
+      html.a(
         [
-          attr.type_("button"),
+          attr.href(routes.to_string(tab.route)),
           attr.role("tab"),
           attr.id(id <> "-tab-" <> suffix),
           attr.attribute("aria-controls", id <> "-panel-" <> suffix),
@@ -2370,9 +2368,7 @@ pub fn tabbed_panel(
                 "text-zinc-400 border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
             },
           ),
-          mouse.primary_down(change),
-          mouse.keyboard_click(change),
-          tab_keys(id, tabs, i, select),
+          tab_keys(id, list.length(tabs), i),
         ],
         [
           html.span([], [html.text(tab.label)]),
@@ -2406,7 +2402,7 @@ pub fn tabbed_panel(
           attr.id(id <> "-panel-" <> suffix),
           attr.attribute("aria-labelledby", id <> "-tab-" <> suffix),
           attr.attribute("tabindex", "0"),
-          attr.class(case tab.value == selected {
+          attr.class(case tab.route == selected {
             True ->
               "flex flex-col flex-1 min-h-0 min-w-0 overflow-y-auto overscroll-contain focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-teal-400"
             False -> "hidden"

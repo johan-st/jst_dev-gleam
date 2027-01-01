@@ -2,13 +2,11 @@ import article.{type Article}
 import birl
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import gleam/uri
 import lustre/attribute as attr
 import lustre/element.{type Element}
 import lustre/element/html
 import routes
-import session.{type Session}
-import utils/mouse
+import session
 import view/ui
 
 // Generic, message-agnostic partials for article-related UI bits
@@ -123,14 +121,13 @@ pub fn view_article_card(article: Article) -> Element(msg) {
       revision: _,
       tags:,
     ) -> {
-      let article_uri = routes.Article(slug) |> routes.to_uri
       html.article([attr.class("mt-6 group hover:bg-zinc-700/10")], [
         html.a(
           [
             attr.class(
               "relative group block border-l-8 border-zinc-700 pl-4 hover:border-pink-700 transition-colors duration-150",
             ),
-            attr.href(uri.to_string(article_uri)),
+            attr.href(routes.to_string(routes.Article(slug))),
           ],
           [
             html.span(
@@ -181,7 +178,6 @@ pub fn view_article_card(article: Article) -> Element(msg) {
 pub fn view_article_actions(
   article: Article,
   session: session.Session,
-  edit_msg: fn(uri.Uri) -> msg,
   publish_msg: fn(Article) -> msg,
   unpublish_msg: fn(Article) -> msg,
   delete_msg: fn(Article) -> msg,
@@ -207,11 +203,11 @@ pub fn view_article_actions(
     },
     case can_edit {
       True ->
-        ui.button(
+        ui.button_link(
           "Edit",
+          routes.ArticleEdit(article.id),
           ui.ColorPink,
-          ui.ButtonStateNormal,
-          edit_msg(routes.to_uri(routes.ArticleEdit(article.id))),
+          False,
         )
       False -> element.none()
     },

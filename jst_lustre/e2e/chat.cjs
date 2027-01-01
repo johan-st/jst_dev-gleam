@@ -6,6 +6,18 @@ assert.match(baseURL, /^http:\/\/127\.0\.0\.1:\d+$/);
 const visible = (p, text) => p.getByText(text, {exact:true}).first().waitFor();
 const button = (p, name) => p.getByRole("button", {name,exact:true});
 const field = p => p.getByLabel("Message", {exact:true});
+async function signInOnThread(page) {
+  const thread = new URL(page.url());
+  thread.hash = ""; // The invitation is consumed when the room opens.
+  await button(page,"Sign in").first().click();
+  await page.locator("#login-username-input").fill("johan-st");
+  const password = page.locator("input[type=password]");
+  await password.fill("sample+1");
+  const signedIn = page.waitForResponse(r => r.url() === baseURL+"/api/auth" && r.request().method() === "POST");
+  await password.press("Enter");
+  assert.equal((await signedIn).status(),200);
+  await page.waitForURL(thread.href);
+}
 const send = async (p, text) => {
   await field(p).fill(text);
   await field(p).press("Enter");
@@ -90,8 +102,10 @@ async function run(browser) {
     await privateTab.focus();
     await privateTab.press("ArrowRight");
     await p.getByLabel("Your name (optional)",{exact:true}).waitFor();
+    assert.equal(p.url(), baseURL+"/ui-components?tab=request");
     await p.keyboard.press("ArrowLeft");
     await p.getByPlaceholder("Write a reply").waitFor();
+    assert.equal(p.url(), baseURL+"/ui-components");
     await button(p,"Conversation options").press("Space");
     await p.getByRole("region",{name:"Conversation options"}).waitFor();
     await button(p,"Conversation options").press("Escape");
@@ -103,9 +117,19 @@ async function run(browser) {
     await fits(p);
   }
   await guest.goto("/push-me");
+  const beforeTab=await guest.evaluate(()=>history.length);
   await guest.getByRole("tab",{name:"Chat",exact:true}).focus();
   await guest.keyboard.press("ArrowRight");
+  await guest.waitForURL(baseURL+"/push-me?tab=push");
+  assert.equal(await guest.evaluate(()=>history.length),beforeTab+1);
+  await guest.reload();
+  await guest.getByPlaceholder("Write a message").waitFor();
   await guest.getByPlaceholder("Write a message").fill("saved draft");
+  await guest.goBack();
+  await guest.getByLabel("Your name (optional)",{exact:true}).waitFor();
+  assert.equal(guest.url(),baseURL+"/push-me");
+  await guest.goForward();
+  assert.equal(await guest.getByPlaceholder("Write a message").inputValue(),"saved draft");
   await guest.getByRole("tab",{name:"Chat",exact:true}).click();
   await fits(guest);
   await guest.getByLabel("Your name (optional)",{exact:true}).fill("Sam");
@@ -131,10 +155,7 @@ async function run(browser) {
   await host.goto(click.pathname+click.hash);
   await visible(host,"Sign in required");
   assert.equal(await host.getByText("First message").count(),0);
-  await button(host,"Sign in").first().click();
-  await host.locator("#login-username-input").fill("johan-st");
-  await host.locator("input[type=password]").fill("sample+1");
-  await host.keyboard.press("Enter");
+  await signInOnThread(host);
   await visible(host,"First message");
   await fits(host);
   await guest.goto("/about");
@@ -408,15 +429,13 @@ async function run(browser) {
   assert.equal((await host.request.get(imageURL)).status(),403);
   assert.equal(await host.getByText("Final message").count(),0);
   const second = await browser.newPage({baseURL});
+  second.setDefaultTimeout(7500);
   await second.goto("/push-me");
   await second.getByLabel("Your name (optional)",{exact:true}).fill("Jamie");
   await button(second,"Start chat").click();
   await send(second,"Keep after login");
   await button(second,"Site menu").click();
-  await button(second,"Sign in").click();
-  await second.locator("#login-username-input").fill("johan-st");
-  await second.locator("input[type=password]").fill("sample+1");
-  await second.keyboard.press("Enter");
+  await signInOnThread(second);
   await button(second,"Move chat to my account").waitFor();
   assert.equal(await second.getByText("Keep after login").count(),0);
   await button(second,"Move chat to my account").click();

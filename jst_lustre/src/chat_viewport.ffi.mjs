@@ -48,12 +48,16 @@ export function observeThread(view) {
     }
     const bounds = log.getBoundingClientRect();
     const row = id => log.querySelector('[data-seq="' + CSS.escape(id) + '"]');
-    const opening = initial;
-    const target = jumpTarget;
-    if (initial && room.first && !target) {
-      const first = row(room.first);
-      if (!first) return;
-      log.scrollTop += first.getBoundingClientRect().top - bounds.top;
+    const opening = initial || jumpTarget === "room";
+    const target = jumpTarget === "room" ? undefined : jumpTarget;
+    if (opening && !target) {
+      if (room.first) {
+        const first = row(room.first);
+        if (!first) return;
+        log.scrollTop += first.getBoundingClientRect().top - bounds.top;
+      } else {
+        log.scrollTop = 0;
+      }
     }
     initial = false;
     jumpTarget = undefined;
@@ -105,6 +109,9 @@ export function observeThread(view) {
       schedule();
     },
     jump(seq) {
+      // Leaving a message link restores the ordinary room view. Only the
+      // explicit Latest button can also acknowledge skipped unread messages.
+      if (seq === "room" && jumpTarget === "latest") return;
       jumpTarget = seq;
       schedule();
     }

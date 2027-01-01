@@ -13,6 +13,7 @@ import lustre/element.{type Element}
 import lustre/element/html as h
 import lustre/element/svg
 import lustre/event
+import routes
 import session
 import view/ui
 
@@ -117,7 +118,7 @@ fn game_row(
           ui.status_badge(status, color),
           ui.button_link(
             label,
-            "/games/hnefatafl/" <> row.id,
+            routes.GameRoom(row.id, routes.GameLog),
             ui.ColorNeutral,
             False,
           ),
@@ -218,7 +219,7 @@ pub fn games(
 /// The short rules preview links to setup without creating an empty room.
 pub fn new_game() -> Element(game.Msg) {
   ui.card("hnefatafl", [
-    h.a([a.href("/games/hnefatafl"), a.class("hf-feature")], [
+    h.a([a.href(routes.to_string(routes.Hnefatafl)), a.class("hf-feature")], [
       h.div([a.class("space-y-4")], [
         h.div([], [
           h.h2([a.class("text-2xl font-semibold")], [text("Hnefatafl")]),
@@ -1076,16 +1077,26 @@ fn instructions() -> Element(msg) {
 
 fn panel(
   model: game.Model,
+  tab: routes.GameTab,
   room: game.Room,
   map: fn(game.Msg) -> msg,
   chat: Option(Element(msg)),
   unread: Int,
 ) -> Element(msg) {
   let frame = game.frame_at(room, game.position(model, room))
-  let rules = ui.Tab(game.Rules, "Rules", 0, instructions())
+  let route = fn(panel) { routes.GameRoom(model.id, panel) }
+  let chat_tab = case tab {
+    routes.RoomChat(_) -> tab
+    _ -> routes.RoomChat(None)
+  }
+  let selected = case tab, chat {
+    routes.RoomChat(_), None -> routes.GameLog
+    _, _ -> tab
+  }
+  let rules = ui.Tab(route(routes.Rules), "Rules", 0, instructions())
   let rest = case chat {
     None -> [rules]
-    Some(thread) -> [ui.Tab(game.RoomChat, "Chat", unread, thread), rules]
+    Some(thread) -> [ui.Tab(route(chat_tab), "Chat", unread, thread), rules]
   }
   ui.tabbed_panel(
     "game",
@@ -1093,21 +1104,21 @@ fn panel(
     element.map(status(model, room, frame), map),
     [
       ui.Tab(
-        game.GameLog,
+        route(routes.GameLog),
         "Game log",
         0,
         element.map(timeline(model, room), map),
       ),
       ..rest
     ],
-    model.panel,
-    fn(tab) { map(game.SelectPanel(tab)) },
+    route(selected),
   )
 }
 
 /// Render the creation screen, invitation or private room.
 pub fn view(
   model: game.Model,
+  tab: routes.GameTab,
   map: fn(game.Msg) -> msg,
   chat: Option(Element(msg)),
   unread: Int,
@@ -1129,12 +1140,13 @@ pub fn view(
         "Your role cannot create games.",
         None,
       )
-    _, _, _, _ -> room_view(model, map, chat, unread)
+    _, _, _, _ -> room_view(model, tab, map, chat, unread)
   }
 }
 
 fn room_view(
   model: game.Model,
+  tab: routes.GameTab,
   map: fn(game.Msg) -> msg,
   chat: Option(Element(msg)),
   unread: Int,
@@ -1170,7 +1182,7 @@ fn room_view(
               "h-[clamp(27rem,67dvh,35rem)] min-[821px]:absolute min-[821px]:inset-0 min-[821px]:h-auto",
             ),
           ],
-          [panel(model, room, map, chat, unread)],
+          [panel(model, tab, room, map, chat, unread)],
         ),
       ]),
     )
@@ -1178,7 +1190,7 @@ fn room_view(
   h.div([], [
     ui.context_heading(
       "Games",
-      "/games",
+      routes.Games,
       "Hnefatafl",
       "hnefatafl-title",
       case model.id {

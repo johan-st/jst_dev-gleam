@@ -187,14 +187,17 @@ pub fn service_scopes_and_delegation_test() {
 }
 
 pub fn access_routes_round_trip_query_and_history_test() {
-  list.each(["people", "roles", "invites", "actions"], fn(tab) {
-    let route = routes.Access(tab)
-    routes.to_uri(route) |> routes.from_uri |> should.equal(route)
-  })
+  list.each(
+    [routes.People, routes.Roles, routes.Invites, routes.Actions],
+    fn(tab) {
+      let route = routes.Access(tab)
+      routes.to_uri(route) |> routes.from_uri |> should.equal(route)
+    },
+  )
   let assert Ok(first) = uri.parse("/admin/users?tab=roles&saved=1")
-  routes.from_uri(first) |> should.equal(routes.Access("roles"))
+  routes.from_uri(first) |> should.equal(routes.Access(routes.Roles))
   let assert Ok(other) = uri.parse("/admin/users?tab=unknown")
-  routes.from_uri(other) |> should.equal(routes.Access("people"))
+  routes.from_uri(other) |> should.equal(routes.Access(routes.People))
 }
 
 pub fn access_deep_link_waits_for_an_authorized_session_test() {
