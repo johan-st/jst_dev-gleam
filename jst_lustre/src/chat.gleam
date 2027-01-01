@@ -139,6 +139,7 @@ pub type Selection {
     file: Dynamic,
     name: String,
     bytes: Int,
+    resized_from: Int,
     id: String,
     preview: String,
     state: FileState,
@@ -212,7 +213,7 @@ pub type Msg {
   Options
   Emoji(String)
   Pick(Dynamic, String, Int)
-  Inspected(String, String, String)
+  Inspected(Selection)
   CancelFile
   Upload
   Uploaded(String, String)
@@ -265,8 +266,13 @@ fn command(kind: String, text: String, id: String, target: String) -> Nil
 @external(javascript, "./app.ffi.mjs", "clipboard_copy")
 fn copy(text: String, done: fn(Bool) -> Nil) -> Nil
 
-@external(javascript, "./chat.ffi.mjs", "inspectImage")
-fn inspect_image(file: Dynamic, done: fn(String, String) -> Nil) -> Nil
+@external(javascript, "./image.ffi.mjs", "prepareImage")
+fn prepare_image(
+  file: Dynamic,
+  max_bytes: Int,
+  max_side: Int,
+  done: fn(Dynamic, Int, String, Bool, String) -> Nil,
+) -> Nil
 
 @external(javascript, "./chat.ffi.mjs", "focusActions")
 fn focus_actions(room: String, seq: String, open: Bool) -> Nil
@@ -916,6 +922,8 @@ fn composer_focus(room: String, latest: Bool) -> Effect(Msg) {
   effect.from(fn(_) { focus_composer(room, latest) })
 }
 
+const file_limit = 524_288
+
 // Keep file work separate from the text draft. Every callback is scoped to
 // this selection, including when someone cancels and picks another image.
 fn pick(
@@ -927,20 +935,41 @@ fn pick(
   let ext = string.lowercase(name) |> string.split(".") |> list.last
   let state = case size, ext {
     0, _ -> Rejected("This file is empty. Choose another file.")
-    n, _ if n > 524_288 ->
-      Rejected("This file is too large. Choose a file up to 512 KiB.")
     _, Ok("png") | _, Ok("jpg") | _, Ok("jpeg") -> Inspecting
+    n, _ if n > file_limit ->
+      Rejected("This file is too large. Choose a file up to 512 KiB.")
     _, Ok("txt") | _, Ok("pdf") -> FileReady
     _, _ -> Rejected("Choose a JPEG, PNG, PDF or text file.")
   }
   let id = message_id()
-  let selection = Selection(file, name, size, id, "", state)
+  let selection = Selection(file, name, size, 0, id, "", state)
   let check = case state {
     Inspecting ->
       effect.from(fn(dispatch) {
-        inspect_image(file, fn(preview, error) {
-          dispatch(Inspected(id, preview, error))
-        })
+        use prepared, bytes, preview, resized, error <- prepare_image(
+          file,
+          file_limit,
+          4096,
+        )
+        let state = case error {
+          "" -> FileReady
+          _ -> Rejected(error)
+        }
+        let resized_from = case resized {
+          True -> size
+          False -> 0
+        }
+        dispatch(
+          Inspected(Selection(
+            prepared,
+            name,
+            bytes,
+            resized_from,
+            id,
+            preview,
+            state,
+          )),
+        )
       })
     _ -> effect.none()
   }
@@ -1140,18 +1169,12 @@ fn update_message(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         True, Empty, False -> pick(m, file, name, size)
         _, _, _ -> #(m, effect.none())
       }
-    Inspected(id, preview, error) ->
+    Inspected(prepared) ->
       case m.attachment {
-        Chosen(s) if s.id == id && s.state == Inspecting -> {
-          let state = case error {
-            "" -> FileReady
-            _ -> Rejected(error)
-          }
-          #(
-            Model(..m, attachment: Chosen(Selection(..s, preview:, state:))),
-            effect.none(),
-          )
-        }
+        Chosen(s) if s.id == prepared.id && s.state == Inspecting -> #(
+          Model(..m, attachment: Chosen(prepared)),
+          effect.none(),
+        )
         _ -> #(m, effect.none())
       }
     CancelFile ->

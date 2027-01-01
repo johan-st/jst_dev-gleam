@@ -328,29 +328,6 @@ export function focusComposer(room, latest) {
   });
 }
 
-// Only local JPEG/PNG selections up to the upload limit reach this preview.
-// Data URLs live with their model entry and require no object URL registry.
-export function inspectImage(file, done) {
-  const reader = new FileReader();
-  const fail = () => done("", "Could not open this image. Choose a JPEG or PNG.");
-  reader.onerror = fail;
-  reader.onload = async () => {
-    const image = new Image();
-    image.src = reader.result;
-    try {
-      await image.decode();
-    } catch {
-      return fail();
-    }
-    if (image.naturalWidth > 4096 || image.naturalHeight > 4096) {
-      return done("", "Choose an image up to 4096 × 4096 pixels.");
-    }
-    done(reader.result, "");
-  };
-  const type = /\.png$/i.test(file.name) ? "image/png" : "image/jpeg";
-  reader.readAsDataURL(file.slice(0, file.size, type));
-}
-
 export async function upload(room, id, file, done) {
   const view = connections.get("room");
   if (view?.id !== room) return;

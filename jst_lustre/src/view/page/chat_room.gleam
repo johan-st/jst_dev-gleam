@@ -416,7 +416,9 @@ fn tools(m: chat.Model, r: chat.Room) -> Element(chat.Msg) {
       False -> element.none()
     },
     ui.help_text("Up to 500 messages · 7 days"),
-    ui.help_text("Shift+Enter for a new line · Files up to 512 KiB"),
+    ui.help_text(
+      "Shift+Enter for a new line · Files up to 512 KiB · Images resize on this device",
+    ),
   ])
 }
 
@@ -703,8 +705,7 @@ fn conversation(m: chat.Model, r: chat.Room) -> Element(chat.Msg) {
     _, _ -> ui.ButtonStateDisabled
   }
   case r.status {
-    _ if m.picker != "" ->
-      html.div([attr.class("overflow-y-auto min-h-0")], [chat_index.picker(m)])
+    _ if m.picker != "" -> chat_index.picker(m)
     "claim" ->
       ui.card_with_title("guest-chat", "Keep this guest chat?", [
         ui.content_container([
@@ -816,6 +817,7 @@ pub fn header(m: chat.Model, unread: Int) -> Element(chat.Msg) {
         _ -> m.presence
       }
       let #(status, color) = case r.status, m.typers != [], presence {
+        _, _, _ if m.picker != "" -> #("Invite people", ui.ColorTeal)
         "inactive", _, _ -> #("No recipients", ui.ColorOrange)
         "closed", _, _ -> #("Closed", ui.ColorNeutral)
         "waiting", _, _ -> #("Waiting for a reply", ui.ColorOrange)

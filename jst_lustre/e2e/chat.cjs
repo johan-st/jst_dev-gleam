@@ -26,6 +26,39 @@ async function measure(page, name) {
   assert.ok(size.start >= 0 && size.end < size.bottom && size.bottom <= size.height);
   console.log(name, JSON.stringify(size));
 }
+// A transparent panorama exceeds the dimension limit. A noisy JPEG exceeds
+// the byte limit and carries a phone camera's EXIF orientation (90° clockwise).
+async function selectPhoto(page, png) {
+  const control = page.getByLabel("Attach a file",{exact:true}).filter({visible:true});
+  return control.evaluate(async (picker,png) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = png ? 4608 : 1280;
+    canvas.height = png ? 144 : 768;
+    const ctx = canvas.getContext("2d");
+    if (png) {
+      ctx.fillRect(100,0,500,canvas.height);
+    } else {
+      const pixels = ctx.createImageData(canvas.width,canvas.height);
+      let n = 1;
+      for (let i=0;i<pixels.data.length;i++) {
+        n = Math.imul(n,1664525) + 1013904223;
+        pixels.data[i] = i%4===3 ? 255 : n>>>24;
+      }
+      ctx.putImageData(pixels,0,0);
+    }
+    const type = png ? "image/png" : "image/jpeg";
+    const blob = await new Promise(resolve=>canvas.toBlob(resolve,type,1));
+    const rotate = Uint8Array.of(255,225,0,34,69,120,105,102,0,0,77,77,0,42,0,0,0,8,
+      0,1,1,18,0,3,0,0,0,1,0,6,0,0,0,0,0,0);
+    const parts = png ? [blob] : [blob.slice(0,2),rotate,blob.slice(2)];
+    const file = new File(parts,png ? "wide.png" : "camera.jpg",{type});
+    const transfer = new DataTransfer();
+    transfer.items.add(file);
+    picker.files = transfer.files;
+    picker.dispatchEvent(new Event("change",{bubbles:true}));
+    return file.size;
+  },png);
+}
 async function run(browser) {
   const guest = await browser.newPage({baseURL,hasTouch:true,viewport:{width:375,height:780}});
   const host = await browser.newPage({baseURL,viewport:{width:1280,height:900}});
@@ -34,6 +67,18 @@ async function run(browser) {
     p.on("pageerror", e => console.error(e));
     await p.goto("/ui-components");
     await visible(p,"Tabs and compact chat");
+    await selectPhoto(p,true);
+    const sample = p.getByAltText("Selected image",{exact:true});
+    await sample.waitFor();
+    assert.deepEqual(await sample.evaluate(async img=>{
+      await img.decode();
+      const ctx = document.createElement("canvas").getContext("2d");
+      ctx.drawImage(img,0,0);
+      return [img.naturalWidth,img.naturalHeight,ctx.getImageData(0,0,1,1).data[3]];
+    }),[2048,64,0]);
+    await fits(p);
+    await button(p,"Send file").press("Enter");
+    await sample.waitFor({state:"detached"});
     const required = p.locator("#sample-required");
     await p.locator("#sample-required-error").waitFor();
     assert.equal(await required.getAttribute("aria-describedby"),"sample-required-error");
@@ -186,6 +231,13 @@ async function run(browser) {
   assert.equal(await button(guest,"Send file").count(),0);
   await prepared.press("Escape");
   assert.equal(await field(guest).inputValue(),"preserve this draft");
+  await picker.setInputFiles({name:"too-big.pdf",mimeType:"application/pdf",buffer:Buffer.alloc(524289)});
+  await visible(guest,"This file is too large. Choose a file up to 512 KiB.");
+  await prepared.press("Escape");
+  await selectPhoto(guest,true);
+  await guest.getByAltText("Selected image").waitFor();
+  await prepared.press("Escape");
+  assert.equal(await field(guest).inputValue(),"preserve this draft");
   const notes = {name:"notes.txt",mimeType:"text/plain",buffer:Buffer.from("Only the participants can read this.")};
   await picker.setInputFiles(notes);
   await button(guest,"Cancel attachment").tap();
@@ -271,6 +323,38 @@ async function run(browser) {
   assert.equal(await fullImage.locator("img").evaluate(img => img.naturalWidth),150);
   await fullImage.close();
   await downloadAttachment(guest,guest.getByRole("link",{name:"Download attachment "+longName}),longName,picture);
+  const pictures = [];
+  await guest.route(uploadURL, async route=>{
+    pictures.push(route.request().url());
+    if (pictures.length===1) return route.fulfill({status:503,body:"Unavailable"});
+    return route.continue();
+  });
+  await guest.setViewportSize({width:320,height:430});
+  await field(guest).fill("a caption draft");
+  assert.ok(await selectPhoto(guest,false)>524288);
+  const preview = guest.getByAltText("Selected image");
+  await preview.waitFor();
+  await prepared.getByText(/^Resized · /).waitFor();
+  await fits(guest);
+  const src = await preview.evaluate(async img=>{
+    await img.decode();
+    if (img.naturalHeight<=img.naturalWidth) throw new Error("Lost portrait orientation");
+    return img.src;
+  });
+  const resized = Buffer.from(src.split(",")[1],"base64");
+  assert.ok(resized.length>0 && resized.length<=524288);
+  assert.equal(pictures.length,0);
+  await button(guest,"Send file").tap();
+  await button(guest,"Retry").press("Enter");
+  const photoLink = host.getByRole("link",{name:"Download attachment camera.jpg"});
+  await photoLink.waitFor();
+  await guest.unroute(uploadURL);
+  assert.equal(pictures.length,2);
+  assert.equal(pictures[0],pictures[1]);
+  await downloadAttachment(host,photoLink,"camera.jpg",resized);
+  assert.equal(await field(guest).inputValue(),"a caption draft");
+  await field(guest).clear();
+  console.log("PASS local JPEG and transparent PNG resize, orientation, confirmed bytes, retry and draft");
   await guest.setViewportSize({width:360,height:665});
   await measure(guest,"narrow");
   await guest.setViewportSize({width:320,height:430});

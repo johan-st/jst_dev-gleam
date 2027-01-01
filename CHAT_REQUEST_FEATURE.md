@@ -10,7 +10,7 @@
   no responders requires a new notification. If publishing is unconfirmed,
   use **Retry notification** to send a fresh link in the same room. The old
   link stops working. A successful publish does not guarantee a device read.
-- **Push message** sends a one-way message on `jst`. Administrators can pause
+- **One-way message** sends a one-way message on `jst`. Administrators can pause
   or resume the contact inbox from Profile.
 - On `/chat`, select **New chat** and choose one to seven public accounts.
   New chat always starts an empty room, even with the same people.
@@ -43,7 +43,12 @@ A new guest browser identity counts as a different participant. The closer can
 reopen an unreported chat.
 
 Choose the paperclip to check the file name, size and image preview before
-sending. The file stays local until you choose **Send file**. Sending or
+sending. JPEGs and PNGs over 512 KiB or 4096 pixels per side are resized
+on this device. Choose a source up to 20 MiB and 24 megapixels. The
+confirmation shows the exact prepared image and both sizes. Resizing uses
+at most 2048 pixels on the longest edge, honors orientation and keeps PNG
+transparency. Files that already fit stay byte-for-byte identical. The file
+stays local until you choose **Send file**. Sending or
 cancelling restores your text draft. You can retry an interrupted upload.
 Select a thumbnail to open the full image. **Download** saves the file
 without leaving the chat.

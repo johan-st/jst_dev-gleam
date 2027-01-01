@@ -266,10 +266,13 @@ pub fn attachment_callbacks_follow_the_active_selection_test() {
   chat.can_submit(m) |> should.be_false
   let #(m, _) = chat.update(m, chat.CancelFile)
   let #(m, _) = chat.update(m, pick)
-  let #(m, _) = chat.update(m, chat.Inspected(first.id, "stale", ""))
+  let stale = chat.Selection(..first, preview: "stale", state: chat.FileReady)
+  let #(m, _) = chat.update(m, chat.Inspected(stale))
   let assert chat.Chosen(second) = m.attachment
   second.preview |> should.equal("")
-  let #(m, _) = chat.update(m, chat.Inspected(second.id, "preview", ""))
+  let ready_file =
+    chat.Selection(..second, preview: "preview", state: chat.FileReady)
+  let #(m, _) = chat.update(m, chat.Inspected(ready_file))
   let #(m, _) = chat.update(m, chat.Upload)
   let m = chat.receive(m, reply)
   let #(next, _) = chat.update(m, chat.CancelFile)
@@ -278,12 +281,43 @@ pub fn attachment_callbacks_follow_the_active_selection_test() {
   m.attachment |> should.equal(chat.Empty)
   m.draft |> should.equal("Keep typing")
   let #(m, _) =
-    chat.update(m, chat.Pick(dynamic.from("file"), "big.jpg", 524_289))
+    chat.update(m, chat.Pick(dynamic.from("file"), "big.pdf", 524_289))
   let assert chat.Chosen(chosen) = m.attachment
   let assert chat.Rejected(_) = chosen.state
   let #(denied, _) = chat.update(m, chat.Frame("{\"kind\":\"denied\"}"))
   denied.attachment |> should.equal(chat.Empty)
   denied.draft |> should.equal("")
+}
+
+pub fn resized_image_preview_and_retry_use_the_same_prepared_file_test() {
+  let m = chat.init("a") |> chat.receive(ready)
+  let #(m, _) = chat.update(m, chat.Changed("Before choosing a photo"))
+  let #(m, _) =
+    chat.update(m, chat.Pick(dynamic.from("original"), "photo.JPG", 2_097_152))
+  let assert chat.Chosen(input) = m.attachment
+  input.state |> should.equal(chat.Inspecting)
+  let #(next, _) = chat.update(m, chat.Upload)
+  next |> should.equal(m)
+  let prepared =
+    chat.Selection(
+      ..input,
+      file: dynamic.from("resized"),
+      bytes: 409_600,
+      resized_from: input.bytes,
+      preview: "preview",
+      state: chat.FileReady,
+    )
+  let #(m, _) = chat.update(m, chat.Inspected(prepared))
+  let html = chat_room.thread(m) |> element.to_string
+  string.contains(html, "Resized · 2.0 MiB → 400 KiB") |> should.be_true
+  let #(m, _) = chat.update(m, chat.Upload)
+  let #(m, _) = chat.update(m, chat.Uploaded(input.id, "Failed"))
+  let #(m, _) = chat.update(m, chat.Upload)
+  m.attachment
+  |> should.equal(chat.Chosen(chat.Selection(..prepared, state: chat.Uploading)))
+  let #(m, _) = chat.update(m, chat.Uploaded(input.id, ""))
+  m.attachment |> should.equal(chat.Empty)
+  m.draft |> should.equal("Before choosing a photo")
 }
 
 pub fn contact_name_is_optional_but_messages_require_text_test() {

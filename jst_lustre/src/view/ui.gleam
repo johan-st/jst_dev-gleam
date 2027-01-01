@@ -682,7 +682,9 @@ pub fn file_picker(choose: fn(Dynamic, String, Int) -> msg) -> Element(msg) {
       attr.class(
         "relative grid place-items-center shrink-0 w-11 h-11 bg-zinc-800 text-teal-300 hover:bg-teal-500/10 focus-within:ring-2 focus-within:ring-teal-400",
       ),
-      attr.title("Attach a file · JPEG, PNG, PDF or TXT up to 512 KiB"),
+      attr.title(
+        "Attach a file · JPEG and PNG resize locally · PDF or TXT up to 512 KiB",
+      ),
     ],
     [
       html.input([
@@ -762,9 +764,15 @@ pub fn attachment_confirmation(
             [attr.class("truncate text-sm font-medium"), attr.title(name)],
             [html.text(name)],
           ),
-          html.p([attr.class("text-xs text-zinc-400 tabular-nums")], [
-            html.text(detail),
-          ]),
+          html.p(
+            [
+              attr.role("status"),
+              attr.class(
+                "text-xs text-zinc-400 tabular-nums [overflow-wrap:anywhere]",
+              ),
+            ],
+            [html.text(detail)],
+          ),
         ]),
         case state {
           ButtonStatePending -> element_none()

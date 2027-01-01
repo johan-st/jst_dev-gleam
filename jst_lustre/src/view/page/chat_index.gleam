@@ -9,22 +9,34 @@ import lustre/element/html
 import routes
 import view/ui
 
+fn file_size(bytes: Int) -> String {
+  case bytes {
+    n if n < 1024 -> int.to_string(n) <> " B"
+    n if n < 1_048_576 -> int.to_string({ n + 1023 } / 1024) <> " KiB"
+    n -> {
+      let tenths = { n * 10 + 524_288 } / 1_048_576
+      int.to_string(tenths / 10) <> "." <> int.to_string(tenths % 10) <> " MiB"
+    }
+  }
+}
+
 fn attachment(m: chat.Model, file: chat.Selection) -> Element(chat.Msg) {
   let ext = case file.name |> string.split(".") |> list.last {
     Ok(value) if value != file.name && value != "" ->
       string.uppercase(string.slice(value, 0, 5)) <> " · "
     _ -> ""
   }
-  let size = case file.bytes {
-    n if n < 1024 -> int.to_string(n) <> " B"
-    n -> int.to_string({ n + 1023 } / 1024) <> " KiB"
+  let detail = case file.resized_from {
+    0 -> ext <> file_size(file.bytes)
+    original ->
+      "Resized · " <> file_size(original) <> " → " <> file_size(file.bytes)
   }
   let state = case m.status {
     chat.Online -> ui.ButtonStateNormal
     _ -> ui.ButtonStateDisabled
   }
   let #(label, state, error) = case file.state {
-    chat.Inspecting -> #("Checking…", ui.ButtonStateDisabled, "")
+    chat.Inspecting -> #("Preparing…", ui.ButtonStateDisabled, "")
     chat.Uploading -> #("Sending…", ui.ButtonStatePending, "")
     chat.Rejected(error) -> #("", ui.ButtonStateDisabled, error)
     chat.UploadFailed(error) -> #("Retry", state, error)
@@ -32,7 +44,7 @@ fn attachment(m: chat.Model, file: chat.Selection) -> Element(chat.Msg) {
   }
   ui.attachment_confirmation(
     file.name,
-    ext <> size,
+    detail,
     file.preview,
     error,
     label,
@@ -173,105 +185,114 @@ pub fn picker(m: chat.Model) -> Element(chat.Msg) {
     "", _ -> ui.ButtonStateNormal
     _, _ -> ui.ButtonStatePending
   }
-  ui.card_with_title(
-    "new-chat",
+  let fields = [
     case existing {
-      True -> "Invite people"
-      False -> "New chat"
+      True ->
+        ui.help_text(
+          "People who join can read this chat’s history, including files and edits.",
+        )
+      False ->
+        ui.help_text("Start a separate conversation with an empty history.")
     },
-    [
-      ui.content_container([
-        case existing {
-          True ->
-            ui.help_text(
-              "People who join can read this chat’s history, including files and edits.",
-            )
-          False ->
-            ui.help_text("Start a separate conversation with an empty history.")
-        },
-        case m.members {
-          [] if m.pending != "" ->
-            ui.loading_state("Loading people", None, ui.ColorTeal)
-          [] if m.error != "" ->
-            ui.quiet_action("Retry", "Reload people", chat.NewChat)
-          [] -> ui.help_text("No public accounts are available.")
-          _ ->
-            html.div([attr.class("grid gap-2 min-w-0")], [
-              ui.form_input(
-                "Find people",
-                m.filter,
-                "Search by username",
-                "search",
-                False,
-                None,
-                chat.FilterMembers,
-              ),
-              html.div(
-                [
-                  attr.class(
-                    "max-h-[36dvh] overflow-y-auto grid justify-items-start gap-1 [overflow-wrap:anywhere]",
-                  ),
-                ],
-                case matches {
-                  [] -> [ui.help_text("No matching people.")]
-                  _ ->
-                    list.map(matches, fn(member) {
-                      let checked =
-                        list.contains(m.selected_members, member.key)
-                      ui.form_checkbox(
-                        member.username,
-                        "participant-" <> member.username,
-                        m.pending == "" && { count < limit || checked },
-                        checked,
-                        fn(on) { chat.ChooseMember(member.key, on) },
-                      )
-                    })
-                },
-              ),
-              ui.help_text(case count {
-                0 if existing -> "Places available · " <> int.to_string(limit)
-                0 -> "Choose one person or up to seven for a group."
-                _ ->
-                  "Selected \u{b7} "
-                  <> string.join(
-                    list.map(
-                      list.filter(m.members, fn(member) {
-                        list.contains(m.selected_members, member.key)
-                      }),
-                      fn(member) { member.username },
-                    ),
-                    ", ",
-                  )
-              }),
-            ])
-        },
-        ui.flex_between(
-          case m.pending != "" && count > 0 {
-            True -> element.none()
-            False ->
-              ui.quiet_action(
-                "Cancel",
-                case existing {
-                  True -> "Cancel invitation"
-                  False -> "Cancel new chat"
-                },
-                chat.CancelNew,
-              )
-          },
-          ui.button_on_click(
-            case count {
-              n if n > 1 -> "Invite " <> int.to_string(n) <> " people"
-              _ if existing -> "Send invitation"
-              _ -> "Start chat"
-            },
-            ui.ColorTeal,
-            state,
-            chat.Invite,
+    case m.members {
+      [] if m.pending != "" ->
+        ui.loading_state("Loading people", None, ui.ColorTeal)
+      [] if m.error != "" ->
+        ui.quiet_action("Retry", "Reload people", chat.NewChat)
+      [] -> ui.help_text("No public accounts are available.")
+      _ ->
+        html.div([attr.class("grid gap-2 min-w-0")], [
+          ui.form_input(
+            "Find people",
+            m.filter,
+            "Search by username",
+            "search",
+            False,
+            None,
+            chat.FilterMembers,
           ),
+          html.div(
+            [
+              attr.class(
+                "max-h-[36dvh] overflow-y-auto grid justify-items-start gap-1 [overflow-wrap:anywhere]",
+              ),
+            ],
+            case matches {
+              [] -> [ui.help_text("No matching people.")]
+              _ ->
+                list.map(matches, fn(member) {
+                  let checked = list.contains(m.selected_members, member.key)
+                  ui.form_checkbox(
+                    member.username,
+                    "participant-" <> member.username,
+                    m.pending == "" && { count < limit || checked },
+                    checked,
+                    fn(on) { chat.ChooseMember(member.key, on) },
+                  )
+                })
+            },
+          ),
+          ui.help_text(case count {
+            0 if existing -> "Places available · " <> int.to_string(limit)
+            0 -> "Choose one person or up to seven for a group."
+            _ ->
+              "Selected \u{b7} "
+              <> string.join(
+                list.map(
+                  list.filter(m.members, fn(member) {
+                    list.contains(m.selected_members, member.key)
+                  }),
+                  fn(member) { member.username },
+                ),
+                ", ",
+              )
+          }),
+        ])
+    },
+  ]
+  let actions =
+    ui.flex_between(
+      case m.pending != "" && count > 0 {
+        True -> element.none()
+        False ->
+          ui.quiet_action(
+            "Cancel",
+            case existing {
+              True -> "Cancel invitation"
+              False -> "Cancel new chat"
+            },
+            chat.CancelNew,
+          )
+      },
+      ui.button_on_click(
+        case count {
+          n if n > 1 -> "Invite " <> int.to_string(n) <> " people"
+          _ if existing -> "Send invitation"
+          _ -> "Start chat"
+        },
+        ui.ColorTeal,
+        state,
+        chat.Invite,
+      ),
+    )
+  case existing {
+    True ->
+      html.div([attr.class("flex flex-col min-h-0 gap-3")], [
+        html.div(
+          [
+            attr.class(
+              "min-h-0 overflow-y-auto grid gap-3 px-1 [overflow-wrap:anywhere]",
+            ),
+          ],
+          fields,
         ),
-      ]),
-    ],
-  )
+        html.div([attr.class("shrink-0")], [actions]),
+      ])
+    False ->
+      ui.card_with_title("new-chat", "New chat", [
+        ui.content_container(list.append(fields, [actions])),
+      ])
+  }
 }
 
 fn room_actions(m: chat.Model, r: chat.Room) -> Element(chat.Msg) {

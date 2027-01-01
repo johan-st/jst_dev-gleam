@@ -59,9 +59,14 @@ async function run(browser) {
   await text(host,"Personal reply").waitFor();
   const direct=host.url();
   await button(a,"Conversation options").click();
+  await a.setViewportSize({width:320,height:430});
   await button(a,"Invite people").click();
   await a.getByRole("checkbox",{name:"bob"}).check();
+  await fits(a);
+  const inviteBounds = await button(a,"Send invitation").boundingBox();
+  assert.ok(inviteBounds.y >= 0 && inviteBounds.y + inviteBounds.height <= 430);
   await button(a,"Send invitation").click();
+  await a.setViewportSize({width:1280,height:720});
   await message(a).waitFor();
   await button(b,"Accept").waitFor();
   assert.equal(await text(b,"Personal reply").count(),0);

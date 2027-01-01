@@ -116,7 +116,7 @@ pub opaque type Samples {
     private_editor: Option(String),
     private_draft: String,
     private_reply: String,
-    selected_file: String,
+    selected_file: chat.Attachment,
     copied: Bool,
     modal_open: Bool,
     username: String,
@@ -144,7 +144,7 @@ fn initial_samples() -> Samples {
     panel_help: False,
     panel_sound: True,
     panel: "private",
-    selected_file: "",
+    selected_file: chat.Empty,
     private_actions: False,
     private_editor: None,
     private_reaction: "",
@@ -283,6 +283,7 @@ pub type Msg {
   ProfileMenuToggled
   UiModalToggled
   SampleChanged(fn(Samples) -> Samples)
+  SampleAttachment(chat.Msg)
   ProfileMenuAction(msg: Msg)
   ArticleDraftChanged(String, fn(article.Draft) -> article.Draft)
   ArticleDraftSaved(Int, Article, Article, Result(Article, HttpError))
@@ -661,6 +662,17 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       Model(..model, samples: change(model.samples)),
       effect.none(),
     )
+    SampleAttachment(action) -> {
+      // The catalog uses local preparation only. Send clears the example.
+      let action = case action {
+        chat.Pick(..) | chat.Inspected(..) -> action
+        _ -> chat.CancelFile
+      }
+      let #(next, effects) =
+        chat.update(sample_attachment(model.samples), action)
+      let samples = Samples(..model.samples, selected_file: next.attachment)
+      #(Model(..model, samples:), effect.map(effects, SampleAttachment))
+    }
     UiModalToggled -> #(
       Model(
         ..model,
@@ -4189,6 +4201,15 @@ fn sample_chat(msg: chat.Msg) -> Msg {
   })
 }
 
+fn sample_attachment(samples: Samples) -> chat.Model {
+  chat.Model(
+    ..chat.init("sample-attachment"),
+    status: chat.Online,
+    can_send: True,
+    attachment: samples.selected_file,
+  )
+}
+
 fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
   let toggle_options =
     SampleChanged(fn(s) {
@@ -4219,7 +4240,7 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
             ui.conversation_options(toggle_options, [
               ui.help_text("Up to 500 messages · 7 days"),
               ui.reply_link("Sam", "Is tomorrow still good?", toggle_options),
-              ui.latest_button(3, toggle_options),
+              html.div([attr.class("pt-12")], [ui.latest_button(3, toggle_options)]),
             ])
           False -> element.none()
         },
@@ -4837,25 +4858,15 @@ fn view_ui_components(samples: Samples) -> List(Element(Msg)) {
           html.text("Input Fields"),
         ]),
         html.div([attr.class("max-w-md space-y-6")], [
-          ui.file_picker(fn(_, name, _) {
-            SampleChanged(fn(s) { Samples(..s, selected_file: name) })
-          }),
+          ui.help_text("Choose a sample file. Nothing is uploaded."),
           case samples.selected_file {
-            "" -> ui.help_text("Choose a sample file. Nothing is uploaded.")
-            name -> {
-              let clear =
-                SampleChanged(fn(s) { Samples(..s, selected_file: "") })
-              ui.attachment_confirmation(
-                name,
-                "Example only",
-                "",
-                "",
-                "Send file",
-                ui.ButtonStateNormal,
-                clear,
-                clear,
+            chat.Empty ->
+              element.map(ui.file_picker(chat.Pick), SampleAttachment)
+            chat.Chosen(_) ->
+              element.map(
+                chat_index.composer(sample_attachment(samples)),
+                SampleAttachment,
               )
-            }
           },
           ui.attachment_confirmation(
             "notes.txt",
@@ -5399,7 +5410,7 @@ fn view_notifications(model: Model) -> List(Element(Msg)) {
         True ->
           html.div([attr.class("grid gap-3")], [
             ui.help_text(
-              "I’ll get a link to join the chat and reply here. Other signed-in members with the link can also join and read recent messages.",
+              "I’ll get a link to join the chat and reply here. Other signed-in members with the link can also join and see up to seven days of messages, files and edits.",
             ),
             element.map(chat_index.composer(model.inbox), InboxMsg),
           ])
