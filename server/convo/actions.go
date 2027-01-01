@@ -94,14 +94,14 @@ func (s *Store) Change(ctx context.Context, id, user, kind string, seq uint64, c
 			r.ClosedBy = user
 		}
 	case "reopen":
-		if r.Kind == api.Direct || !r.Closed || r.ClosedBy != user || r.Reported {
+		if r.Kind == api.Direct || r.Kind == api.Contact && len(r.Members) == 1 || !r.Closed || r.ClosedBy != user || r.Reported {
 			return api.ErrDenied
 		}
 		r.Closed = false
 		r.ClosedBy = ""
 	case "edit", "delete", "react":
 		p, ok := r.FindVisible(seq)
-		if !ok || r.Closed {
+		if !ok || r.Closed || kind != "delete" && !r.CanSend() {
 			return api.ErrDenied
 		}
 		if kind == "react" {

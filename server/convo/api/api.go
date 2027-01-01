@@ -26,24 +26,32 @@ var (
 	ErrDenied   = errors.New("room unavailable")
 	ErrConflict = errors.New("room changed")
 	ErrInvalid  = errors.New("invalid chat command")
+	ErrTooSoon  = errors.New("please wait before retrying notification")
 )
 
 // Room is a complete .meta event. An empty Kind denotes the original two-seat format.
 type Room struct {
-	DirectKey string                        `json:"direct_key,omitempty"`
-	Kind      string                        `json:"kind,omitempty"`
-	JoinHash  string                        `json:"join_hash,omitempty"`
-	Names     map[string]string             `json:"names,omitempty"`
-	Invited   map[string]string             `json:"invited,omitempty"`
-	Activity  []Activity                    `json:"activity,omitempty"`
-	Guest     string                        `json:"guest,omitempty"`
-	Transfer  bool                          `json:"transfer,omitempty"`
-	Former    map[string]string             `json:"former,omitempty"`
-	Muted     [MaxMembers]bool              `json:"muted"`
-	Archived  [MaxMembers]bool              `json:"archived"`
-	Blocked   [MaxMembers]bool              `json:"blocked"`
-	Reactions map[uint64][MaxMembers]string `json:"reactions,omitempty"`
-	ClosedBy  string                        `json:"closed_by,omitempty"`
+	DirectKey    string                        `json:"direct_key,omitempty"`
+	CreationKey  string                        `json:"creation_key,omitempty"`
+	InviteID     string                        `json:"invite_id,omitempty"`
+	InviteKey    string                        `json:"invite_key,omitempty"`
+	Inviters     map[string]string             `json:"inviters,omitempty"`
+	Kind         string                        `json:"kind,omitempty"`
+	JoinHash     string                        `json:"join_hash,omitempty"`
+	NotifyID     string                        `json:"notify_id,omitempty"`
+	NotifyAt     int64                         `json:"notify_at,omitempty"`
+	Notification string                        `json:"notification,omitempty"`
+	Names        map[string]string             `json:"names,omitempty"`
+	Invited      map[string]string             `json:"invited,omitempty"`
+	Activity     []Activity                    `json:"activity,omitempty"`
+	Guest        string                        `json:"guest,omitempty"`
+	Transfer     bool                          `json:"transfer,omitempty"`
+	Former       map[string]string             `json:"former,omitempty"`
+	Muted        [MaxMembers]bool              `json:"muted"`
+	Archived     [MaxMembers]bool              `json:"archived"`
+	Blocked      [MaxMembers]bool              `json:"blocked"`
+	Reactions    map[uint64][MaxMembers]string `json:"reactions,omitempty"`
+	ClosedBy     string                        `json:"closed_by,omitempty"`
 
 	Responder string   `json:"responder,omitempty"`
 	Reported  bool     `json:"reported,omitempty"`
@@ -68,6 +76,42 @@ func (r Room) Member(id string) bool { return id != "" && slices.Contains(r.Memb
 
 // Waiting identifies private requests that a responder can still accept.
 func (r Room) Waiting() bool { return r.Kind == "" && !r.Public && !r.Closed && len(r.Members) == 1 }
+
+// CanSend keeps pending invitations and active guest links writable. A sole
+// participant without either can still read history and invite someone.
+func (s State) CanSend() bool {
+	if s.Closed || s.Suspended {
+		return false
+	}
+	return s.Kind == "" || len(s.Members) > 1 || len(s.Invited) != 0 || s.Kind == Contact && s.JoinHash != ""
+}
+
+// InviteSlots returns the remaining capacity of a member-managed thread.
+func (s State) InviteSlots(user string) int {
+	if (s.Kind != Direct && s.Kind != Group) || s.Closed || s.Suspended || s.Reported || !s.Member(user) || strings.HasPrefix(user, "guest-") {
+		return 0
+	}
+	return MaxMembers - len(s.Members) - len(s.Invited)
+}
+
+// NotificationStatus treats a stalled delivery attempt as unconfirmed.
+func (r Room) NotificationStatus(now time.Time) string {
+	if r.Notification == "publishing" && now.Sub(time.UnixMilli(r.NotifyAt)) >= 15*time.Second {
+		return "unconfirmed"
+	}
+	return r.Notification
+}
+
+// CanNotify controls recovery of a contact with no other participants.
+func (s State) CanNotify(user string, now time.Time) bool {
+	if s.Kind != Contact || s.Suspended || s.Reported || len(s.Members) != 1 || s.Members[0] != user {
+		return false
+	}
+	if s.Closed {
+		return s.ClosedBy == user
+	}
+	return s.JoinHash == "" || s.NotificationStatus(now) == "unconfirmed"
+}
 
 // Readable allows members to read retained history after closing a room.
 func (r Room) Readable(id string) bool { return r.Member(id) || r.Public && id != "" }

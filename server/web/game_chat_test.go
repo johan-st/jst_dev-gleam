@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -129,7 +130,7 @@ func TestGameChatLiveReplayAndRevoke(t *testing.T) {
 		t.Fatal(suffix)
 	}
 	history := chatRead(t, viewer.chatSocket(t, chat), "ready")
-	if len(history.Messages) != 3 || history.Messages[0] != first {
+	if len(history.Messages) != 3 || !reflect.DeepEqual(history.Messages[0], first) {
 		t.Fatal(history)
 	}
 	if f := chatRead(t, viewer.chatSocket(t, ""), "ready"); len(f.Rooms) != 0 {

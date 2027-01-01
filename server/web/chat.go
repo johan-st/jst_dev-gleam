@@ -48,6 +48,8 @@ func (m Management) chatRoutes(ctx context.Context, mux *http.ServeMux, nc *nats
 	b := chatBoundary{storage: storage, Management: m, store: store, nc: nc, updates: updates, limits: &chatLimits{}, secret: secret}
 	mux.HandleFunc("GET "+chatPath+"members", b.members)
 	mux.HandleFunc("POST "+chatPath+"threads", b.threads)
+	mux.HandleFunc("POST "+chatPath+"{room}/invite", b.threads)
+	mux.HandleFunc("POST "+chatPath+"{room}/retry-notification", b.post)
 	mux.HandleFunc("POST "+chatPath+"{room}/accept", b.membership)
 	mux.HandleFunc("POST "+chatPath+"{room}/decline", b.membership)
 	mux.HandleFunc("POST "+chatPath+"session", b.post)
@@ -135,7 +137,24 @@ func (b chatBoundary) post(w http.ResponseWriter, r *http.Request) {
 	if req.ID == "" {
 		req.ID = uuid.NewString()
 	}
-	if err := b.check(r, req.ID, chatCommand{Kind: "request", ID: req.ID, Text: req.Name}, rights.ChatRead, rights.ChatRequest); err != nil {
+	id := r.PathValue("room")
+	retry := id != ""
+	reopen := false
+	actions := []string{rights.ChatRead, rights.ChatRequest}
+	if retry {
+		state, err := b.store.Read(r.Context(), id)
+		if err != nil || state.Kind != api.Contact || state.Members[0] != chatIdentity(r) {
+			accessError(w, rights.ErrDenied)
+			return
+		}
+		if state.Closed {
+			reopen = true
+			actions = append(actions, rights.ChatClose)
+		}
+	} else {
+		id = req.ID
+	}
+	if err := b.check(r, id, chatCommand{Kind: "request", ID: req.ID, Text: req.Name}, actions...); err != nil {
 		accessError(w, err)
 		return
 	}
@@ -147,8 +166,23 @@ func (b chatBoundary) post(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	token := uuid.NewString()
-	created, err := b.store.Contact(ctx, req.ID, chatIdentity(r), req.Name, digest(token))
+	var created bool
+	var err error
+	if retry {
+		created, err = b.store.RetryNotification(ctx, id, chatIdentity(r), req.ID, digest(token), reopen)
+	} else {
+		created, err = b.store.Contact(ctx, id, chatIdentity(r), req.Name, digest(token))
+	}
 	if err != nil {
+		if errors.Is(err, api.ErrTooSoon) {
+			w.Header().Set("Retry-After", "60")
+			http.Error(w, "Wait a minute before retrying.", http.StatusTooManyRequests)
+			return
+		}
+		if errors.Is(err, api.ErrDenied) {
+			accessError(w, rights.ErrDenied)
+			return
+		}
 		status := http.StatusServiceUnavailable
 		if errors.Is(err, api.ErrInvalid) {
 			status = http.StatusBadRequest
@@ -159,16 +193,26 @@ func (b chatBoundary) post(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unable to open chat", status)
 		return
 	}
-	// A failed push must not orphan the request or create another room on retry.
-	notified := false
+	// A repeated request returns the current status without sending another push.
 	if created {
 		data, _ := json.Marshal(ntfy.Notification{ID: req.ID, UserID: guestNotificationID, Title: "New Chat Request",
-			Message: "Open to join the conversation.", Click: chatLink(req.ID) + "#join=" + token, Category: "jst.dev", Priority: ntfy.PriorityHigh, NtfyTopic: "jst",
-			Data: map[string]any{"room_id": req.ID}, CreatedAt: time.Now()})
+			Message: "Open to join the conversation.", Click: chatLink(id) + "#join=" + token, Category: "jst.dev", Priority: ntfy.PriorityHigh, NtfyTopic: "jst",
+			Data: map[string]any{"room_id": id}, CreatedAt: time.Now()})
 		reply, err := tracing.Request(ctx, b.nc, ntfy.SubjectNotification, data, 4*time.Second)
-		notified = err == nil && reply.Header.Get(micro.ErrorHeader) == ""
+		published := err == nil && reply.Header.Get(micro.ErrorHeader) == ""
+		finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer stop()
+		if err := b.store.FinishNotification(finish, id, req.ID, published); err != nil {
+			http.Error(w, "Could not confirm notification", http.StatusServiceUnavailable)
+			return
+		}
 	}
-	respJson(w, map[string]any{"room_id": req.ID, "notified": notified}, http.StatusOK)
+	room, err := b.store.Read(ctx, id)
+	if err != nil {
+		http.Error(w, "Could not read notification status", http.StatusServiceUnavailable)
+		return
+	}
+	respJson(w, map[string]any{"room_id": id, "notified": room.Notification == "published"}, http.StatusOK)
 }
 
 func (b chatBoundary) reports(w http.ResponseWriter, r *http.Request) {
@@ -269,6 +313,11 @@ func chatLink(id string) string { return siteLink("/chat/" + id) }
 type chatRoom struct {
 	Kind         string         `json:"kind,omitempty"`
 	Participants []string       `json:"participants,omitempty"`
+	Actors       []string       `json:"actors,omitempty"`
+	InviteSlots  int            `json:"invite_slots,omitempty"`
+	Notification string         `json:"notification,omitempty"`
+	CanNotify    bool           `json:"can_notify,omitempty"`
+	DraftScope   string         `json:"draft_scope,omitempty"`
 	Activity     []api.Activity `json:"activity,omitempty"`
 	CanLeave     bool           `json:"can_leave,omitempty"`
 	CanBlock     bool           `json:"can_block,omitempty"`
@@ -295,25 +344,36 @@ type chatRevision struct {
 	At   int64  `json:"at"`
 }
 
+type chatReaction struct {
+	Actor string `json:"actor"`
+	Name  string `json:"name"`
+	Emoji string `json:"emoji"`
+	Mine  bool   `json:"mine"`
+}
+
 type chatPost struct {
-	Deleted  bool   `json:"deleted,omitempty"`
-	Revision string `json:"revision,omitempty"`
-	EditedAt int64  `json:"edited_at,omitempty"`
-	Edited   bool   `json:"edited,omitempty"`
-	Reaction string `json:"reaction,omitempty"`
-	Other    string `json:"other,omitempty"`
-	File     bool   `json:"file,omitempty"`
-	Image    bool   `json:"image,omitempty"`
-	ID       string `json:"id,omitempty"`
-	Name     string `json:"name,omitempty"`
-	Role     string `json:"role,omitempty"`
-	Seq      string `json:"seq"`
-	Text     string `json:"text"`
-	Mine     bool   `json:"mine"`
-	At       int64  `json:"at"`
+	Actor     string         `json:"actor,omitempty"`
+	Reactions []chatReaction `json:"reactions,omitempty"`
+	Deleted   bool           `json:"deleted,omitempty"`
+	Revision  string         `json:"revision,omitempty"`
+	EditedAt  int64          `json:"edited_at,omitempty"`
+	Edited    bool           `json:"edited,omitempty"`
+	Reaction  string         `json:"reaction,omitempty"`
+	Other     string         `json:"other,omitempty"`
+	File      bool           `json:"file,omitempty"`
+	Image     bool           `json:"image,omitempty"`
+	ID        string         `json:"id,omitempty"`
+	Name      string         `json:"name,omitempty"`
+	Role      string         `json:"role,omitempty"`
+	Seq       string         `json:"seq"`
+	Text      string         `json:"text"`
+	Mine      bool           `json:"mine"`
+	At        int64          `json:"at"`
 }
 
 type chatFrame struct {
+	Actor      string         `json:"actor,omitempty"`
+	Name       string         `json:"name,omitempty"`
 	Target     string         `json:"target,omitempty"`
 	Revision   string         `json:"revision,omitempty"`
 	Versions   []chatRevision `json:"versions,omitempty"`
@@ -393,17 +453,23 @@ func (s *chatSession) roomView(r api.State) (chatRoom, bool) {
 		return v, false
 	case s.room == "" && r.Invited[s.user] != "" && !r.Closed && s.can(rights.ChatSend):
 		v.Status = "invited"
+		if name := r.Inviters[s.user]; name != "" {
+			v.Name = name
+		}
 	case !r.Readable(s.participant(r)):
 		if !r.Waiting() || !s.can(rights.ChatRespond) || s.store.Blocked(s.r.Context(), s.user, r.Members[0]) {
 			return v, false
 		}
 		v.Status = "request"
+		v.Name = chatDisplayName(r, r.Members[0])
 	case r.Closed || r.Suspended:
 		v.Status = "closed"
 	case len(r.Invited) > 0 && len(r.Members) == 1:
 		v.Status = "pending"
 	case r.Waiting() || r.Kind == api.Contact && len(r.Members) == 1 && r.JoinHash != "":
 		v.Status = "waiting"
+	case !r.CanSend():
+		v.Status = "inactive"
 	}
 	return v, true
 }
@@ -461,6 +527,32 @@ func chatResponder(r api.State) string {
 	return r.Responder
 }
 
+// Do not expose a site-wide account or cookie identifier to other participants.
+func (b chatBoundary) chatActor(room, user string) string {
+	return linkToken(b.secret, user, "chat-actor/"+room)
+}
+
+// The requester's free-form alias remains unverified even after a guest claim.
+func chatDisplayName(r api.State, user string) string {
+	if (r.Kind == api.Contact || r.Kind == "") && len(r.Members) > 0 && user == r.Members[0] {
+		label := "Requester"
+		if strings.HasPrefix(user, "guest-") {
+			label = "Guest"
+		}
+		if r.Name == "Guest" || r.Name == "" {
+			return label
+		}
+		return label + " · " + r.Name
+	}
+	if r.Kind != "" {
+		return r.Names[user]
+	}
+	if prior := r.Former[user]; prior != "" {
+		return prior + " (previous)"
+	}
+	return chatResponder(r)
+}
+
 // Only members receive previews, timestamps and unread counts.
 func (s *chatSession) summary(r api.State, v *chatRoom) error {
 	user := s.participant(r)
@@ -468,12 +560,25 @@ func (s *chatSession) summary(r api.State, v *chatRoom) error {
 	if seat < 0 {
 		return nil
 	}
+	if s.room != "" {
+		v.DraftScope = linkToken(s.secret, user, "chat-draft/"+r.ID)
+		for _, member := range r.Members {
+			v.Actors = append(v.Actors, s.chatActor(r.ID, member))
+		}
+		if s.can(rights.ChatSend) && s.can(rights.ChatRequest) {
+			v.InviteSlots = r.InviteSlots(user)
+		}
+	}
+	if r.Kind == api.Contact || r.Kind == "" {
+		v.Name = chatDisplayName(r, r.Members[0])
+	}
 	if r.Kind != "" {
 		var others []string
 		for _, id := range r.Members {
-			v.Participants = append(v.Participants, r.Names[id])
+			name := chatDisplayName(r, id)
+			v.Participants = append(v.Participants, name)
 			if id != user {
-				others = append(others, r.Names[id])
+				others = append(others, name)
 			}
 		}
 		if len(r.Invited) > 0 {
@@ -497,7 +602,7 @@ func (s *chatSession) summary(r api.State, v *chatRoom) error {
 			}
 		}
 	} else if len(r.Members) == 2 {
-		v.Peer = r.Name
+		v.Peer = v.Name
 		if seat == 0 {
 			v.Peer = chatResponder(r)
 		}
@@ -524,6 +629,14 @@ func (s *chatSession) summary(r api.State, v *chatRoom) error {
 	v.Archived = r.Archived[seat]
 	v.Blocked = r.Blocked[seat]
 	v.Reopen = r.Kind != api.Direct && !r.Suspended && r.Closed && r.ClosedBy == user && !r.Reported && s.can(rights.ChatClose)
+	if r.Kind == api.Contact && seat == 0 && len(r.Members) == 1 {
+		now := time.Now()
+		v.CanNotify = r.CanNotify(user, now) && s.can(rights.ChatRequest) && (!r.Closed || v.Reopen)
+		v.Reopen = false
+		if !r.Closed && !r.Suspended {
+			v.Notification = r.NotificationStatus(now)
+		}
+	}
 	posts, _ := r.HistoryWindow().Since(0, time.Now())
 	for _, p := range posts {
 		if !p.Deleted && p.Sender != user && p.Seq > cursors[seat] {
@@ -539,6 +652,10 @@ func (s *chatSession) summary(r api.State, v *chatRoom) error {
 		if len(posts) > 0 {
 			s.expiry[r.ID] = posts[0].At.Add(api.Retention)
 		}
+	} else if v.Notification == "publishing" {
+		s.expiry[r.ID] = time.UnixMilli(r.NotifyAt).Add(15 * time.Second)
+	} else {
+		delete(s.expiry, r.ID)
 	}
 	if len(posts) > 0 {
 		last := posts[len(posts)-1]
@@ -611,7 +728,7 @@ func (s *chatSession) update(rows []api.State, initial bool) bool {
 			continue
 		}
 		s.user = s.participant(r)
-		f.CanSend = !r.Closed && !r.Suspended && s.can(rights.ChatSend)
+		f.CanSend = r.CanSend() && s.can(rights.ChatSend)
 		f.CanClose = !r.Closed && !r.Suspended && r.Member(s.user) && s.can(rights.ChatClose) && r.Kind != api.Group && (r.Kind != api.Contact || s.user == r.Members[0])
 		now := time.Now()
 		f.Cutoff = now.Add(-api.Retention).UnixMilli()
@@ -638,34 +755,32 @@ func (s *chatSession) update(rows []api.State, initial bool) bool {
 			if p.Sender == s.user {
 				ownID = p.ID
 			}
-			if r.Kind != "" {
-				p.Name = r.Names[p.Sender]
-			} else if s.game == "" && len(r.Members) > 0 {
-				p.Name = r.Name
-				if p.Sender != r.Members[0] {
-					p.Name = chatResponder(r)
-					if prior := r.Former[p.Sender]; prior != "" {
-						p.Name = prior + " (previous)"
-					}
-				}
-			}
-			pair := r.Reactions[p.Seq]
-			mine := ""
-			other := []string{}
-			for i, member := range r.Members {
-				if member == s.user {
-					mine = pair[i]
-				} else if pair[i] != "" {
-					other = append(other, pair[i])
-				}
+			if s.game == "" {
+				p.Name = chatDisplayName(r, p.Sender)
 			}
 			post := chatPost{
+				Actor:   s.chatActor(r.ID, p.Sender),
 				Deleted: p.Deleted, Edited: p.Edited, File: p.File != "", Image: p.Image,
 				ID: ownID, Seq: strconv.FormatUint(p.Seq, 10), Text: p.Text,
 				Mine: p.Sender == s.user, At: p.At.UnixMilli(), Name: p.Name, Role: p.Role,
 			}
-			if !p.Deleted {
-				post.Reaction, post.Other = mine, strings.Join(other, " ")
+			if pair, ok := r.Reactions[p.Seq]; ok && !p.Deleted {
+				var other []string
+				for i, member := range r.Members {
+					if pair[i] == "" {
+						continue
+					}
+					mine := member == s.user
+					post.Reactions = append(post.Reactions, chatReaction{
+						Actor: s.chatActor(r.ID, member), Name: chatDisplayName(r, member), Emoji: pair[i], Mine: mine,
+					})
+					if mine {
+						post.Reaction = pair[i]
+					} else {
+						other = append(other, pair[i])
+					}
+				}
+				post.Other = strings.Join(other, " ")
 			}
 			if p.Edited {
 				post.EditedAt = p.EditedAt.UnixMilli()
@@ -896,7 +1011,7 @@ func (b chatBoundary) live(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			r, err := b.store.Read(ctx, id)
-			if err != nil || r.Closed || r.Suspended || !r.Member(sender) || !r.Member(s.user) {
+			if err != nil || r.Closed || r.Suspended || len(r.Members) != 2 || !r.Member(sender) || !r.Member(s.user) {
 				continue
 			}
 			// A background tab should not override an active one.
@@ -913,7 +1028,7 @@ func (b chatBoundary) live(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			state, err := b.store.Read(ctx, id)
-			if err == nil && !state.Closed && !state.Suspended && state.Readable(s.user) && state.Readable(sender) && !s.write(chatFrame{Kind: "typing"}) {
+			if err == nil && state.CanSend() && state.Member(s.user) && state.Member(sender) && !s.write(chatFrame{Kind: "typing", Actor: s.chatActor(id, sender), Name: chatDisplayName(state, sender)}) {
 				return
 			}
 		case c := <-commands:

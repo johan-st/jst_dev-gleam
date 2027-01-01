@@ -149,25 +149,39 @@ fn visible_message(
     },
     ui.chat_message(name, p.mine, chat.clock(p.at), actions, body, report),
     edit_history(m, p),
-    case p.details.reaction, p.details.other {
-      "", "" -> element.none()
-      mine, other ->
-        html.div([attr.class("flex items-center gap-1 pl-2.5 pt-1")], [
-          case mine {
-            "" -> element.none()
-            _ ->
-              html.span([attr.title("Your reaction")], [
-                ui.status_badge(mine, ui.ColorTeal),
-              ])
-          },
-          case other {
-            "" -> element.none()
-            _ ->
-              html.span([attr.title("Their reaction")], [
-                ui.status_badge(other, ui.ColorNeutral),
-              ])
-          },
-        ])
+    case p.details.reactions {
+      [] ->
+        case p.details.reaction, p.details.other {
+          "", "" -> element.none()
+          mine, other -> ui.help_text(mine <> " " <> other)
+        }
+      reactions ->
+        html.div(
+          [
+            attr.class(
+              "flex flex-wrap gap-1 pl-2.5 pt-1 [overflow-wrap:anywhere]",
+            ),
+          ],
+          list.map(reactions, fn(item) {
+            html.span(
+              [
+                attr.class(
+                  "inline-flex gap-1 items-center text-xs text-zinc-400",
+                ),
+              ],
+              [
+                ui.status_badge(item.emoji, case item.mine {
+                  True -> ui.ColorTeal
+                  False -> ui.ColorNeutral
+                }),
+                html.text(case item.mine {
+                  True -> "You"
+                  False -> item.name
+                }),
+              ],
+            )
+          }),
+        )
     },
     case m.selected == p.seq && !m.editing {
       True -> actions_for(m, p)
@@ -335,6 +349,10 @@ fn tools(m: chat.Model, r: chat.Room) -> Element(chat.Msg) {
       chat.Search,
     ),
     html.div([attr.class("flex flex-wrap items-center gap-x-4")], [
+      case r.invite_slots > 0 && m.pending == "" {
+        True -> ui.quiet_action("Invite people", "Invite people", chat.NewChat)
+        False -> element.none()
+      },
       toggle(r.muted, "Mute", "Unmute", "mute", "unmute"),
       toggle(r.archived, "Archive", "Restore", "archive", "restore"),
       case m.can_close && !m.confirming {
@@ -478,7 +496,8 @@ pub fn thread(m: chat.Model) -> Element(chat.Msg) {
               && p.seq != m.first
               && p.role == ""
               && !prev.details.deleted
-              && prev.name == p.name
+              && p.details.actor != ""
+              && prev.details.actor == p.details.actor
               && prev.mine == p.mine
               && p.at - prev.at < 300_000,
           )
@@ -548,10 +567,7 @@ pub fn thread(m: chat.Model) -> Element(chat.Msg) {
         ),
       ),
       html.span([attr.class("sr-only"), attr.role("status")], [
-        html.text(case m.typing {
-          True -> "Typing…"
-          False -> ""
-        }),
+        html.text(typing_label(m)),
       ]),
       case m.can_send {
         True -> chat_index.composer(m)
@@ -574,12 +590,59 @@ pub fn game(m: chat.Model) -> Element(chat.Msg) {
   ])
 }
 
+fn typing_label(m: chat.Model) -> String {
+  case m.typers {
+    [] -> ""
+    [#(_, ""), ..] -> "Typing…"
+    [#(_, name)] -> name <> " is typing…"
+    [#(_, a), #(_, b)] -> a <> " and " <> b <> " are typing…"
+    _ -> int.to_string(list.length(m.typers)) <> " people are typing…"
+  }
+}
+
+fn delivery(m: chat.Model, r: chat.Room) -> Element(chat.Msg) {
+  let label = case r.status, r.notification {
+    "closed", _ -> "Reopen and notify jst"
+    "inactive", _ -> "Notify jst"
+    _, _ -> "Retry notification"
+  }
+  case r.can_notify, r.status, r.notification {
+    _, _, "publishing" -> ui.help_text("Notifying jst…")
+    True, _, _ ->
+      ui.flex_between(
+        ui.help_text(case r.notification {
+          "unconfirmed" if r.status != "closed" ->
+            "Couldn’t confirm the jst notification."
+          _ -> "New responders can read this chat’s history."
+        }),
+        case m.pending == "" && m.status == chat.Online {
+          True -> ui.quiet_action(label, label, chat.NotifyAgain)
+          False -> ui.help_text("Please wait…")
+        },
+      )
+    _, "inactive", _ ->
+      ui.flex_between(
+        ui.help_text("Nobody else is in this chat."),
+        case r.invite_slots > 0 && !m.options {
+          True ->
+            ui.quiet_action("Invite people", "Invite people", chat.NewChat)
+          False -> element.none()
+        },
+      )
+    _, "waiting", "unconfirmed" ->
+      ui.help_text("Couldn’t confirm the jst notification.")
+    _, _, _ -> element.none()
+  }
+}
+
 fn conversation(m: chat.Model, r: chat.Room) -> Element(chat.Msg) {
   let state = case m.status, m.pending {
     chat.Online, "" -> ui.ButtonStateNormal
     _, _ -> ui.ButtonStateDisabled
   }
   case r.status {
+    _ if m.picker != "" ->
+      html.div([attr.class("overflow-y-auto min-h-0")], [chat_index.picker(m)])
     "claim" ->
       ui.card_with_title("guest-chat", "Keep this guest chat?", [
         ui.content_container([
@@ -611,6 +674,7 @@ fn conversation(m: chat.Model, r: chat.Room) -> Element(chat.Msg) {
           False -> element.none()
         },
         html.div([attr.class("shrink-0 max-h-[45dvh] overflow-y-auto")], [
+          delivery(m, r),
           case r.transfer {
             "approve" ->
               ui.card_with_title("transfer", "Allow a different responder?", [
@@ -689,11 +753,12 @@ pub fn header(m: chat.Model) -> Element(chat.Msg) {
         n if n > 2 -> int.to_string(n) <> " people"
         _ -> m.presence
       }
-      let #(status, color) = case r.status, m.typing, presence {
+      let #(status, color) = case r.status, m.typers != [], presence {
+        "inactive", _, _ -> #("No recipients", ui.ColorOrange)
         "closed", _, _ -> #("Closed", ui.ColorNeutral)
         "waiting", _, _ -> #("Waiting for a reply", ui.ColorOrange)
         "pending", _, _ -> #("Invitation sent", ui.ColorOrange)
-        _, True, _ -> #("Typing…", ui.ColorTeal)
+        _, True, _ -> #(typing_label(m), ui.ColorTeal)
         _, _, "Online" -> #("Online", ui.ColorGreen)
         _, _, other -> #(other, ui.ColorNeutral)
       }
@@ -703,7 +768,7 @@ pub fn header(m: chat.Model) -> Element(chat.Msg) {
         status,
         color,
         m.options,
-        case m.editing {
+        case m.editing || m.picker != "" {
           True -> None
           False -> Some(chat.Options)
         },

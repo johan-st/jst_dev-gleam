@@ -101,8 +101,9 @@ func TestChatPrivateMemberInvitation(t *testing.T) {
 	if err = site.nc.Flush(); err != nil {
 		t.Fatal(err)
 	}
+	attempt := uuid.NewString()
 	invite := func(key string, want int) string {
-		data, _ := json.Marshal(map[string]any{"id": uuid.NewString(), "keys": []string{key}})
+		data, _ := json.Marshal(map[string]any{"id": attempt, "keys": []string{key}})
 		w := request("POST", chatPath+"threads", admin, string(data), want)
 		var reply map[string]string
 		_ = json.Unmarshal(w.Body.Bytes(), &reply)
@@ -122,7 +123,7 @@ func TestChatPrivateMemberInvitation(t *testing.T) {
 	request("POST", chatPath+room+"/accept", guest, "{}", 403)
 	request("POST", chatPath+room+"/accept", user, "{}", 204)
 	if room == "" || room != invite(members[0].Key, 200) {
-		t.Fatal("duplicate DM")
+		t.Fatal("a retried request created a second DM")
 	}
 	if err = site.nc.Flush(); err != nil {
 		t.Fatal(err)

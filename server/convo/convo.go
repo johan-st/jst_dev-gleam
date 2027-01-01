@@ -276,6 +276,7 @@ func (s *Store) Close(ctx context.Context, id, user string) error {
 	r.Closed = true
 	r.JoinHash = ""
 	r.Invited = nil
+	r.Inviters = nil
 	r.ClosedBy = user
 	return s.metadata(ctx, id, r.Room, r.Version)
 }
@@ -330,6 +331,7 @@ func (s *Store) Moderate(ctx context.Context, id string, seq uint64) error {
 		r.Closed = true
 		r.JoinHash = ""
 		r.Invited = nil
+		r.Inviters = nil
 	} else {
 		if !retained(r.HistoryWindow().Posts, seq) || !slices.Contains(r.Flagged, seq) {
 			return api.ErrDenied
@@ -440,7 +442,7 @@ func (s *Store) Send(ctx context.Context, id string, p api.Message) ([]string, e
 	if err != nil {
 		return nil, err
 	}
-	if !r.Readable(p.Sender) || r.Closed || r.Suspended {
+	if !r.Readable(p.Sender) || !r.CanSend() {
 		return nil, api.ErrDenied
 	}
 	created, err := s.publishPost(ctx, r, p)
@@ -498,7 +500,7 @@ func (s *Store) Typing(ctx context.Context, id, user string) error {
 	if err != nil {
 		return err
 	}
-	if !r.Readable(user) || r.Closed || r.Suspended {
+	if !r.Readable(user) || !r.CanSend() {
 		return api.ErrDenied
 	}
 	return s.nc.Publish(prefix+id+".typing", []byte(user))

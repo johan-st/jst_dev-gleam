@@ -6,14 +6,19 @@
   The requester can send immediately. One notification goes to the `jst`
   topic. Its link lets signed-in participants join and read retained history.
   The plain room URL alone grants no access. Closing invalidates the link,
-  including if the requester later reopens the conversation.
+  including if the requester later reopens the conversation. Reopening with
+  no responders requires a new notification. If publishing is unconfirmed,
+  use **Retry notification** to send a fresh link in the same room. The old
+  link stops working. A successful publish does not guarantee a device read.
 - **Push message** sends a one-way message on `jst`. Administrators can pause
   or resume the contact inbox from Profile.
 - On `/chat`, select **New chat** and choose one to seven public accounts.
-  One person opens a direct thread, reusing an existing active conversation.
-  Several people start a separate group. Recipients can accept or decline
-  independently. Only accepted participants receive history, files, presence
-  and unread counts. Private alerts use the recipient's personal preferences.
+  New chat always starts an empty room, even with the same people.
+  In an existing signed-in chat, any member can select **Options → Invite people**.
+  Adding someone to a direct conversation turns it into a group. Up to eight
+  accepted and pending members fit in a room. Recipients accept or decline
+  independently. Everyone who joins can read the entire retained history,
+  including files and edit history. Pending invitations expose no content. Private alerts use the recipient's personal preferences.
   Leaving a group revokes access. The last departure closes the room.
 - Existing two-person requests retain their original responder and transfer
   rules. A transfer requires requester approval and revokes the old responder.
@@ -105,12 +110,16 @@ receive the responder grant. The browser receives no membership IDs.
 
 - `POST /api/chat/session` establishes a browser identity.
 - `POST /api/chat/request` commits the request before notifying jst.
-  A failed notification leaves the room usable and shows a warning.
+  A failed notification leaves the room usable and shows a persistent warning.
+  The requester can use `POST /api/chat/{room}/retry-notification` with a
+  fresh operation ID to notify again. Only the matching attempt can finish.
 - `POST /api/chat/{room}/join` redeems the notification fragment after login.
   The server stores its digest and retries concurrent admissions.
 - `GET /api/chat/members` lists eligible public names with opaque keys.
   `POST /api/chat/threads` takes an ID and selected keys, revalidating each
-  account. Use `POST /api/chat/{room}/accept`, `/decline` or `/leave` for membership.
+  account. Supply the room to `GET /api/chat/members?room=<id>` to filter
+  out existing members and pending invites. `POST /api/chat/{room}/invite`
+  accepts the same payload as thread creation. Use `POST /api/chat/{room}/accept`, `/decline` or `/leave` for membership.
 - `GET /api/chat/live` opens the filtered directory. Add `?room=<uuid>&after=<sequence>`
   for one conversation. The server sends an explicit ready frame for empty rooms.
   A missing or expired cursor replaces the window. Sequence gaps between rooms

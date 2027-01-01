@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -36,7 +37,7 @@ func TestChatRequestNotification(t *testing.T) {
 		if reject {
 			reply.Header.Set(micro.ErrorHeader, "rejected")
 		}
-		reject = true
+		reject = !reject
 		if err := site.nc.PublishMsg(reply); err != nil {
 			t.Error(err)
 		}
@@ -58,6 +59,30 @@ func TestChatRequestNotification(t *testing.T) {
 		}
 		if json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Room != id || result.Notified != want {
 			t.Fatal(w.Body.String())
+		}
+		if !want {
+			srv := httptest.NewServer(site.handler)
+			defer srv.Close()
+			client := signedInGameBrowser(t, srv, guest)
+			conn := client.chatSocket(t, id)
+			ready := chatRead(t, conn, "ready")
+			if len(ready.Rooms) != 1 || !ready.Rooms[0].CanNotify || ready.Rooms[0].Notification != "unconfirmed" {
+				t.Fatal("notification failure was lost on reload")
+			}
+			other := request("POST", chatPath+"session", nil, "{}", 204).Result().Cookies()[0]
+			retry := chatPath + id + "/retry-notification"
+			request("POST", retry, other, "{}", 403)
+			result.Notified = false
+			w = request("POST", retry, guest, `{"id":"`+uuid.NewString()+`"}`, 200)
+			if json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Room != id || !result.Notified {
+				t.Fatal("could not retry in same room", w.Body.String())
+			}
+			if f := chatRead(t, conn, "update"); f.Rooms[0].Notification != "publishing" {
+				t.Fatal(f)
+			}
+			if f := chatRead(t, conn, "update"); f.Rooms[0].Notification != "published" || f.Rooms[0].CanNotify {
+				t.Fatal(f)
+			}
 		}
 	}
 	c := rtClient{caps: publicFeeds()}
@@ -155,7 +180,9 @@ func TestChatConversation(t *testing.T) {
 	write(b, "presence", "online")
 	read(a, "online")
 	write(b, "typing", "")
-	read(a, "typing")
+	if f := read(a, "typing"); f.Actor == "" || f.Name != "johan-st" {
+		t.Fatal("typing lacks member identity", f)
+	}
 	a.Close()
 	write(b, "send", "reply")
 	read(b, "ack")
@@ -290,8 +317,8 @@ func TestChatPages(t *testing.T) {
 	chatRead(t, socket, "ack")
 	update := chatRead(t, socket, "update")
 	first := page.Messages[0]
-	want := chatPost{Seq: first.Seq, At: first.At, Mine: true, Name: first.Name, Deleted: true}
-	if !update.Reset || len(update.Messages) != api.Window+1 || update.Messages[0] != want {
+	want := chatPost{Seq: first.Seq, At: first.At, Mine: true, Name: first.Name, Actor: first.Actor, Deleted: true}
+	if !update.Reset || len(update.Messages) != api.Window+1 || !reflect.DeepEqual(update.Messages[0], want) {
 		t.Fatal("expected a tombstone in the original position", update.Messages)
 	}
 	if err = socket.WriteJSON(chatCommand{Kind: "history", Target: first.Seq, ID: uuid.NewString()}); err != nil {

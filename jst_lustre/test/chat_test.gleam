@@ -48,9 +48,9 @@ pub fn retry_and_privacy_test() {
 pub fn history_and_typing_test() {
   let m = chat.init("a") |> chat.receive(ready)
   let m = chat.receive(m, "{\"kind\":\"typing\"}")
-  m.typing |> should.be_true
+  m.typers |> list.is_empty |> should.be_false
   let m = m |> chat.receive(reply) |> chat.receive(reply)
-  m.typing |> should.be_false
+  m.typers |> list.is_empty |> should.be_true
   m.posts |> list.length |> should.equal(1)
   let html = chat_room.view(m) |> element.fragment |> element.to_string
   string.contains(html, "Hello") |> should.be_true
@@ -60,6 +60,25 @@ pub fn history_and_typing_test() {
   chat.receive(m, "{\"kind\":\"ping\",\"cutoff\":1}").posts |> should.equal([])
   let fresh = chat.receive(m, ready)
   fresh.posts |> should.equal([])
+}
+
+pub fn disabled_chat_and_two_typers_test() {
+  let m = chat.init("a") |> chat.receive(ready)
+  let m =
+    m
+    |> chat.receive("{\"kind\":\"typing\",\"actor\":\"A\",\"name\":\"Alex\"}")
+    |> chat.receive("{\"kind\":\"typing\",\"actor\":\"B\",\"name\":\"Alex\"}")
+  m.typers |> list.length |> should.equal(2)
+  let m = chat.receive(m, "{\"kind\":\"idle\",\"actor\":\"B\"}")
+  m.typers |> should.equal([#("A", "Alex")])
+  let m =
+    chat.receive(
+      m,
+      "{\"kind\":\"update\",\"rooms\":[{\"id\":\"a\",\"status\":\"inactive\",\"name\":\"Alex\",\"invite_slots\":7}]}",
+    )
+  m.typers |> should.equal([])
+  chat.slots(m) |> should.equal(7)
+  chat.can_submit(chat.Model(..m, draft: "test")) |> should.be_false
 }
 
 pub fn claimed_request_disappears_test() {

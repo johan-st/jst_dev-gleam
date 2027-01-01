@@ -51,7 +51,8 @@ func (s *Store) Contact(ctx context.Context, id, user, name, hash string) (bool,
 	if hash == "" || len(name) > 120 || strings.ContainsAny(name, "\r\n") || !validID(id) || user == "" {
 		return false, api.ErrInvalid
 	}
-	r := api.Room{Kind: api.Contact, Name: name, JoinHash: hash, Members: []string{user}, Names: map[string]string{user: name}}
+	r := api.Room{Kind: api.Contact, Name: name, JoinHash: hash, Members: []string{user}, Names: map[string]string{user: name},
+		NotifyID: id, NotifyAt: time.Now().UnixMilli(), Notification: "publishing"}
 	err := s.metadata(ctx, id, r, 0)
 	if errors.Is(err, api.ErrConflict) {
 		old, e := s.Read(ctx, id)
@@ -60,6 +61,47 @@ func (s *Store) Contact(ctx context.Context, id, user, name, hash string) (bool,
 		}
 	}
 	return err == nil, err
+}
+
+// RetryNotification claims one publication attempt and revokes older links.
+// The first manual retry is immediate. Later attempts share a per-room cooldown.
+func (s *Store) RetryNotification(ctx context.Context, id, owner, attempt, hash string, reopen bool) (bool, error) {
+	if !validID(attempt) || attempt == id || hash == "" {
+		return false, api.ErrInvalid
+	}
+	created := false
+	err := s.changeMembership(ctx, id, func(r *api.State) error {
+		created = false
+		now := time.Now()
+		if r.NotifyID == attempt && r.Kind == api.Contact && r.Members[0] == owner {
+			return errAlreadyJoined
+		}
+		if !r.CanNotify(owner, now) || r.Closed != reopen {
+			return api.ErrDenied
+		}
+		if r.NotifyID != "" && r.NotifyID != id && now.Sub(time.UnixMilli(r.NotifyAt)) < time.Minute {
+			return api.ErrTooSoon
+		}
+		r.Closed, r.ClosedBy, r.JoinHash = false, "", hash
+		r.NotifyID, r.NotifyAt, r.Notification = attempt, now.UnixMilli(), "publishing"
+		created = true
+		return nil
+	})
+	return created && err == nil, err
+}
+
+// FinishNotification never revives a closed chat or overwrites a newer attempt.
+func (s *Store) FinishNotification(ctx context.Context, id, attempt string, published bool) error {
+	return s.changeMembership(ctx, id, func(r *api.State) error {
+		if r.Kind != api.Contact || r.NotifyID != attempt || r.Closed || r.Notification != "publishing" {
+			return errAlreadyJoined
+		}
+		r.Notification = "unconfirmed"
+		if published {
+			r.Notification = "published"
+		}
+		return nil
+	})
 }
 
 func (s *Store) canJoin(ctx context.Context, r api.State, user string) bool {
@@ -147,6 +189,7 @@ func (s *Store) Leave(ctx context.Context, id, user string) error {
 		r.Members = slices.Delete(slices.Clone(r.Members), i, i+1)
 		if len(r.Members) == 0 {
 			r.Invited = nil
+			r.Inviters = nil
 			r.Closed = true
 		}
 		r.Muted = exclude(r.Muted, i)

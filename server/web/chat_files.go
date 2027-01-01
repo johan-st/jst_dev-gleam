@@ -52,7 +52,7 @@ func (b chatBoundary) fileRoom(r *http.Request, write bool) (api.State, string, 
 	if old := resolveVisitor(r).oldChatID(); old != "" && state.Member(old) {
 		user = old
 	}
-	if !state.Member(user) || write && (state.Closed || state.Suspended) {
+	if !state.Member(user) || write && !state.CanSend() {
 		return api.State{}, "", rights.ErrDenied
 	}
 	return state, user, nil

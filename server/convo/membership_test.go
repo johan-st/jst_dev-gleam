@@ -160,9 +160,13 @@ func TestPrivateThreadInvitations(t *testing.T) {
 	if err = s.Answer(ctx, id, "lee", true); err != nil {
 		t.Fatal(err)
 	}
-	same, created, err := s.Thread(ctx, uuid.NewString(), "lee", "Lee", map[string]string{"sam": "Sam"})
+	same, created, err := s.Thread(ctx, id, "sam", "Sam", map[string]string{"lee": "Lee"})
 	if err != nil || created || id != same {
-		t.Fatal("duplicate direct conversation", err)
+		t.Fatal("duplicate request changed conversation", err)
+	}
+	another, created, err := s.Thread(ctx, uuid.NewString(), "lee", "Lee", map[string]string{"sam": "Sam"})
+	if err != nil || !created || id == another {
+		t.Fatal("direct conversations must be independent", err)
 	}
 	group, created, err := s.Thread(ctx, uuid.NewString(), "sam", "Sam", map[string]string{"lee": "Lee", "pat": "Pat", "max": "Max"})
 	if err != nil || !created || group == id {
@@ -197,5 +201,115 @@ func TestPrivateThreadInvitations(t *testing.T) {
 	}
 	if _, _, err = s.Thread(ctx, uuid.NewString(), "lee", "Lee", map[string]string{"sam": "Sam"}); !errors.Is(err, api.ErrDenied) {
 		t.Fatal("ignored block")
+	}
+}
+
+func TestThreadExpansionAndRecovery(t *testing.T) {
+	ctx := t.Context()
+	s, err := Open(ctx, testbroker.Start(t)())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _, err := s.Thread(ctx, uuid.NewString(), "sam", "Sam", map[string]string{"lee": "Lee"})
+	if err != nil || s.Answer(ctx, id, "lee", true) != nil {
+		t.Fatal("start direct thread", err)
+	}
+	post := api.Message{ID: uuid.NewString(), Sender: "sam", Text: "Previous history"}
+	if err := s.Post(ctx, id, post); err != nil {
+		t.Fatal(err)
+	}
+	attempt := uuid.NewString()
+	invite := func(user string, want bool) {
+		t.Helper()
+		created, err := s.Invite(ctx, id, user, attempt, map[string]string{"pat": "Pat"})
+		if user == "other" {
+			if err == nil {
+				t.Fatal("outsider invited a participant")
+			}
+		} else if err != nil || created != want {
+			t.Fatal("unexpected invitation result", created, err)
+		}
+	}
+	invite("other", false)
+	invite("lee", true)
+	invite("lee", false)
+	r, err := s.Read(ctx, id)
+	if err != nil || r.Readable("pat") || r.Kind != api.Group || r.Inviters["pat"] != "Lee" || r.InviteSlots("sam") != 5 {
+		t.Fatal("unexpected pending group", err)
+	}
+	for _, invalid := range []map[string]string{
+		{"lee": "Lee", "max": "Max"}, {"pat": "Pat"}, {"a": "a", "b": "b", "c": "c", "d": "d", "e": "e", "f": "f"},
+	} {
+		if _, err := s.Invite(ctx, id, "sam", uuid.NewString(), invalid); err == nil {
+			t.Fatal("invalid invitation accepted")
+		}
+	}
+	if err := s.Answer(ctx, id, "pat", true); err != nil {
+		t.Fatal(err)
+	}
+	r, err = s.Read(ctx, id)
+	if err != nil || !r.Readable("pat") || len(r.Posts) != 1 || r.Posts[0].Text != post.Text || len(r.Invited) != 0 {
+		t.Fatal("wrong history or non-atomic invitation", err)
+	}
+	for _, user := range []string{"pat", "lee"} {
+		if err := s.Leave(ctx, id, user); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err = s.Read(ctx, id)
+	if err != nil || r.CanSend() || r.InviteSlots("sam") != 7 || s.Post(ctx, id, post) == nil || s.Typing(ctx, id, "sam") == nil {
+		t.Fatal("sole member can send before inviting anyone", err)
+	}
+	if created, err := s.Invite(ctx, id, "sam", uuid.NewString(), map[string]string{"max": "Max"}); !created || err != nil {
+		t.Fatal("inactive group recovery", err)
+	}
+	if err := s.Post(ctx, id, api.Message{ID: uuid.NewString(), Sender: "sam", Text: "Welcome"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestContactNotificationRecovery(t *testing.T) {
+	ctx := t.Context()
+	s, err := Open(ctx, testbroker.Start(t)())
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, id := "guest-owner", uuid.NewString()
+	if _, err := s.Contact(ctx, id, owner, "Sam", "first"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinishNotification(ctx, id, id, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RetryNotification(ctx, id, owner, uuid.NewString(), "second", false); err == nil {
+		t.Fatal("confirmed request was rebroadcast")
+	}
+	if err := s.Close(ctx, id, owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Change(ctx, id, owner, "reopen", 0, "", ""); err == nil {
+		t.Fatal("reopened without a new link")
+	}
+	attempt := uuid.NewString()
+	for _, created := range []bool{true, false} {
+		if ok, err := s.RetryNotification(ctx, id, owner, attempt, "new", true); err != nil || ok != created {
+			t.Fatal("unexpected publication claim", ok, err)
+		}
+	}
+	if err := s.FinishNotification(ctx, id, attempt, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinishNotification(ctx, id, id, true); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.Read(ctx, id)
+	if err != nil || r.Notification != "unconfirmed" || !r.CanSend() || r.Closed {
+		t.Fatal("stale notification overwrote latest attempt", err)
+	}
+	if _, err := s.RetryNotification(ctx, id, owner, uuid.NewString(), "other", false); !errors.Is(err, api.ErrTooSoon) {
+		t.Fatal("manual retries not throttled")
+	}
+	if s.JoinContact(ctx, id, "lee", "Lee", "first") == nil || s.JoinContact(ctx, id, "lee", "Lee", "new") != nil {
+		t.Fatal("old link revived or fresh link invalid")
 	}
 }

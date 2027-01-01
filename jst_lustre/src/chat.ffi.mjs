@@ -29,7 +29,7 @@ export function leave(id) {
   const old = connections.get(channel(id));
   connections.delete(channel(id));
   if (!old) return;
-  for (const timer of [old.retry, old.idle, old.guard, ...old.timers.values()]) clearTimeout(timer);
+  for (const timer of [old.retry, ...old.typers.values(), old.guard, ...old.timers.values()]) clearTimeout(timer);
   clearInterval(old.pulse);
   cancelAnimationFrame(old.focusFrame);
   clearTimeout(old.presence);
@@ -43,7 +43,7 @@ export function leaveChat(id, done) {
 
 export function connect(id, token, receive, created) {
   leave(id);
-  const view = { id, receive, created, after: "", delay: 500, lastPulse: 0, timers: new Map(), controller: new AbortController() };
+  const view = { id, receive, created, after: "", delay: 500, lastPulse: 0, timers: new Map(), typers: new Map(), controller: new AbortController() };
   const attempt = crypto.randomUUID();
   const start = performance.now();
   let retries = 0;
@@ -83,6 +83,8 @@ export function connect(id, token, receive, created) {
     clearTimeout(view.guard);
     for (const timer of view.timers.values()) clearTimeout(timer);
     view.timers.clear();
+    for (const timer of view.typers.values()) clearTimeout(timer);
+    view.typers.clear();
     receive('{"kind":"offline"}');
     view.retry = setTimeout(open, view.delay);
     view.delay = Math.min(8000, view.delay * 2);
@@ -140,8 +142,12 @@ export function connect(id, token, receive, created) {
           view.presence = setTimeout(() => receive(JSON.stringify({kind:"absent", time:view.lastSeen})), 25000);
         }
         if (f.kind === "typing") {
-          clearTimeout(view.idle);
-          view.idle = setTimeout(() => receive('{"kind":"idle"}'), 3000);
+          const actor = f.actor ?? "";
+          clearTimeout(view.typers.get(actor));
+          view.typers.set(actor, setTimeout(() => {
+            view.typers.delete(actor);
+            if (active()) receive(JSON.stringify({kind:"idle", actor}));
+          }, 3000));
         }
         if (f.kind === "ack" || f.kind === "history" || f.kind === "error") {
           clearTimeout(view.timers.get(f.id));
@@ -202,14 +208,19 @@ export function command(kind, text, id, target) {
     }
     return;
   }
-  if (inbox && kind !== "request") {
-    const active = () => connections.get("inbox") === view;
+  if ((inbox && kind !== "request") || ["room-members", "invite", "retry-notification"].includes(kind)) {
+    const active = () => connections.get(inbox ? "inbox" : "room") === view;
     const run = async () => {
-      if (kind === "members") {
-        const response = await fetch(api + "members", {signal:AbortSignal.timeout(10000)});
+      if (kind === "members" || kind === "room-members") {
+        const query = inbox ? "" : "?room=" + encodeURIComponent(view.id);
+        const response = await fetch(api + "members" + query, {signal:AbortSignal.timeout(10000)});
         if (!response.ok) throw response;
         const members = await response.json();
         if (active()) view.receive(JSON.stringify({kind:"members",id,members}));
+      } else if (!inbox) {
+        const payload = kind === "invite" ? {id, keys:JSON.parse(text)} : {id};
+        await post(encodeURIComponent(view.id) + "/" + kind, payload);
+        if (active()) view.receive(JSON.stringify({kind:"ack", id}));
       } else if (kind === "threads") {
         const data = await post("threads", {id, keys:JSON.parse(text)});
         if (active()) view.created(data.room_id,true,id);

@@ -40,7 +40,16 @@ pub type Room {
     activity: List(Activity),
     can_leave: Bool,
     can_block: Bool,
+    invite_slots: Int,
+    notification: String,
+    can_notify: Bool,
+    actors: List(String),
+    draft_scope: String,
   )
+}
+
+pub type Reaction {
+  Reaction(name: String, emoji: String, mine: Bool)
 }
 
 pub type Details {
@@ -51,13 +60,15 @@ pub type Details {
     deleted: Bool,
     reaction: String,
     other: String,
+    actor: String,
+    reactions: List(Reaction),
     file: Bool,
     image: Bool,
   )
 }
 
 /// Metadata for a plain message in the UI catalog.
-pub const plain = Details(False, "", 0, False, "", "", False, False)
+pub const plain = Details(False, "", 0, False, "", "", "", [], False, False)
 
 pub type Version {
   Version(text: String, at: Int)
@@ -139,7 +150,7 @@ pub type Model {
     can_close: Bool,
     draft: String,
     pending: String,
-    typing: Bool,
+    typers: List(#(String, String)),
     error: String,
     confirming: Bool,
     unread: Int,
@@ -165,6 +176,7 @@ pub type Model {
 pub type Msg {
   Frame(String)
   NewChat
+  NotifyAgain
   CancelNew
   FilterMembers(String)
   ChooseMember(String, Bool)
@@ -285,7 +297,7 @@ pub fn init(room: String) -> Model {
     can_close: False,
     draft: "",
     pending: "",
-    typing: False,
+    typers: [],
     error: "",
     confirming: False,
     unread: 0,
@@ -373,6 +385,11 @@ fn room_decoder() -> Decoder(Room) {
   )
   use can_leave <- decode.optional_field("can_leave", False, decode.bool)
   use can_block <- decode.optional_field("can_block", kind == "", decode.bool)
+  use invite_slots <- decode.optional_field("invite_slots", 0, decode.int)
+  use notification <- decode.optional_field("notification", "", decode.string)
+  use can_notify <- decode.optional_field("can_notify", False, decode.bool)
+  use actors <- decode.optional_field("actors", [], decode.list(decode.string))
+  use draft_scope <- decode.optional_field("draft_scope", "", decode.string)
   decode.success(Room(
     id,
     name,
@@ -393,7 +410,19 @@ fn room_decoder() -> Decoder(Room) {
     activity,
     can_leave,
     can_block,
+    invite_slots,
+    notification,
+    can_notify,
+    actors,
+    draft_scope,
   ))
+}
+
+fn reaction_decoder() -> Decoder(Reaction) {
+  use name <- decode.field("name", decode.string)
+  use emoji <- decode.field("emoji", decode.string)
+  use mine <- decode.optional_field("mine", False, decode.bool)
+  decode.success(Reaction(name, emoji, mine))
 }
 
 fn post_decoder() -> Decoder(Post) {
@@ -410,6 +439,12 @@ fn post_decoder() -> Decoder(Post) {
   use edited <- decode.optional_field("edited", False, decode.bool)
   use reaction <- decode.optional_field("reaction", "", decode.string)
   use other <- decode.optional_field("other", "", decode.string)
+  use actor <- decode.optional_field("actor", "", decode.string)
+  use reactions <- decode.optional_field(
+    "reactions",
+    [],
+    decode.list(reaction_decoder()),
+  )
   use file <- decode.optional_field("file", False, decode.bool)
   use image <- decode.optional_field("image", False, decode.bool)
   decode.success(Post(
@@ -420,7 +455,18 @@ fn post_decoder() -> Decoder(Post) {
     name,
     role,
     id,
-    Details(edited, revision, edited_at, deleted, reaction, other, file, image),
+    Details(
+      edited,
+      revision,
+      edited_at,
+      deleted,
+      reaction,
+      other,
+      actor,
+      reactions,
+      file,
+      image,
+    ),
   ))
 }
 
@@ -554,17 +600,29 @@ fn reduce(m: Model) -> Decoder(Model) {
             }
           })
       }
-      let typing =
-        m.typing
-        && !list.any(posts, fn(p) { !p.mine })
-        && list.any(rooms, fn(r) { r.status == "open" })
+      let typers = case rooms {
+        [r] if r.status == "open" ->
+          list.filter(m.typers, fn(who) {
+            { r.actors == [] || list.contains(r.actors, who.0) }
+            && !list.any(posts, fn(p) {
+              !p.mine
+              && p.details.actor == who.0
+              && !list.any(m.posts, fn(old) { p.seq == old.seq })
+            })
+          })
+        _ -> []
+      }
       decode.success(
         Model(
           ..m,
           status: Online,
           initialized: True,
           presence: case rooms {
-            [room, ..] if room.status == "open" -> m.presence
+            [room, ..] if room.status == "open" ->
+              case m.rooms {
+                [old] if old.actors == room.actors -> m.presence
+                _ -> ""
+              }
             _ -> ""
           },
           unread:,
@@ -582,7 +640,7 @@ fn reduce(m: Model) -> Decoder(Model) {
           can_invite:,
           can_send:,
           can_close:,
-          typing:,
+          typers:,
         ),
       )
     }
@@ -603,8 +661,17 @@ fn reduce(m: Model) -> Decoder(Model) {
         }),
       )
     }
-    "typing" -> decode.success(Model(..m, typing: True))
-    "idle" -> decode.success(Model(..m, typing: False))
+    "typing" | "idle" -> {
+      use actor <- decode.optional_field("actor", "", decode.string)
+      use name <- decode.optional_field("name", "", decode.string)
+      let other = list.filter(m.typers, fn(who) { who.0 != actor })
+      decode.success(
+        Model(..m, typers: case kind {
+          "typing" -> [#(actor, name), ..other]
+          _ -> other
+        }),
+      )
+    }
     "offline" ->
       decode.success(
         Model(
@@ -612,7 +679,7 @@ fn reduce(m: Model) -> Decoder(Model) {
           status: Offline,
           presence: "",
           pending: "",
-          typing: False,
+          typers: [],
           outbox: save_draft(m).outbox,
         ),
       )
@@ -668,7 +735,7 @@ fn reduce(m: Model) -> Decoder(Model) {
         True ->
           decode.success(
             Model(
-              ..m,
+              ..reset_picker(m),
               pending: "",
               confirming: False,
               error: "",
@@ -814,14 +881,38 @@ fn change(
   }
 }
 
+/// Restrict the existing account picker to remaining places in the room.
+pub fn slots(m: Model) -> Int {
+  case m.room, m.rooms {
+    "", _ -> 7
+    _, [room] -> room.invite_slots
+    _, _ -> 0
+  }
+}
+
 /// Keep each draft separate until its corresponding operation succeeds.
 pub fn update(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
   case msg {
+    NotifyAgain -> change(m, "retry-notification", m.room, "")
     NewChat -> {
       let id = message_id()
       #(
-        Model(..reset_picker(m), picker: id, pending: id, error: ""),
-        send("members", "", id),
+        Model(
+          ..reset_picker(m),
+          picker: id,
+          pending: id,
+          error: "",
+          options: False,
+          search: "",
+        ),
+        send(
+          case m.room {
+            "" -> "members"
+            _ -> "room-members"
+          },
+          m.room,
+          id,
+        ),
       )
     }
     CancelNew -> #(
@@ -833,7 +924,7 @@ pub fn update(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       let rest = list.filter(m.selected_members, fn(x) { x != key })
       let selected_members = case
         checked
-        && list.length(rest) < 7
+        && list.length(rest) < slots(m)
         && list.any(m.members, fn(member) { member.key == key })
       {
         True -> [key, ..rest]
@@ -843,7 +934,8 @@ pub fn update(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     }
     Invite ->
       case
-        m.can_invite
+        { m.can_invite || m.room != "" }
+        && list.length(m.selected_members) <= slots(m)
         && m.selected_members != []
         && m.pending == ""
         && m.picker != ""
@@ -851,7 +943,10 @@ pub fn update(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         True -> #(
           Model(..m, pending: m.picker, error: ""),
           send(
-            "threads",
+            case m.room {
+              "" -> "threads"
+              _ -> "invite"
+            },
             json.to_string(json.array(m.selected_members, json.string)),
             m.picker,
           ),

@@ -17,13 +17,21 @@ import (
 
 // Rebuild the eligible set for both the picker and its submission. A rename,
 // opt-out or role change invalidates a stale choice before invitations go out.
-func (b chatBoundary) choices(r *http.Request) (map[string]string, []gameMember, error) {
+func (b chatBoundary) choices(r *http.Request, room string) (map[string]string, []gameMember, error) {
 	self := userIDFromRequest(r)
 	if self == "" {
 		return nil, nil, rights.ErrDenied
 	}
-	if err := b.check(r, "", chatCommand{Kind: "threads"}, rights.ChatRead, rights.ChatSend, rights.ChatRequest); err != nil {
+	if err := b.check(r, room, chatCommand{Kind: "threads"}, rights.ChatRead, rights.ChatSend, rights.ChatRequest); err != nil {
 		return nil, nil, err
+	}
+	var state api.State
+	if room != "" {
+		var err error
+		state, err = b.store.Read(r.Context(), room)
+		if err != nil || !state.Member(self) || state.Kind != api.Group && state.Kind != api.Direct {
+			return nil, nil, rights.ErrDenied
+		}
 	}
 	accounts, err := b.Users.Accounts(r.Context())
 	if err != nil {
@@ -31,7 +39,7 @@ func (b chatBoundary) choices(r *http.Request) (map[string]string, []gameMember,
 	}
 	var ids []string
 	for _, a := range accounts {
-		if !a.Unlisted && a.ID != self {
+		if !a.Unlisted && a.ID != self && !state.Member(a.ID) && state.Invited[a.ID] == "" {
 			ids = append(ids, a.ID)
 		}
 	}
@@ -57,7 +65,7 @@ func (b chatBoundary) choices(r *http.Request) (map[string]string, []gameMember,
 
 func (b chatBoundary) members(w http.ResponseWriter, r *http.Request) {
 	privateDataHeaders(w)
-	_, options, err := b.choices(r)
+	_, options, err := b.choices(r, r.URL.Query().Get("room"))
 	if err != nil {
 		accessError(w, err)
 		return
@@ -84,7 +92,10 @@ func (b chatBoundary) threads(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Slow down", 429)
 		return
 	}
-	keys, options, err := b.choices(r)
+	room := r.PathValue("room")
+	// Revalidate the public directory here. The store checks the current
+	// room roster atomically so a retried submission can still succeed.
+	keys, options, err := b.choices(r, "")
 	if err != nil {
 		accessError(w, err)
 		return
@@ -101,12 +112,21 @@ func (b chatBoundary) threads(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	self := userIDFromRequest(r)
-	name, err := b.Users.Username(ctx, self)
-	if err != nil {
-		accessError(w, err)
-		return
+	var created bool
+	if room != "" {
+		if err := b.check(r, room, chatCommand{Kind: "invite"}, rights.ChatRead, rights.ChatSend, rights.ChatRequest); err != nil {
+			accessError(w, err)
+			return
+		}
+		created, err = b.store.Invite(ctx, room, self, input.ID, invited)
+	} else {
+		name, e := b.Users.Username(ctx, self)
+		if e != nil {
+			accessError(w, e)
+			return
+		}
+		room, created, err = b.store.Thread(ctx, input.ID, self, name, invited)
 	}
-	room, created, err := b.store.Thread(ctx, input.ID, self, name, invited)
 	if err != nil {
 		if errors.Is(err, api.ErrInvalid) {
 			http.Error(w, "Invalid selection", 400)
