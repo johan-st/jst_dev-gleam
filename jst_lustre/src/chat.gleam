@@ -5,6 +5,7 @@ import gleam/dynamic/decode.{type Decoder}
 import gleam/int
 import gleam/json.{type Json}
 import gleam/list
+import gleam/option.{type Option, None, Some}
 import gleam/string
 import lustre/effect.{type Effect}
 
@@ -112,8 +113,15 @@ pub type Post {
   )
 }
 
+/// An unavailable original requires explicit consent to send without a link.
+pub type Delivery {
+  Sending
+  Unconfirmed
+  MissingOriginal
+}
+
 pub type Outgoing {
-  Outgoing(id: String, text: String, failed: Bool, target: String)
+  Outgoing(id: String, text: String, delivery: Delivery, target: String)
 }
 
 pub type Draft {
@@ -124,7 +132,12 @@ pub type Draft {
 pub fn save_draft(m: Model) -> Draft {
   Draft(
     m.draft,
-    list.map(m.outbox, fn(o) { Outgoing(..o, failed: True) }),
+    list.map(m.outbox, fn(o) {
+      case o.delivery {
+        Sending -> Outgoing(..o, delivery: Unconfirmed)
+        _ -> o
+      }
+    }),
     m.reply_to,
   )
 }
@@ -167,7 +180,7 @@ pub type Model {
     can_request: Bool,
     can_invite: Bool,
     picker: String,
-    members: List(Member),
+    members: Option(List(Member)),
     selected_members: List(String),
     filter: String,
     can_send: Bool,
@@ -329,7 +342,7 @@ pub fn init(room: String) -> Model {
     can_request: False,
     can_invite: False,
     picker: "",
-    members: [],
+    members: None,
     selected_members: [],
     filter: "",
     can_send: False,
@@ -580,7 +593,7 @@ fn member_decoder() -> Decoder(Member) {
 
 /// Drop directory results and selections as soon as the picker closes.
 pub fn reset_picker(m: Model) -> Model {
-  Model(..m, picker: "", members: [], selected_members: [], filter: "")
+  Model(..m, picker: "", members: None, selected_members: [], filter: "")
 }
 
 fn request_error(action: String, status: Int) -> String {
@@ -655,7 +668,7 @@ fn reduce(m: Model) -> Decoder(Model) {
         True -> {
           let next = case action {
             "invite" | "threads" if status == 400 || status == 409 ->
-              Model(..m, members: [], selected_members: [], filter: "")
+              Model(..m, members: None, selected_members: [], filter: "")
             _ -> m
           }
           decode.success(
@@ -668,7 +681,7 @@ fn reduce(m: Model) -> Decoder(Model) {
       use id <- decode.field("id", decode.string)
       use members <- decode.field("members", decode.list(member_decoder()))
       case id == m.picker {
-        True -> decode.success(Model(..m, members:, pending: ""))
+        True -> decode.success(Model(..m, members: Some(members), pending: ""))
         False -> decode.success(m)
       }
     }
@@ -862,18 +875,18 @@ fn reduce(m: Model) -> Decoder(Model) {
         False -> m.pending
       }
       use target <- decode.optional_field("target", "", decode.string)
-      let failed_reply =
-        list.find(m.outbox, fn(o) {
-          target != "" && o.id == id && target == o.target
-        })
       let outbox =
         list.map(m.outbox, fn(o) {
           case o.id == id {
-            True -> Outgoing(..o, failed: True)
+            True if target != "" && target == o.target ->
+              Outgoing(..o, delivery: MissingOriginal, target: "")
+            True -> Outgoing(..o, delivery: Unconfirmed)
             False -> o
           }
         })
-      case failed_reply {
+      case
+        list.find(outbox, fn(o) { o.id == id && o.delivery == MissingOriginal })
+      {
         Ok(o) if m.draft == "" && m.reply_to == "" ->
           decode.success(
             Model(
@@ -1186,7 +1199,9 @@ fn update_message(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       let selected_members = case
         checked
         && list.length(rest) < slots(m)
-        && list.any(m.members, fn(member) { member.key == key })
+        && list.any(option.unwrap(m.members, []), fn(member) {
+          member.key == key
+        })
       {
         True -> [key, ..rest]
         False -> rest
@@ -1439,7 +1454,8 @@ fn update_message(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         True -> #(
           Model(..m, copied: ok, error: case ok {
             True -> ""
-            False -> "Couldn’t copy the message. Select the text and copy it manually."
+            False ->
+              "Couldn’t copy the message. Select the text and copy it manually."
           }),
           effect.none(),
         )
@@ -1494,7 +1510,7 @@ fn update_message(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                 deleting: False,
                 copied: False,
                 reply_to: "",
-                outbox: [Outgoing(id, text, False, m.reply_to), ..m.outbox],
+                outbox: [Outgoing(id, text, Sending, m.reply_to), ..m.outbox],
               ),
               effect.batch([
                 effect.from(fn(_) { command("send", text, id, m.reply_to) }),
@@ -1506,7 +1522,7 @@ fn update_message(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       }
     Retry(id) ->
       case
-        list.find(m.outbox, fn(o) { o.id == id && o.failed }),
+        list.find(m.outbox, fn(o) { o.id == id && o.delivery != Sending }),
         m.status,
         m.can_send
       {
@@ -1514,7 +1530,7 @@ fn update_message(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           let outbox =
             list.map(m.outbox, fn(item) {
               case item.id == id {
-                True -> Outgoing(..item, failed: False)
+                True -> Outgoing(..item, delivery: Sending)
                 False -> item
               }
             })
@@ -1528,7 +1544,9 @@ fn update_message(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     Discard(id) -> #(
       Model(
         ..m,
-        outbox: list.filter(m.outbox, fn(o) { o.id != id || !o.failed }),
+        outbox: list.filter(m.outbox, fn(o) {
+          o.id != id || o.delivery == Sending
+        }),
         error: "",
       ),
       effect.none(),

@@ -423,20 +423,27 @@ fn tools(m: chat.Model, r: chat.Room) -> Element(chat.Msg) {
 }
 
 fn outgoing(o: chat.Outgoing, allow: Bool) -> #(String, Element(chat.Msg)) {
-  let actions = case o.failed {
-    False -> element.none()
-    True ->
+  let actions = case o.delivery {
+    chat.Sending -> element.none()
+    _ ->
       html.div([attr.class("flex gap-2")], [
         case allow {
+          True if o.delivery == chat.MissingOriginal ->
+            ui.quiet_action(
+              "Send as new",
+              "Send as new message",
+              chat.Retry(o.id),
+            )
           True -> ui.quiet_action("Retry", "Retry message", chat.Retry(o.id))
           False -> element.none()
         },
         ui.quiet_action("Discard", "Discard message", chat.Discard(o.id)),
       ])
   }
-  let state = case o.failed {
-    True -> "Not confirmed"
-    False -> "Sending…"
+  let state = case o.delivery {
+    chat.Unconfirmed -> "Not confirmed"
+    chat.MissingOriginal -> "Original unavailable"
+    chat.Sending -> "Sending…"
   }
   #(
     o.id,

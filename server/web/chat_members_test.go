@@ -2,18 +2,18 @@ package web
 
 import (
 	"encoding/json"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
-
-	notify "jst_dev/server/ntfy/api"
-	whoAPI "jst_dev/server/who/api"
 
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
 	"jst_dev/server/convo"
 	"jst_dev/server/ntfy"
+	notify "jst_dev/server/ntfy/api"
+	whoAPI "jst_dev/server/who/api"
 )
 
 func TestContactRequiresAccountAndLink(t *testing.T) {
@@ -72,9 +72,15 @@ func TestContactRequiresAccountAndLink(t *testing.T) {
 		t.Fatal("bad admission", err)
 	}
 	request("POST", chatPath+room+"/leave", account, "{}", 204)
-	if err := store.Close(t.Context(), room, state.Members[0]); err != nil {
+	// Close through the same server that committed the departure.
+	srv := httptest.NewServer(site.handler)
+	t.Cleanup(srv.Close)
+	socket := signedInGameBrowser(t, srv, guest).chatSocket(t, room)
+	chatRead(t, socket, "ready")
+	if err := socket.WriteJSON(chatCommand{Kind: "close", ID: uuid.NewString()}); err != nil {
 		t.Fatal(err)
 	}
+	chatRead(t, socket, "ack")
 	invalidLink(url, body)
 }
 

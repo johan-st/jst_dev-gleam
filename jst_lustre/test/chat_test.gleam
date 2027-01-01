@@ -1,9 +1,11 @@
 import chat
 import gleam/dynamic
 import gleam/list
+import gleam/option.{None, Some}
 import gleam/string
 import gleeunit/should
 import lustre/element
+import view/page/chat_index
 import view/page/chat_room
 
 const ready = "{\"kind\":\"ready\",\"rooms\":[{\"id\":\"a\",\"status\":\"open\",\"name\":\"Guest\"}],\"can_send\":true,\"reset\":true}"
@@ -77,7 +79,7 @@ pub fn retry_and_privacy_test() {
   let assert [sent] = m.outbox
   let m = chat.receive(m, "{\"kind\":\"offline\"}")
   let assert [failed] = m.outbox
-  failed.failed |> should.be_true
+  failed.delivery |> should.equal(chat.Unconfirmed)
   let m = chat.receive(m, ready)
   let #(m, _) = chat.update(m, chat.Retry(sent.id))
   let assert [retried] = m.outbox
@@ -93,6 +95,56 @@ pub fn retry_and_privacy_test() {
   m.rooms |> should.equal([])
   m.draft |> should.equal("")
   m.status |> should.equal(chat.Denied)
+}
+
+pub fn unavailable_original_keeps_a_newer_draft_and_offers_a_new_message_test() {
+  let m = chat.init("a") |> chat.receive(ready) |> chat.receive(reply)
+  let #(m, _) = chat.update(m, chat.ReplyTo("105"))
+  let #(m, _) = chat.update(m, chat.Changed("First reply"))
+  let #(m, _) = chat.update(m, chat.Submit)
+  let assert [sent] = m.outbox
+  let #(m, _) = chat.update(m, chat.Changed("Next draft"))
+  let m =
+    chat.receive(
+      m,
+      "{\"kind\":\"error\",\"id\":\""
+        <> sent.id
+        <> "\",\"target\":\"105\",\"error\":\"The original message is unavailable.\"}",
+    )
+  let m = m |> chat.receive("{\"kind\":\"offline\"}") |> chat.receive(ready)
+  let page = chat_room.view(m) |> element.fragment |> element.to_string
+  string.contains(page, "Send as new") |> should.be_true
+  let #(m, _) = chat.update(m, chat.Retry(sent.id))
+  let assert [retried] = m.outbox
+  retried.id |> should.equal(sent.id)
+  retried.text |> should.equal("First reply")
+  retried.target |> should.equal("")
+  m.draft |> should.equal("Next draft")
+}
+
+pub fn reconnect_preserves_the_people_reload_action_test() {
+  let online = "{\"kind\":\"ready\",\"can_request\":true,\"can_invite\":true}"
+  let m = chat.Model(..chat.init(""), picker: "a", pending: "a")
+  let m =
+    m
+    |> chat.receive(online)
+    |> chat.receive(
+      "{\"kind\":\"request_error\",\"action\":\"members\",\"id\":\"a\",\"status\":503}",
+    )
+    |> chat.receive("{\"kind\":\"offline\"}")
+    |> chat.receive(online)
+  let page = chat_index.picker(m) |> element.to_string
+  string.contains(page, "Reload people") |> should.be_true
+  string.contains(page, "No public accounts") |> should.be_false
+  let #(retry, _) = chat.update(m, chat.NewChat)
+  let loaded =
+    chat.receive(
+      retry,
+      "{\"kind\":\"members\",\"id\":\"" <> retry.picker <> "\",\"members\":[]}",
+    )
+  let page = chat_index.picker(loaded) |> element.to_string
+  string.contains(page, "No public accounts") |> should.be_true
+  string.contains(page, "Reload people") |> should.be_false
 }
 
 pub fn history_and_typing_test() {
@@ -402,10 +454,11 @@ pub fn private_selection_survives_live_invitations_and_resets_test() {
       "{\"kind\":\"ready\",\"can_request\":true,\"can_invite\":true}",
     )
   let m =
-    chat.Model(..m, picker: "active", members: [
-      chat.Member("Lee", "one"),
-      chat.Member("Max", "two"),
-    ])
+    chat.Model(
+      ..m,
+      picker: "active",
+      members: Some([chat.Member("Lee", "one"), chat.Member("Max", "two")]),
+    )
   let #(m, _) = chat.update(m, chat.ChooseMember("one", True))
   let m =
     chat.receive(
@@ -416,12 +469,12 @@ pub fn private_selection_survives_live_invitations_and_resets_test() {
   chat.attention(m.rooms) |> should.equal(1)
   m.selected_members |> should.equal(["two", "one"])
   let #(cancelled, _) = chat.update(m, chat.CancelNew)
-  cancelled.members |> should.equal([])
+  cancelled.members |> should.equal(None)
   chat.receive(
     cancelled,
     "{\"kind\":\"members\",\"id\":\"active\",\"members\":[{\"key\":\"one\",\"username\":\"Lee\"}]}",
   ).members
-  |> should.equal([])
+  |> should.equal(None)
   chat.receive(m, "{\"kind\":\"denied\"}").selected_members |> should.equal([])
 }
 

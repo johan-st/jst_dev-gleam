@@ -65,6 +65,9 @@ with the author and original time. It clears access to that message's history,
 reactions and file. Moderator removals and deletions made before tombstones were
 introduced stay hidden. Choose **Reply** to link to a message. Tap the preview to jump to the
 original. Previews follow edits and lose their text after removal or expiry.
+If the original disappears while you send a reply, the reply returns to the
+composer. If you have already started another draft, choose **Send as new**
+on the unsent reply to post it without a link. Your newer draft stays in place.
 Existing plain-text quotes keep their original wording.
 
 Private history loads 50 messages at a time, up to 500 within seven days.

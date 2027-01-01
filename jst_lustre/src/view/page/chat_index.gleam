@@ -1,7 +1,7 @@
 import chat
 import gleam/int
 import gleam/list
-import gleam/option.{None}
+import gleam/option.{None, Some}
 import gleam/string
 import lustre/attribute as attr
 import lustre/element.{type Element}
@@ -207,7 +207,7 @@ pub fn picker(m: chat.Model) -> Element(chat.Msg) {
   let existing = m.room != ""
   let query = string.lowercase(string.trim(m.filter))
   let matches =
-    list.filter(m.members, fn(member) {
+    list.filter(option.unwrap(m.members, []), fn(member) {
       string.contains(string.lowercase(member.username), query)
     })
   let state = case m.pending, count {
@@ -226,12 +226,11 @@ pub fn picker(m: chat.Model) -> Element(chat.Msg) {
         ui.help_text("Start a separate conversation with an empty history.")
     },
     case m.members {
-      [] if m.pending != "" ->
+      None if m.pending != "" ->
         ui.loading_state("Loading people", None, ui.ColorTeal)
-      [] if m.error != "" ->
-        ui.quiet_action("Reload people", "Reload people", chat.NewChat)
-      [] -> ui.help_text("No public accounts are available.")
-      _ ->
+      None -> ui.quiet_action("Reload people", "Reload people", chat.NewChat)
+      Some([]) -> ui.help_text("No public accounts are available.")
+      Some(members) ->
         html.div([attr.class("grid gap-2 min-w-0")], [
           ui.form_input(
             "Find people",
@@ -270,7 +269,7 @@ pub fn picker(m: chat.Model) -> Element(chat.Msg) {
               "Selected \u{b7} "
               <> string.join(
                 list.map(
-                  list.filter(m.members, fn(member) {
+                  list.filter(members, fn(member) {
                     list.contains(m.selected_members, member.key)
                   }),
                   fn(member) { member.username },

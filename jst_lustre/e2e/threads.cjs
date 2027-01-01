@@ -126,6 +126,17 @@ async function run(browser) {
   assert.equal(await text(a,"Sent").count(),1,"unseen bottom was marked read");
   await button(host,"Jump to latest").click();
   await text(a,"Read").waitFor();
+  // Hold a single reply until the author deletes its original.
+  let releaseReply;
+  await host.routeWebSocket(url=>url.pathname==="/api/chat/live" && url.searchParams.has("room"),socket=>{
+    const server=socket.connectToServer();
+    socket.onMessage(raw=>{
+      const request=JSON.parse(raw);
+      if(request.kind==="send" && request.target && request.text==="Reply in flight"){
+        releaseReply=()=>server.send(raw);
+      }else server.send(raw);
+    });
+  });
   await host.reload();
   await host.waitForFunction(()=>document.querySelector('[aria-label="Message"]')?.value==="Draft after refresh");
   await button(a,"Conversation options").click();
@@ -138,12 +149,25 @@ async function run(browser) {
   assert.equal(await original(host).count(),0);
   await button(host,"Go to original message").click();
   await atOriginal(host);
+  await button(original(host),"Message actions").click();
+  await button(host,"Reply to message").click();
+  await send(host,"Reply in flight");
+  await message(host).fill("Newer draft");
   await button(original(a),"Message actions").click();
   await button(a,"Delete message").click();
   await button(a,"Confirm delete").click();
   await original(host).getByText("Message deleted",{exact:true}).waitFor();
   assert.equal(await button(host,"Go to original message").count(),0);
   assert.equal(await text(host,line(1)).count(),0);
+  releaseReply();
+  await button(host,"Send as new message").waitFor();
+  assert.equal(await text(a,"Reply in flight").count(),0);
+  await button(host,"Send as new message").press("Enter");
+  await text(a,"Reply in flight").waitFor();
+  assert.equal(await message(host).inputValue(),"Newer draft");
+  assert.equal(await button(a,"Go to original message").count(),0);
+  await fits(host);
+  console.log("PASS deleted reply target offers an explicit standalone send and preserves a newer draft");
   console.log("PASS 51 unread, visible receipts, latest, draft restore, linked reply and tombstone");
 
   await guest.goto("/push-me");
