@@ -40,7 +40,7 @@ func (s *Service) consumeTurns(ctx context.Context, js jetstream.JetStream) erro
 	consumer, err := js.CreateOrUpdateConsumer(ctx, stream, jetstream.ConsumerConfig{
 		Durable: "HNEFATAFL_COMPUTER", FilterSubject: subject + "*",
 		DeliverPolicy: jetstream.DeliverLastPerSubjectPolicy,
-		AckPolicy:     jetstream.AckExplicitPolicy, AckWait: 6 * time.Second,
+		AckPolicy:     jetstream.AckExplicitPolicy, AckWait: 12 * time.Second,
 	})
 	if err != nil {
 		return err
@@ -59,7 +59,7 @@ func (s *Service) consumeTurns(ctx context.Context, js jetstream.JetStream) erro
 		if err != nil {
 			return err
 		}
-		turn, cancel := context.WithTimeout(ctx, 4*time.Second)
+		turn, cancel := context.WithTimeout(ctx, 9*time.Second)
 		err = s.computerTurn(turn, msg, meta.Sequence.Stream)
 		cancel()
 		if err != nil {
@@ -111,10 +111,13 @@ func (s *Service) computerTurn(ctx context.Context, msg jetstream.Msg, sequence 
 		// normal command path checks round, ply, role and legality again.
 		req.ExpectedMove = &ply
 		req.CommandID = fmt.Sprintf("%s/%d/%d", computer, req.Round, ply)
-		req.Move, err = ai.Choose(ctx, rules.Restore(r.History))
+		var report ai.Report
+		req.Move, report, err = ai.Search(ctx, rules.Restore(r.History), r.TurnSettings)
 		if err != nil {
 			return err
 		}
+		report.Ply = ply + 1
+		req.Report = &report
 	}
 	result, err := s.write(ctx, op, req)
 	if err != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -199,5 +200,98 @@ func BenchmarkRoomRead(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+func TestComputerBranchRecoveryAndRepetition(t *testing.T) {
+	ctx, broker := t.Context(), testbroker.Start(t)
+	open := func() *Service {
+		s, err := New(ctx, broker())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(s.rooms.Close)
+		return s
+	}
+	s := open()
+	host := api.Request{ID: "FORK2345", Principal: api.Member("host"), UserID: "host"}
+	write := func(op string, req api.Request, expected string) {
+		t.Helper()
+		res, err := s.write(ctx, op, req)
+		if err != nil || res.Error != expected {
+			t.Fatalf("%s: %v, %v; want %q", op, res, err, expected)
+		}
+	}
+	state := func() room {
+		t.Helper()
+		item, err := s.rooms.Current(ctx, host.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return item.State
+	}
+	setup := host
+	setup.Computer, setup.Side, setup.WatchHash = true, rules.Defenders, "watch"
+	write(api.Create, setup, "")
+	settings := ai.Default()
+	settings.TimeMS, settings.Steps, settings.Seed = 0, 1200, 77
+	change := host
+	change.Round, change.Settings = 1, &settings
+	moves := []string{"E3D3", "E2C2", "D3E3", "C2B2", "E3D3", "B2C2", "D3E3", "C2B2", "E3D3", "B2C2"}
+	play := func(round, ply int) {
+		t.Helper()
+		req := host
+		if ply%2 == 1 {
+			req = api.Request{ID: host.ID, Principal: computer}
+		}
+		req.Round, req.ExpectedMove, req.CommandID = round, &ply, fmt.Sprint(ply)
+		req.Move = rules.Move{From: moves[ply][:2], To: moves[ply][2:]}
+		write(api.Move, req, "")
+	}
+	play(1, 0)
+	write(api.Configure, change, "")
+	if r := state(); r.TurnSettings != ai.Default() || r.Settings != settings {
+		t.Fatal("changed the in-flight search")
+	}
+	for i := 1; i < len(moves); i++ {
+		play(1, i)
+	}
+	if state().History[10].End != "repetition" {
+		t.Fatal("missing draw")
+	}
+	branch := host
+	ply := 10
+	branch.Round, branch.SourceRound, branch.ExpectedMove, branch.SettingsVersion = 1, 1, &ply, 1
+	write(api.Branch, branch, "invalid branch")
+	ply = 8
+	write(api.Branch, branch, "")
+	before := state()
+	s.rooms.Close()
+	s = open()
+	if after := state(); !reflect.DeepEqual(before, after) || after.Settings != settings || len(after.Commands) != 0 || after.role(computer, 2) != rules.Attackers {
+		t.Fatal("branch changed after recovery", after)
+	}
+	play(2, 8)
+	play(2, 9)
+	if state().History[10].End != "repetition" {
+		t.Fatal("branch discarded repetition history")
+	}
+	offer := host
+	offer.Round, offer.Action = 2, "offer"
+	write(api.Rematch, offer, "")
+	write(api.Rematch, api.Request{ID: host.ID, Round: 2, Principal: computer, Action: "accept", RematchVersion: 1}, "")
+	r := state()
+	if r.Lines[2].Number != 2 || r.Lines[2].Branch != 0 || r.role(computer, 3) != rules.Defenders || r.TurnSettings != settings {
+		t.Fatal("rematch after branch did not swap seats exactly once", r.Lines)
+	}
+	branch.Round, branch.SourceRound, ply = 3, 1, 0
+	write(api.Branch, branch, "")
+	r = state()
+	if r.Lines[3].Number != 1 || r.Lines[3].Branch != 2 || r.role(computer, 4) != rules.Attackers {
+		t.Fatal("wrong seats after branching across a rematch", r.Lines)
+	}
+	row, ok := (listing{seats: r.seats, sequence: 1, round: r.round(), turn: r.History[0].Turn}).summary(host.ID, host.UserID)
+	if !ok || row.Round != 1 || row.Branch != 2 || row.Status != "turn" || row.Role != rules.Defenders {
+		t.Fatal("directory mismatch", row)
 	}
 }

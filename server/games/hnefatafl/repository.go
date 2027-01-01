@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 
+	"jst_dev/server/games/hnefatafl/ai"
 	"jst_dev/server/games/hnefatafl/api"
 	"jst_dev/server/games/hnefatafl/rules"
 	"jst_dev/server/internal/roomspace"
@@ -31,6 +32,8 @@ const (
 	offered      = "RematchOffered"
 	closed       = "RematchClosed"
 	restarted    = "RematchStarted"
+	configured   = "ComputerConfigured"
+	branched     = "BranchStarted"
 )
 
 // Private events never cross the WebSocket bridge. Previous is a stream
@@ -50,6 +53,17 @@ type event struct {
 	WatchHash    string          `json:",omitempty"`
 	CommandID    string          `json:",omitempty"`
 	Frame        *rules.Frame    `json:",omitempty"`
+	Settings     *ai.Settings    `json:",omitempty"`
+	Report       *ai.Report      `json:",omitempty"`
+	Fork         *fork           `json:",omitempty"`
+}
+
+// The server supplies the exact prefix once, so recovery and archived
+// replay never have to recursively fetch a chain of parent rounds.
+type fork struct {
+	Source  int
+	History []rules.Frame
+	Reports []ai.Report `json:",omitempty"`
 }
 
 func (e event) Base() uint64 { return e.Previous }
@@ -60,6 +74,7 @@ type seats struct {
 	Opponent, OpponentName string
 	Invitation             *api.Invitation
 	InviteVersion          int
+	Lines                  []api.Line
 }
 
 func (s *seats) change(e event) {
@@ -69,7 +84,26 @@ func (s *seats) change(e event) {
 		s.Creation.Invitation = nil
 		if e.Computer {
 			s.Opponent, s.OpponentName = computer, "Computer"
+			s.Lines = []api.Line{{Number: 1}}
 		}
+	case restarted:
+		if s.Creation.Computer {
+			number := 0
+			for _, l := range s.Lines {
+				number = max(number, l.Number)
+			}
+			s.Lines = append(slices.Clip(s.Lines), api.Line{Number: number + 1, Swapped: !s.Lines[len(s.Lines)-1].Swapped})
+		}
+	case branched:
+		line := s.Lines[e.Fork.Source-1]
+		line.Parent, line.Ply = e.Fork.Source, len(e.Fork.History)-1
+		for _, l := range s.Lines {
+			if l.Number == line.Number {
+				line.Branch = max(line.Branch, l.Branch)
+			}
+		}
+		line.Branch++
+		s.Lines = append(slices.Clip(s.Lines), line)
 	case joined:
 		s.Opponent, s.OpponentName = e.Player, e.Name
 		s.Invitation = nil
@@ -106,14 +140,17 @@ func (s seats) opponent(player string) string {
 	return s.Creation.Name
 }
 
-// Only the current round stays in memory. Finished holds the last sequence
-// before each rematch, so a replay can read exactly one earlier round.
+// Only the active board history stays in memory. Finished holds the last
+// sequence before each rematch or fork for independent archive reads.
 type room struct {
 	Reported, Terminated bool
 	NotifyUsers          map[string]string
 	Spectators           map[string]bool
 	seats
 	History                []rules.Frame
+	Reports                []ai.Report
+	Settings, TurnSettings ai.Settings
+	SettingsVersion        int
 	Commands               map[string]int
 	Finished               []uint64
 	OfferedBy, DeclinedFor string
@@ -123,7 +160,7 @@ type room struct {
 func (r room) round() int { return len(r.Finished) + 1 }
 
 func roomBytes(r room) int {
-	return 1024 + len(r.Spectators)*96 + len(r.History)*640 + len(r.Finished)*8
+	return 1024 + len(r.Spectators)*96 + len(r.History)*640 + len(r.Finished)*8 + len(r.Lines)*48 + len(r.Reports)*128
 }
 
 func apply(item projection.Item[room], e event) (room, error) {
@@ -132,6 +169,12 @@ func apply(item projection.Item[room], e event) (room, error) {
 	case created:
 		if item.Version != 0 || e.Frame == nil || e.Computer && (e.GuestHost || e.Challenge || e.Invitation != nil || e.InviteHash != "") {
 			return room{}, errors.New("bad creation event")
+		}
+		if e.Computer {
+			r.Settings = ai.Default()
+			if e.Settings != nil {
+				r.Settings = *e.Settings
+			}
 		}
 		r.Commands = make(map[string]int)
 		r.History = append(slices.Clip(r.History), *e.Frame)
@@ -160,9 +203,26 @@ func apply(item projection.Item[room], e event) (room, error) {
 		if r.Opponent == "" || e.Frame == nil {
 			return room{}, errors.New("bad move event")
 		}
+		if e.Report != nil {
+			if e.Player != computer || e.Report.Ply != len(r.History) {
+				return room{}, errors.New("bad computer report")
+			}
+			r.Reports = append(slices.Clip(r.Reports), *e.Report)
+		}
 		r.Commands = maps.Clone(r.Commands)
 		r.Commands[e.CommandID] = len(r.History) - 1
 		r.History = append(slices.Clip(r.History), *e.Frame)
+	case configured:
+		if !r.Creation.Computer || e.Settings == nil || !e.Settings.Valid() {
+			return room{}, errors.New("bad computer settings")
+		}
+		r.Settings = *e.Settings
+		r.SettingsVersion++
+	case branched:
+		if !r.Creation.Computer || e.Fork == nil || e.Fork.Source < 1 || e.Fork.Source > r.round() || len(e.Fork.History) == 0 {
+			return room{}, errors.New("bad branch")
+		}
+		r.startRound(item.Version, e.Fork.History, e.Fork.Reports)
 	case offered:
 		if !r.canRematch(e.Player) || r.OfferedBy != "" {
 			return room{}, errors.New("bad rematch offer")
@@ -183,14 +243,15 @@ func apply(item projection.Item[room], e event) (room, error) {
 			return room{}, errors.New("bad rematch acceptance")
 		}
 		// Commit both seats and the new opening in one room event.
-		r.Finished = append(slices.Clip(r.Finished), item.Version)
-		r.History = []rules.Frame{*e.Frame}
-		r.Commands = make(map[string]int)
-		r.OfferedBy, r.DeclinedFor, r.RematchVersion = "", "", 0
+		r.startRound(item.Version, []rules.Frame{*e.Frame}, nil)
 	default:
 		return room{}, fmt.Errorf("unknown event %q", e.Kind)
 	}
 	r.seats.change(e)
+	// A change during a search applies to the next turn, including on redelivery.
+	if e.Frame != nil || e.Kind == branched {
+		r.TurnSettings = r.Settings
+	}
 	if e.NotifyUserID != "" && r.NotifyUsers[e.Player] == "" {
 		r.NotifyUsers = maps.Clone(r.NotifyUsers)
 		if r.NotifyUsers == nil {
@@ -199,4 +260,11 @@ func apply(item projection.Item[room], e event) (room, error) {
 		r.NotifyUsers[e.Player] = e.NotifyUserID
 	}
 	return r, nil
+}
+
+func (r *room) startRound(previous uint64, history []rules.Frame, reports []ai.Report) {
+	r.Finished = append(slices.Clip(r.Finished), previous)
+	r.History, r.Reports = history, reports
+	r.Commands = make(map[string]int)
+	r.OfferedBy, r.DeclinedFor, r.RematchVersion = "", "", 0
 }

@@ -12,6 +12,7 @@ pub type ContactTab {
 
 pub type GameTab {
   GameLog
+  Computer
   RoomChat(message: Option(String))
   Rules
 }
@@ -113,6 +114,7 @@ pub fn from_uri(uri: Uri) -> Route {
       let panel = case tab {
         "chat" -> RoomChat(message(query))
         "rules" -> Rules
+        "computer" -> Computer
         _ -> GameLog
       }
       GameRoom(segment(room), panel)
@@ -174,6 +176,7 @@ fn game_fields(tab: GameTab) -> List(#(String, String)) {
     GameLog -> []
     RoomChat(seq) -> [#("tab", "chat"), ..message_fields(seq)]
     Rules -> [#("tab", "rules")]
+    Computer -> [#("tab", "computer")]
   }
 }
 

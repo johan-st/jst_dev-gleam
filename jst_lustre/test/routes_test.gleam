@@ -36,6 +36,7 @@ pub fn every_route_and_tab_has_a_shareable_url_test() {
     #(board(routes.RoomChat(None)), room <> "?tab=chat"),
     #(board(routes.RoomChat(Some("77"))), room <> "?tab=chat&message=77"),
     #(board(routes.Rules), room <> "?tab=rules"),
+    #(board(routes.Computer), room <> "?tab=computer"),
     #(routes.Chat, "/chat"),
     #(routes.ChatRoom("id", None), "/chat/id"),
     #(

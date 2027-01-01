@@ -22,6 +22,7 @@ type Summary struct {
 	Status        string     `json:"status"`
 	Other         string     `json:"other"`
 	Round         int        `json:"round"`
+	Branch        int        `json:"branch,omitempty"`
 	InviteVersion int        `json:"invite_version"`
 	sequence      uint64
 }
@@ -42,6 +43,10 @@ func (l listing) summary(id, userID string) (Summary, bool) {
 	// A browser proof can resume a specific guest room, never list rooms.
 	player := api.Member(userID)
 	row := Summary{ID: id, Role: l.role(player, l.round), Round: l.round, sequence: l.sequence}
+	if l.Creation.Computer {
+		line := l.Lines[l.round-1]
+		row.Round, row.Branch = line.Number, line.Branch
+	}
 	if row.Role == "" {
 		if l.Invitation == nil || l.Invitation.ID != userID {
 			return Summary{}, false
@@ -105,11 +110,14 @@ func (d *directory) apply(m jetstream.Msg, seq uint64) error {
 	// Keep only the turn and result. The room runner owns move history.
 	l.Creation.Frame = nil
 	l.Creation.InviteHash, l.Creation.WatchHash, l.Creation.NotifyUserID = "", "", ""
+	if e.Fork != nil {
+		e.Frame = &e.Fork.History[len(e.Fork.History)-1]
+	}
 	if e.Frame != nil {
 		l.turn, l.winner, l.ended = e.Frame.Turn, e.Frame.Winner, e.Frame.End != ""
 	}
 	switch e.Kind {
-	case created, restarted:
+	case created, restarted, branched:
 		l.round++
 		l.offer = ""
 	case offered:

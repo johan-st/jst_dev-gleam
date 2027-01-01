@@ -828,6 +828,57 @@ pub fn form_select(
   )
 }
 
+/// Compact numeric field with native stepping and validation. Keep the text
+/// value controlled by the parent even while the user is replacing a number.
+pub fn compact_number(
+  label: String,
+  value: String,
+  minimum: String,
+  maximum: String,
+  step: String,
+  on_input: fn(String) -> msg,
+  disabled: Bool,
+) -> Element(msg) {
+  html.label(
+    [attr.class("grid min-w-0 gap-1 text-xs font-semibold text-zinc-300")],
+    [
+      html.text(label),
+      html.input([
+        attr.class(compact_field <> " font-normal tabular-nums"),
+        attr.type_("number"),
+        attr.min(minimum),
+        attr.max(maximum),
+        attr.attribute("step", step),
+        attr.required(True),
+        attr.disabled(disabled),
+        attr.value(value),
+        event.on_input(on_input),
+      ]),
+    ],
+  )
+}
+
+const compact_field = "w-full min-w-0 h-9 truncate text-sm text-zinc-200 bg-zinc-800 border-l-4 border-zinc-600 p-2 focus:border-teal-400"
+
+/// Pair a compact picker with a visible field label in a dense form.
+pub fn labeled_compact_select(
+  label: String,
+  options: List(#(String, String)),
+  value: String,
+  on_input: fn(String) -> msg,
+  disabled: Bool,
+) -> Element(msg) {
+  html.label(
+    [attr.class("grid gap-1 min-w-0 text-xs font-semibold text-zinc-300")],
+    [
+      html.text(label),
+      compact_form_select(label, options, value, on_input, [
+        attr.disabled(disabled),
+      ]),
+    ],
+  )
+}
+
 /// Compact picker for panels where a visible heading already explains the options.
 pub fn compact_select(
   label: String,
@@ -847,9 +898,7 @@ pub fn compact_form_select(
   attributes: List(attr.Attribute(msg)),
 ) -> Element(msg) {
   dropdown(options, selected, on_input, [
-    attr.class(
-      "w-full min-w-0 h-9 truncate text-sm text-zinc-200 bg-zinc-800 border-l-4 border-zinc-600 p-2 focus:border-teal-400",
-    ),
+    attr.class(compact_field),
     attr.attribute("aria-label", label),
     ..attributes
   ])
@@ -2362,6 +2411,10 @@ pub fn tabbed_panel(
           }),
           attr.class(
             "relative flex flex-1 min-w-0 h-11 justify-center items-center whitespace-nowrap text-sm font-semibold border-b-2 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-teal-400 "
+            <> case list.length(tabs) >= 4 {
+              True -> "max-[360px]:text-xs max-[360px]:flex-auto "
+              False -> ""
+            }
             <> case active {
               True -> "text-pink-400 border-pink-600 bg-pink-500/10"
               False ->

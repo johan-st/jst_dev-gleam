@@ -66,6 +66,7 @@ func (e *requestEvent) fail(reason string) {
 func (e *requestEvent) reject(code string) {
 	switch code {
 	case "private game", "room closed", "invalid round", "rematch unavailable",
+		"invalid branch", "invalid computer settings", "stale settings",
 		"stale rematch", "invalid rematch action", "seat taken", "invitation unavailable",
 		"already host", "invalid request", "invalid invitation", "invalid setup", "not reported",
 		"invalid move request", "stale round", "waiting for opponent", "duplicate command",

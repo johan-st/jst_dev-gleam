@@ -118,7 +118,7 @@ func TestRepetitionIsNeutral(t *testing.T) {
 
 func TestChooseBudget(t *testing.T) {
 	game := rules.New()
-	move, err := choose(t.Context(), game, 0)
+	move, _, err := searchMoves(t.Context(), game, Default(), 0)
 	if err != nil || !slices.Contains(game.LegalMoves(), move) {
 		t.Fatalf("missing fallback: %v, %v", move, err)
 	}
