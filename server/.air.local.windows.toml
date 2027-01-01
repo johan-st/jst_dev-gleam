@@ -3,7 +3,7 @@ root = "."
 tmp_dir = "tmp"
 
 [build]
-# PowerShell resolves the installed compiler ahead of the repository's go.exe.
+# Use the installed Go compiler on PATH.
 cmd = "powershell.exe -NoProfile -Command go build -o ./tmp/local.exe ."
 bin = "./tmp/local.exe"
 args_bin = ["-proxy", "-local"]
