@@ -13,6 +13,7 @@ import (
 
 type Conf struct {
 	ServerName        string
+	StoreDir          string
 	EnableLogging     bool
 	ListenOnLocalhost bool
 }
@@ -36,7 +37,9 @@ func EmbeddedServer(
 		return nil, nil, fmt.Errorf("logger can not be nil")
 	}
 
-	// Server
+	if conf.StoreDir == "" {
+		conf.StoreDir = "./data"
+	}
 	serverOpts = &server.Options{
 		ServerName: conf.ServerName,
 		Host:       "127.0.0.1",
@@ -47,7 +50,7 @@ func EmbeddedServer(
 		// JetStream
 		JetStreamDomain: "jet",
 		JetStream:       true,
-		StoreDir:        "./data",
+		StoreDir:        conf.StoreDir,
 		NoSigs:          true,
 	}
 	ns, err = server.NewServer(serverOpts)

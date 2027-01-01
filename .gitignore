@@ -1,5 +1,8 @@
 .env
 .creds
+.codex-attachments/
+/.instances/
+short-links.private.json
 /data
 node_modules
 

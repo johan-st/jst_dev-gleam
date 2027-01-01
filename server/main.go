@@ -182,13 +182,15 @@ func run(
 	// 	return fmt.Errorf("new blog: %w", err)
 	// }
 
-	// - ntfy
-	l.Debug("starting ntfy")
-	ntfySvc, err := ntfy.NewWithConfig(ctx, nc, lRoot.WithBreadcrumb("ntfy"), ntfy.DefaultNtfyServer, conf.NtfyToken)
-	if err != nil {
-		return startupFailure("ntfy", err)
+	// A bootstrapped local instance must not deliver real contact or game alerts.
+	if !conf.Flags.NatsEmbedded || getenv("NTFY_DISABLED") != "true" {
+		l.Debug("starting ntfy")
+		ntfySvc, err := ntfy.NewWithConfig(ctx, nc, lRoot.WithBreadcrumb("ntfy"), ntfy.DefaultNtfyServer, conf.NtfyToken)
+		if err != nil {
+			return startupFailure("ntfy", err)
+		}
+		core.Run(ctx, cleanShutdown, &ntfySvc)
 	}
-	core.Run(ctx, cleanShutdown, &ntfySvc)
 
 	// - who
 	l.Debug("starting who")

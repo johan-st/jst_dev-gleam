@@ -2,6 +2,62 @@
 title: Server README
 ---
 
+## Bootstrap a local instance
+
+Run these commands from the repository root in PowerShell 7.4 or newer. Install
+Go 1.26 with access to the private Scion module, Gleam, Erlang and Node. For
+the live import, use the NATS CLI with a context that can read the `article`
+and `url_short` buckets.
+
+```powershell
+./bootstrap.ps1 -SourceContext 'jst.dev web'
+./bootstrap.ps1 -Start
+```
+
+Open [the local site](http://127.0.0.1:18410) and sign in as `johan-st`. The
+first command prompts for a new administrator password. Use at least eight
+characters with a digit and a symbol. For automation, supply `JST_SEED_PASSWORD`
+through the process environment. No existing passwords or sessions are copied.
+
+The script reads Johan's articles and short links from NATS. It uses the first
+series article to identify his account and includes older articles signed
+`johan-st` that lack an owner. The new administrator owns the imported content.
+Publication dates, draft visibility, short codes, targets and active or suspended
+states are preserved. Visit counters start at zero. Opening a short link will
+still redirect to the original destination.
+
+### Without a source broker
+
+Run `./bootstrap.ps1` to seed the two published [articles](../preview/articles.json)
+and seven [series drafts](../articles/hnefatafl/series.json) from Git alone.
+The [two earlier versions](../articles/) are retained for reference. To include
+links, use a private file containing a JSON array, for example
+
+```json
+[{"shortCode":"example","targetUrl":"https://example.org/","isActive":true,"suspended":false}]
+```
+
+```powershell
+./bootstrap.ps1 -Name demo -Port 18411 -Username editor -LinksFile ./short-links.private.json
+./bootstrap.ps1 -Name demo -Start
+```
+
+Each name gets its own binary, embedded JetStream store and keys under
+`.instances/<name>/`. Setup refuses to overwrite an existing directory.
+Use `-Start` to reopen it. Stop with Ctrl+C. The local server listens on
+loopback with external notifications disabled. Keep the instance directory,
+its `.env`, the separate `scion-root.key` and any private link files out of
+version control. Back up any local changes you need before deleting an instance.
+
+### Verify a disposable instance
+
+With Chrome and `playwright-core` available, set `JST_SEED_PASSWORD` to the
+test password in a second shell. From the repository root, run
+`node jst_lustre/e2e/bootstrap.cjs 18411 editor 9 1` for the file example.
+The arguments are the port, username, total article count and link count.
+The check signs in, reloads the profile and checks each redirect without
+following it. It increments the local visit counters.
+
 ## Local access review
 
 Use [the isolated Scion review](access/README.md) to test roles, invitations

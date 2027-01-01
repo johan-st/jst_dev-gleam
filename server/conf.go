@@ -49,12 +49,12 @@ func loadConf(getenv func(string) string) (*GlobalConfig, error) {
 	flag.Parse()
 
 	envNatsJwt := getenv("NATS_JWT")
-	if envNatsJwt == "" {
+	if !natsEmbedded && envNatsJwt == "" {
 		log.Fatalf("missing env-var: NATS_JWT")
 	}
 
 	envNatsNkey := getenv("NATS_NKEY")
-	if envNatsNkey == "" {
+	if !natsEmbedded && envNatsNkey == "" {
 		log.Fatalf("missing env-var: NKEY")
 	}
 

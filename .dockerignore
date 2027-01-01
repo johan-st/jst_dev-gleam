@@ -1,6 +1,11 @@
 # flyctl launch added from .gitignore
 **/.env
 **/.creds
+**/.codex-attachments
+.instances
+**/short-links.private.json
+build
+articles
 data
 **/node_modules
 
