@@ -23,6 +23,11 @@ func TestGameBrowser(t *testing.T) {
 	runBrowser(t, "JST_GAME_E2E", "game_access.cjs")
 }
 
+// TestSessionBrowser checks session renewal, reload and explicit sign-out.
+func TestSessionBrowser(t *testing.T) {
+	runBrowser(t, "JST_GAME_E2E", "session.cjs")
+}
+
 func TestChatBrowser(t *testing.T) {
 	runBrowser(t, "JST_CHAT_E2E", "chat.cjs")
 }
