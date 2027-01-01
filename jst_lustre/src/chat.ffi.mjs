@@ -99,7 +99,7 @@ export function connect(id, token, receive, created) {
       window.addEventListener(event, pulse, {signal:view.controller.signal});
     }
   }
-  const retry = () => {
+  const retry = (reason = "") => {
     if (!active()) return;
     retries++;
     view.joined = false;
@@ -109,12 +109,13 @@ export function connect(id, token, receive, created) {
     view.timers.clear();
     for (const timer of view.typers.values()) clearTimeout(timer);
     view.typers.clear();
-    receive('{"kind":"offline"}');
+    receive(JSON.stringify({kind:"offline", reason}));
     view.retry = setTimeout(open, view.delay);
     view.delay = Math.min(8000, view.delay * 2);
   };
   async function open() {
     if (!active()) return;
+    let joining = false;
     try {
       await ensureVisitor(post, attempt, "chat");
       if (!active()) return;
@@ -123,8 +124,10 @@ export function connect(id, token, receive, created) {
           document.addEventListener("visibilitychange", open, {once:true,signal:view.controller.signal});
           return;
         }
+        joining = true;
         await post(encodeURIComponent(id) + "/join", {token}, attempt);
         if (!active()) return;
+        joining = false;
         token = "";
         history.replaceState(history.state, "", location.pathname + location.search);
       }
@@ -211,12 +214,20 @@ export function connect(id, token, receive, created) {
     } catch (error) {
       if (!active()) return;
       if ([400, 401, 403, 404, 405].includes(error.status)) {
+        let reason = "";
+        if (joining) {
+          // Only a fixed server code identifies an unusable invitation.
+          // Never display the response body or assume every 403 is an expired link.
+          const code = error.status === 403 ? (await error.json().catch(() => null))?.code : "";
+          if (!active()) return;
+          reason = code === "invalid_link" || error.status === 400 ? "invalid_link" : "join_denied";
+        }
         removeDraft(id);
         leave(id);
-        receive('{"kind":"denied"}');
+        receive(JSON.stringify({kind:"denied", reason}));
       } else {
         if (error.message !== "session busy") report("chat_admission_failed", attempt, start, retries, channel(id));
-        retry();
+        retry(joining ? "joining" : "");
       }
     }
   }
@@ -230,7 +241,8 @@ export function jump(seq) {
 }
 
 export function command(kind, text, id, target) {
-  const inbox = ["request", "members", "threads", "accept", "decline"].includes(kind);
+  // The room's "accept" command approves a transfer over its own socket.
+  const inbox = ["request", "members", "threads", "accept-invite", "decline-invite"].includes(kind);
   const view = connections.get(inbox ? "inbox" : "room");
   if (!view) return;
   if (kind === "typing") {
@@ -240,10 +252,15 @@ export function command(kind, text, id, target) {
     }
     return;
   }
-  if ((inbox && kind !== "request") || ["room-members", "invite", "retry-notification"].includes(kind)) {
+  if (inbox || ["room-members", "invite", "retry-notification"].includes(kind)) {
     const active = () => connections.get(inbox ? "inbox" : "room") === view;
     const run = async () => {
-      if (kind === "members" || kind === "room-members") {
+      if (kind === "request") {
+        if (view.request?.name !== text) view.request = { id, name:text };
+        const data = await post("request", view.request);
+        view.request = undefined;
+        if (active()) view.created(data.room_id, id);
+      } else if (kind === "members" || kind === "room-members") {
         const query = inbox ? "" : "?room=" + encodeURIComponent(view.id);
         const response = await fetch(api + "members" + query, {signal:AbortSignal.timeout(10000)});
         if (!response.ok) throw response;
@@ -255,31 +272,18 @@ export function command(kind, text, id, target) {
         if (active()) view.receive(JSON.stringify({kind:"ack", id}));
       } else if (kind === "threads") {
         const data = await post("threads", {id, keys:JSON.parse(text)});
-        if (active()) view.created(data.room_id,true,id);
+        if (active()) view.created(data.room_id, id);
       } else {
-        await post(encodeURIComponent(text) + "/" + kind, {});
+        const action = kind === "accept-invite" ? "accept" : "decline";
+        await post(encodeURIComponent(text) + "/" + action, {});
         if (!active()) return;
-        if (kind === "accept") view.created(text,true,id);
+        if (action === "accept") view.created(text, id);
         else view.receive(JSON.stringify({kind:"ack",id}));
       }
     };
     run().catch(err => {
       if (!active()) return;
-      const error = err.status === 429 ? "Please wait a minute and try again." :
-        err.status === 409 ? "This selection changed. Check your invitations or select people again." :
-        "Could not update chat. Please try again.";
-      view.receive(JSON.stringify({kind:"error",id,error}));
-    });
-    return;
-  }
-  if (kind === "request") {
-    if (view.request?.name !== text) view.request = { id, name:text };
-    post("request", view.request).then(data => {
-      view.request = undefined;
-      if (connections.get("inbox") === view) view.created(data.room_id, data.notified, id);
-    }).catch(err => {
-      const error = err.status === 429 ? "Too many chat requests. Try again in a minute." : "Could not request a chat. Please try again.";
-      if (connections.get("inbox") === view) view.receive(JSON.stringify({kind:"error",id,error}));
+      view.receive(JSON.stringify({kind:"request_error", action:kind, id, status:err.status ?? 0}));
     });
     return;
   }
@@ -331,16 +335,14 @@ export function focusComposer(room, latest) {
 export async function upload(room, id, file, done) {
   const view = connections.get("room");
   if (view?.id !== room) return;
-  let error = "Could not send this file. Please retry.";
+  let status = 0;
   try {
     const query = new URLSearchParams({id, name:file.name});
     const response = await fetch(api + encodeURIComponent(room) + "/file?" + query, {
       method:"POST", headers:{"Content-Type":"application/octet-stream"},
       body:file, signal:AbortSignal.any([view.controller.signal,AbortSignal.timeout(15000)])
     });
-    if (response.ok) error = "";
-    if (response.status === 400) error = "Use a JPEG, PNG, PDF or text file. Images must fit within 4096 × 4096.";
-    if (response.status === 429) error = "Wait 30 seconds before sending another file.";
-  } catch { /* Leave the selection available for retry. */ }
-  if (connections.get("room") === view) done(error);
+    status = response.status;
+  } catch { /* No response. Retrying uses the same message ID. */ }
+  if (connections.get("room") === view) done(status);
 }

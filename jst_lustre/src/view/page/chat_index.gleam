@@ -129,16 +129,23 @@ fn text_composer(m: chat.Model) -> Element(chat.Msg) {
           },
         ])
     },
-    case bytes > limit {
-      True ->
+    case bytes > limit, chat.outbox_full(m) {
+      False, False -> element.none()
+      too_long, _ ->
         html.div(
           [
             attr.role("alert"),
             attr.class("absolute bottom-full inset-x-0 bg-zinc-900 p-1"),
           ],
-          [ui.help_text("Please shorten your entry.")],
+          [
+            ui.help_text(case too_long, m.room {
+              True, "" -> "Use a shorter name or leave it blank."
+              True, _ -> "Shorten your message to 4096 bytes or less."
+              False, _ ->
+                "Wait for messages to send, or retry or discard an unconfirmed message."
+            }),
+          ],
         )
-      False -> element.none()
     },
   ])
 }
@@ -146,13 +153,37 @@ fn text_composer(m: chat.Model) -> Element(chat.Msg) {
 /// Feedback shared by both chat routes.
 pub fn feedback(m: chat.Model) -> Element(chat.Msg) {
   case m.status, m.error {
-    chat.Loading, _ -> ui.loading_state("Opening chat", None, ui.ColorTeal)
-    chat.Offline, _ ->
-      ui.notice("Connection lost. Reconnecting…", ui.ColorOrange, False, None)
-    chat.Denied, _ ->
-      ui.notice("This chat is unavailable.", ui.ColorRed, False, None)
+    chat.Loading, "" -> ui.loading_state("Opening chat", None, ui.ColorTeal)
+    chat.Offline, error ->
+      html.div([attr.role("status")], [
+        ui.notice(
+          case error {
+            "" -> "Connection lost. Reconnecting…"
+            _ -> error
+          },
+          ui.ColorOrange,
+          False,
+          None,
+        ),
+      ])
+    chat.Denied, error ->
+      html.div([attr.role("alert")], [
+        ui.notice(
+          case error, m.room {
+            "", "" -> "Chat isn’t available for this account."
+            "", _ -> "This chat is unavailable."
+            message, _ -> message
+          },
+          ui.ColorRed,
+          False,
+          None,
+        ),
+      ])
     _, "" -> element.none()
-    _, error -> ui.notice(error, ui.ColorOrange, False, None)
+    _, error ->
+      html.div([attr.role("alert")], [
+        ui.notice(error, ui.ColorOrange, False, None),
+      ])
   }
 }
 
@@ -198,7 +229,7 @@ pub fn picker(m: chat.Model) -> Element(chat.Msg) {
       [] if m.pending != "" ->
         ui.loading_state("Loading people", None, ui.ColorTeal)
       [] if m.error != "" ->
-        ui.quiet_action("Retry", "Reload people", chat.NewChat)
+        ui.quiet_action("Reload people", "Reload people", chat.NewChat)
       [] -> ui.help_text("No public accounts are available.")
       _ ->
         html.div([attr.class("grid gap-2 min-w-0")], [

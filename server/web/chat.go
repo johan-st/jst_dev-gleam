@@ -817,6 +817,49 @@ func (s *chatSession) denied() bool {
 	return false
 }
 
+// Describe the attempted action without exposing storage errors or why a
+// particular message or participant is unavailable.
+func chatActionError(kind string, err error) string {
+	if errors.Is(err, api.ErrConflict) {
+		return "The chat changed. Check the latest updates and try again."
+	}
+	switch kind {
+	case "send":
+		if errors.Is(err, api.ErrInvalid) {
+			return "Enter a message of up to 4096 bytes."
+		}
+		return "Could not confirm delivery. Check the chat before choosing Retry."
+	case "edit":
+		if errors.Is(err, api.ErrInvalid) {
+			return "Enter different text of up to 4096 bytes to save your edit."
+		}
+		return "Could not save your edit. Check that your message is still available to edit."
+	case "delete":
+		return "Could not delete this message. You can only delete your own messages in an open chat."
+	case "react":
+		if errors.Is(err, api.ErrInvalid) {
+			return "Choose a reaction from the message menu."
+		}
+		return "Could not update your reaction. Check that the message is still available and try again."
+	case "respond":
+		return "Could not join this chat. Check your chat list and try again."
+	case "close":
+		return "Could not close this chat. If it is still open, try again."
+	case "reopen":
+		return "Could not reopen this chat. Check your chat list and try again."
+	case "transfer", "accept", "cancel":
+		return "Could not update the transfer. Check the latest transfer request and try again."
+	case "mute", "unmute":
+		return "Could not change notifications for this chat. Try again in a moment."
+	case "archive", "restore":
+		return "Could not move this chat. Check your chat list and try again."
+	case "block", "unblock":
+		return "Could not update the block. Check the chat options and try again."
+	default:
+		return "Could not save your changes. Try again in a moment."
+	}
+}
+
 func (s *chatSession) command(c chatCommand) bool {
 	ctx, cancel := context.WithTimeout(s.r.Context(), 5*time.Second)
 	defer cancel()
@@ -827,7 +870,7 @@ func (s *chatSession) command(c chatCommand) bool {
 		}
 	default:
 		if !s.allowed(s.r, "send") {
-			return s.write(chatFrame{Kind: "error", ID: c.ID, Error: "Sending too fast. Wait a few seconds and retry."})
+			return s.write(chatFrame{Kind: "error", ID: c.ID, Error: "Too many requests at once. Wait a few seconds and try again."})
 		}
 	}
 	if c.Kind == "read" && s.room != "" && s.game == "" {
@@ -887,12 +930,12 @@ func (s *chatSession) command(c chatCommand) bool {
 	}
 	if err != nil {
 		if errors.Is(err, api.ErrReply) {
-			return s.write(chatFrame{Kind: "error", ID: c.ID, Target: c.Target, Error: "The original message is unavailable."})
+			return s.write(chatFrame{Kind: "error", ID: c.ID, Target: c.Target, Error: "The original message is unavailable. Send your reply as a new message."})
 		}
 		if errors.Is(err, api.ErrDenied) || errors.Is(err, rights.ErrDenied) {
 			return s.denied()
 		}
-		return s.write(chatFrame{Kind: "error", ID: c.ID, Error: "Unable to save. Check the conversation and retry."})
+		return s.write(chatFrame{Kind: "error", ID: c.ID, Error: chatActionError(c.Kind, err)})
 	}
 	return s.write(chatFrame{Kind: "ack", ID: c.ID})
 }
@@ -1120,7 +1163,7 @@ func (s *chatSession) change(ctx context.Context, c chatCommand) bool {
 			posts, _ := r.HistoryWindow().Since(0, time.Now())
 			limit := chatPageThrough(posts, c.Target)
 			if limit == 0 {
-				return s.write(chatFrame{Kind: "error", ID: c.ID, Target: c.Target, Error: "The original message is unavailable."})
+				return s.write(chatFrame{Kind: "error", ID: c.ID, Target: c.Target, Error: "The original message is unavailable. It may have expired or been removed."})
 			}
 			s.limit = max(s.limit, limit)
 		}
@@ -1131,7 +1174,7 @@ func (s *chatSession) change(ctx context.Context, c chatCommand) bool {
 	} else {
 		seq, _ := strconv.ParseUint(c.Target, 10, 64)
 		if err := s.store.Change(ctx, s.room, s.user, c.Kind, seq, c.ID, c.Text); err != nil {
-			return s.write(chatFrame{Kind: "error", ID: c.ID, Error: "Could not change this conversation. Check its current state."})
+			return s.write(chatFrame{Kind: "error", ID: c.ID, Error: chatActionError(c.Kind, err)})
 		}
 	}
 	return s.write(chatFrame{Kind: "ack", ID: c.ID})
@@ -1154,7 +1197,7 @@ func (b chatBoundary) notifyReply(room, id string, recipients []string) {
 func (s *chatSession) history(r api.State, c chatCommand) bool {
 	seq, _ := strconv.ParseUint(c.Target, 10, 64)
 	p, ok := r.FindVisible(seq)
-	unavailable := chatFrame{Kind: "error", ID: c.ID, Error: "Edit history is unavailable."}
+	unavailable := chatFrame{Kind: "error", ID: c.ID, Error: "No edit history is available. The message may have expired or been removed."}
 	if !ok || p.Previous == nil {
 		return s.write(unavailable)
 	}

@@ -50,8 +50,17 @@ func TestContactRequiresAccountAndLink(t *testing.T) {
 	}
 	url := chatPath + room + "/join"
 	body := `{"token":"` + token + `"}`
-	request("POST", url, guest, body, 403)
-	request("POST", url, account, `{"token":"wrong"}`, 403)
+	if strings.Contains(request("POST", url, guest, body, 403).Body.String(), "invalid_link") {
+		t.Fatal("signed-out request classified as an expired invitation")
+	}
+	invalidLink := func(path, data string) {
+		t.Helper()
+		if request("POST", path, account, data, 403).Body.String() != `{"code":"invalid_link"}` {
+			t.Fatal("expected a uniform, private invalid-link response")
+		}
+	}
+	invalidLink(url, `{"token":"wrong"}`)
+	invalidLink(chatPath+uuid.NewString()+"/join", body)
 	request("POST", url, account, body, 204)
 	request("POST", url, account, body, 204)
 	store, err := convo.Open(t.Context(), site.nc)
@@ -63,6 +72,10 @@ func TestContactRequiresAccountAndLink(t *testing.T) {
 		t.Fatal("bad admission", err)
 	}
 	request("POST", chatPath+room+"/leave", account, "{}", 204)
+	if err := store.Close(t.Context(), room, state.Members[0]); err != nil {
+		t.Fatal(err)
+	}
+	invalidLink(url, body)
 }
 
 func TestChatPrivateMemberInvitation(t *testing.T) {

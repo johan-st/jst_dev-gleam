@@ -3,6 +3,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -28,6 +29,8 @@ var (
 	ErrInvalid  = errors.New("invalid chat command")
 	ErrTooSoon  = errors.New("please wait before retrying notification")
 	ErrReply    = errors.New("reply target is unavailable")
+	// ErrJoinRestricted indicates that a valid link cannot admit this account.
+	ErrJoinRestricted = fmt.Errorf("cannot admit participant: %w", ErrDenied)
 )
 
 // Room is a complete .meta event. An empty Kind denotes the original two-seat format.

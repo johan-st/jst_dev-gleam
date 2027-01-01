@@ -142,7 +142,7 @@ func (s *Store) JoinContact(ctx context.Context, id, user, name, hash string) er
 			return errAlreadyJoined
 		}
 		if !s.canJoin(ctx, *r, user) {
-			return api.ErrDenied
+			return api.ErrJoinRestricted
 		}
 		addMember(r, user, name)
 		return nil

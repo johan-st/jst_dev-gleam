@@ -19,6 +19,56 @@ pub fn room_ready_before_first_message_test() {
   m |> chat.can_submit |> should.be_false
 }
 
+pub fn link_errors_are_private_and_recoverable_test() {
+  let m = chat.init("a") |> chat.receive(ready) |> chat.receive(reply)
+  let expired =
+    chat.receive(m, "{\"kind\":\"denied\",\"reason\":\"invalid_link\"}")
+  expired.status |> should.equal(chat.Denied)
+  expired.rooms |> should.equal([])
+  expired.posts |> should.equal([])
+  expired.error
+  |> should.equal("This chat request has ended or the invitation has expired.")
+  let restricted =
+    chat.receive(m, "{\"kind\":\"denied\",\"reason\":\"join_denied\"}")
+  string.contains(restricted.error, "account") |> should.be_true
+  let retrying =
+    chat.receive(m, "{\"kind\":\"offline\",\"reason\":\"joining\"}")
+  string.contains(retrying.error, "Retrying") |> should.be_true
+  chat.receive(retrying, ready).error |> should.equal("")
+  chat.receive(expired, ready).error |> should.equal("")
+}
+
+pub fn request_failures_stay_with_the_pending_action_test() {
+  let m =
+    chat.Model(
+      ..chat.init(""),
+      status: chat.Online,
+      pending: "active",
+      draft: "Lee",
+    )
+  let error =
+    "{\"kind\":\"request_error\",\"action\":\"request\",\"status\":503,\"id\":\"active\"}"
+  let failed = chat.receive(m, error)
+  failed.draft |> should.equal("Lee")
+  failed.pending |> should.equal("")
+  string.contains(failed.error, "Check All chats") |> should.be_true
+  let next = chat.Model(..m, pending: "new")
+  chat.receive(next, error) |> should.equal(next)
+  let invite =
+    chat.receive(
+      m,
+      "{\"kind\":\"request_error\",\"action\":\"accept-invite\",\"status\":409,\"id\":\"active\"}",
+    )
+  string.contains(invite.error, "invitation is no longer available")
+  |> should.be_true
+  let retry =
+    chat.receive(
+      m,
+      "{\"kind\":\"request_error\",\"action\":\"retry-notification\",\"status\":409,\"id\":\"active\"}",
+    )
+  string.contains(retry.error, "notifying") |> should.be_true
+}
+
 pub fn retry_and_privacy_test() {
   let m = chat.init("a") |> chat.receive(ready)
   let #(m, _) = chat.update(m, chat.Changed("Hello"))
@@ -277,7 +327,7 @@ pub fn attachment_callbacks_follow_the_active_selection_test() {
   let m = chat.receive(m, reply)
   let #(next, _) = chat.update(m, chat.CancelFile)
   next |> should.equal(m)
-  let #(m, _) = chat.update(m, chat.Uploaded(second.id, ""))
+  let #(m, _) = chat.update(m, chat.Uploaded(second.id, 204))
   m.attachment |> should.equal(chat.Empty)
   m.draft |> should.equal("Keep typing")
   let #(m, _) =
@@ -287,6 +337,21 @@ pub fn attachment_callbacks_follow_the_active_selection_test() {
   let #(denied, _) = chat.update(m, chat.Frame("{\"kind\":\"denied\"}"))
   denied.attachment |> should.equal(chat.Empty)
   denied.draft |> should.equal("")
+}
+
+pub fn rejected_upload_requires_a_new_selection_and_keeps_the_draft_test() {
+  let m = chat.init("a") |> chat.receive(ready)
+  let #(m, _) = chat.update(m, chat.Changed("Keep this"))
+  let #(m, _) = chat.update(m, chat.Pick(dynamic.from("file"), "text.txt", 5))
+  let assert chat.Chosen(file) = m.attachment
+  let #(m, _) = chat.update(m, chat.Upload)
+  let #(m, _) = chat.update(m, chat.Uploaded(file.id, 400))
+  let assert chat.Chosen(chat.Selection(state: chat.Rejected(_), ..)) =
+    m.attachment
+  let #(next, _) = chat.update(m, chat.Upload)
+  next |> should.equal(m)
+  let #(m, _) = chat.update(m, chat.CancelFile)
+  m.draft |> should.equal("Keep this")
 }
 
 pub fn resized_image_preview_and_retry_use_the_same_prepared_file_test() {
@@ -311,11 +376,11 @@ pub fn resized_image_preview_and_retry_use_the_same_prepared_file_test() {
   let html = chat_room.thread(m) |> element.to_string
   string.contains(html, "Resized · 2.0 MiB → 400 KiB") |> should.be_true
   let #(m, _) = chat.update(m, chat.Upload)
-  let #(m, _) = chat.update(m, chat.Uploaded(input.id, "Failed"))
+  let #(m, _) = chat.update(m, chat.Uploaded(input.id, 0))
   let #(m, _) = chat.update(m, chat.Upload)
   m.attachment
   |> should.equal(chat.Chosen(chat.Selection(..prepared, state: chat.Uploading)))
-  let #(m, _) = chat.update(m, chat.Uploaded(input.id, ""))
+  let #(m, _) = chat.update(m, chat.Uploaded(input.id, 204))
   m.attachment |> should.equal(chat.Empty)
   m.draft |> should.equal("Before choosing a photo")
 }

@@ -66,7 +66,7 @@ func TestContactConcurrentMembership(t *testing.T) {
 		t.Fatal("request retry", err)
 	}
 	for _, user := range []string{"guest-other", ""} {
-		if err := s.JoinContact(ctx, id, user, "Guest", "secret"); !errors.Is(err, api.ErrDenied) {
+		if err := s.JoinContact(ctx, id, user, "Guest", "secret"); !errors.Is(err, api.ErrDenied) || !errors.Is(err, api.ErrJoinRestricted) {
 			t.Fatal("guest responder")
 		}
 	}

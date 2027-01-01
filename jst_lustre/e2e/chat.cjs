@@ -242,6 +242,21 @@ async function run(browser) {
   await picker.setInputFiles(notes);
   await button(guest,"Cancel attachment").tap();
   assert.equal(await field(guest).inputValue(),"preserve this draft");
+  const uploadURL = /\/api\/chat\/[^/]+\/file\?/;
+  for (const [status,message] of [
+    [400,"Choose a JPEG, PNG, PDF or plain text file with a short name."],
+    [413,"This file is too large. Choose a file up to 512 KiB."],
+    [403,"You can’t send files in this chat. Cancel to return to your draft."],
+  ]) {
+    await guest.route(uploadURL,route => route.fulfill({status,body:"Internal detail"}),{times:1});
+    await picker.setInputFiles(notes);
+    await button(guest,"Send file").click();
+    await visible(prepared,message);
+    assert.equal(await prepared.getByRole("alert").textContent(),message);
+    assert.equal(await button(prepared,"Retry").count(),0);
+    await prepared.press("Escape");
+    assert.equal(await field(guest).inputValue(),"preserve this draft");
+  }
   await picker.setInputFiles(notes);
   await prepared.waitFor();
   assert.equal(await field(guest).count(),0);
@@ -249,23 +264,25 @@ async function run(browser) {
   const uploads = [];
   let release;
   const gate = new Promise(resolve => { release = resolve; });
-  const uploadURL = /\/api\/chat\/[^/]+\/file\?/;
   await guest.route(uploadURL,async route => {
     uploads.push(new URL(route.request().url()).searchParams.get("id"));
-    if (uploads.length === 1) return route.fulfill({status:503,body:"Unavailable"});
+    if (uploads.length === 1) return route.fulfill({status:429,body:"Slow down"});
+    if (uploads.length === 2) return route.fulfill({status:503,body:"Unavailable"});
     await gate;
     return route.continue();
   });
   await button(guest,"Send file").click();
-  await visible(guest,"Could not send this file. Please retry.");
+  await visible(prepared,"Too many uploads. Wait 30 seconds and try again.");
+  await button(guest,"Retry").press("Enter");
+  await visible(prepared,"Couldn’t send the file. Try again.");
   await button(guest,"Retry").press("Enter");
   await visible(guest,"Sending…");
   await prepared.press("Escape");
   assert.equal(await field(guest).count(),0);
   release();
   await visible(host,"Download");
-  assert.equal(uploads.length,2);
-  assert.ok(uploads[0] && uploads[0]===uploads[1]);
+  assert.equal(uploads.length,3);
+  assert.ok(uploads[0] && uploads.every(id => id === uploads[0]));
   await guest.unroute(uploadURL);
   assert.equal(await field(guest).inputValue(),"preserve this draft");
   await field(guest).clear();

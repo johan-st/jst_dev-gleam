@@ -6,7 +6,10 @@
   The requester can send immediately. One notification goes to the `jst`
   topic. Its link lets signed-in participants join and read retained history.
   The plain room URL alone grants no access. Closing invalidates the link,
-  including if the requester later reopens the conversation. Reopening with
+  including if the requester later reopens the conversation. After sign-in,
+  a closed request, a replaced link and an invalid invitation show the same
+  message. Open the newest notification to join a reopened chat. Account
+  restrictions and temporary connection failures are shown separately. Reopening with
   no responders requires a new notification. If publishing is unconfirmed,
   use **Retry notification** to send a fresh link in the same room. The old
   link stops working. A successful publish does not guarantee a device read.

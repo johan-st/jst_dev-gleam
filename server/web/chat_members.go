@@ -50,6 +50,12 @@ func (b chatBoundary) membership(w http.ResponseWriter, r *http.Request) {
 		name, err = b.Users.Username(ctx, user)
 		if err == nil {
 			err = b.store.JoinContact(ctx, id, user, name, digest(input.Token))
+			// A wrong link, a revoked one and a nonexistent room look identical.
+			// Account and capacity restrictions retain the generic denial below.
+			if errors.Is(err, api.ErrDenied) && !errors.Is(err, api.ErrJoinRestricted) {
+				respJson(w, map[string]string{"code": "invalid_link"}, http.StatusForbidden)
+				return
+			}
 		}
 	case "accept", "decline":
 		err = b.store.Answer(ctx, id, user, kind == "accept")

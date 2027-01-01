@@ -75,6 +75,21 @@ pub fn send_test(
   |> http.send(http.expect_text(msg))
 }
 
+/// Contact failures leave the draft intact. Never show raw service responses.
+pub fn contact_error(error: http.HttpError) -> String {
+  case error {
+    http.Unauthorized -> "Sign in again before sending your message."
+    http.OtherError(403, _) -> "This account can’t send one-way messages."
+    http.OtherError(429, _) ->
+      "Please wait a minute before sending another message."
+    http.OtherError(503, _) ->
+      "The inbox is unavailable right now. Try again later."
+    http.NetworkError ->
+      "Couldn’t confirm delivery. Check your connection before trying again."
+    _ -> "Couldn’t confirm delivery. Your message is still here."
+  }
+}
+
 pub fn create_notification_request(message: String) -> NotificationRequest {
   NotificationRequest(message: message)
 }

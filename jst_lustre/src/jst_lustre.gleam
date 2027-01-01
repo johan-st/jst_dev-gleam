@@ -859,10 +859,11 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       }
     }
     AuthRefreshResponse(Error(_)) -> #(model, effect.none())
-    InboxMsg(chat.Requested(_, _, operation))
-      if model.inbox.pending != operation
-    -> #(model, effect.none())
-    InboxMsg(chat.Requested(_, _, _))
+    InboxMsg(chat.Requested(_, operation)) if model.inbox.pending != operation -> #(
+      model,
+      effect.none(),
+    )
+    InboxMsg(chat.Requested(_, _))
       if model.route != routes.Chat && model.route != routes.Notifications
     -> #(
       Model(
@@ -875,12 +876,9 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       ),
       effect.none(),
     )
-    InboxMsg(chat.Requested(id, notified, _)) -> {
-      let warning = case notified {
-        True -> ""
-        False -> "Chat opened. The notification could not be confirmed."
-      }
-      let next = chat.Model(..chat.init(id), error: warning)
+    InboxMsg(chat.Requested(id, _)) -> {
+      // The authorized room shows the current delivery state and retry action.
+      let next = chat.init(id)
       #(
         Model(
           ..model,
@@ -1291,9 +1289,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             Model(
               ..model,
               notification_sending: False,
-              notice: SaveFailed(
-                "Couldn’t send the message. " <> error_string.http_error(err),
-              ),
+              notice: SaveFailed(notification.contact_error(err)),
             ),
             effect.none(),
           )
@@ -5406,6 +5402,16 @@ fn view_notifications(model: Model) -> List(Element(Msg)) {
   let chat =
     html.div([attr.class("grid gap-3 pt-1")], [
       element.map(chat_index.feedback(model.inbox), InboxMsg),
+      case model.inbox.error != "" && model.inbox.status == chat.Online {
+        True ->
+          ui.button_link(
+            "All chats",
+            routes.to_string(routes.Chat),
+            ui.ColorNeutral,
+            False,
+          )
+        False -> element.none()
+      },
       case model.inbox.can_request {
         True ->
           html.div([attr.class("grid gap-3")], [

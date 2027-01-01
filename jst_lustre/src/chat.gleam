@@ -216,7 +216,7 @@ pub type Msg {
   Inspected(Selection)
   CancelFile
   Upload
-  Uploaded(String, String)
+  Uploaded(String, Int)
   ShowArchived
   Search(String)
   Select(String)
@@ -241,7 +241,7 @@ pub type Msg {
   CancelClose
   Close
   Report(String)
-  Requested(String, Bool, String)
+  Requested(String, String)
   Leave
   Left(String, Bool)
 }
@@ -251,7 +251,7 @@ fn connect(
   id: String,
   token: String,
   receive: fn(String) -> Nil,
-  created: fn(String, Bool, String) -> Nil,
+  created: fn(String, String) -> Nil,
 ) -> Nil
 
 @external(javascript, "./chat.ffi.mjs", "leave")
@@ -281,12 +281,7 @@ fn focus_actions(room: String, seq: String, open: Bool) -> Nil
 fn focus_composer(room: String, latest: Bool) -> Nil
 
 @external(javascript, "./chat.ffi.mjs", "upload")
-fn upload(
-  room: String,
-  id: String,
-  file: Dynamic,
-  done: fn(String) -> Nil,
-) -> Nil
+fn upload(room: String, id: String, file: Dynamic, done: fn(Int) -> Nil) -> Nil
 
 @external(javascript, "./chat.ffi.mjs", "jump")
 fn jump(seq: String) -> Nil
@@ -374,12 +369,9 @@ pub fn start(room: String) -> Effect(Msg) {
 /// Redeem an invitation only after the site has established an account.
 pub fn open_room(room: String, token: String) -> Effect(Msg) {
   effect.from(fn(dispatch) {
-    connect(
-      room,
-      token,
-      fn(raw) { dispatch(Frame(raw)) },
-      fn(id, ok, operation) { dispatch(Requested(id, ok, operation)) },
-    )
+    connect(room, token, fn(raw) { dispatch(Frame(raw)) }, fn(id, operation) {
+      dispatch(Requested(id, operation))
+    })
   })
 }
 
@@ -591,6 +583,42 @@ pub fn reset_picker(m: Model) -> Model {
   Model(..m, picker: "", members: [], selected_members: [], filter: "")
 }
 
+fn request_error(action: String, status: Int) -> String {
+  case action, status {
+    _, 401 -> "Sign in again to continue."
+    "accept-invite", _ | "decline-invite", _
+      if status == 403 || status == 404 || status == 409
+    -> "This invitation is no longer available. Check All chats for updates."
+    "accept-invite", 429 | "decline-invite", 429 ->
+      "Please wait a moment before responding to another invitation."
+    _, 429 -> "Please wait a minute and try again."
+    "request", 400 -> "Use a shorter name or leave it blank."
+    "request", 403 -> "This account can’t start a guest chat."
+    "request", _ ->
+      "Couldn’t confirm the request. Check All chats before trying again."
+    "members", 403 | "room-members", 403 ->
+      "You can’t invite people with this account."
+    "members", _ | "room-members", _ ->
+      "Couldn’t load the list of people. Try again."
+    "threads", _ | "invite", _ if status == 400 || status == 409 ->
+      "The list of available people changed. Reload the list and choose again."
+    "threads", 403 | "invite", 403 ->
+      "You can’t send invitations with this account."
+    "threads", _ ->
+      "Couldn’t confirm the new chat. Check All chats before trying again."
+    "invite", _ ->
+      "Couldn’t confirm the invitation. Check the participant list before trying again."
+    "accept-invite", _ ->
+      "Couldn’t confirm that you joined. Check All chats before trying again."
+    "decline-invite", _ -> "Couldn’t decline the invitation. Try again."
+    "retry-notification", 403 | "retry-notification", 409 ->
+      "The chat changed. Check whether someone has joined before notifying again."
+    "retry-notification", _ ->
+      "Couldn’t confirm the notification. Check the chat before retrying."
+    _, _ -> "Couldn’t complete that action. Try again."
+  }
+}
+
 fn reduce(m: Model) -> Decoder(Model) {
   use kind <- decode.field("kind", decode.string)
   use cutoff <- decode.optional_field("cutoff", 0, decode.int)
@@ -618,6 +646,24 @@ fn reduce(m: Model) -> Decoder(Model) {
     False -> m
   }
   case kind {
+    "request_error" -> {
+      use id <- decode.field("id", decode.string)
+      use action <- decode.field("action", decode.string)
+      use status <- decode.field("status", decode.int)
+      case m.pending == id && id != "" {
+        False -> decode.success(m)
+        True -> {
+          let next = case action {
+            "invite" | "threads" if status == 400 || status == 409 ->
+              Model(..m, members: [], selected_members: [], filter: "")
+            _ -> m
+          }
+          decode.success(
+            Model(..next, pending: "", error: request_error(action, status)),
+          )
+        }
+      }
+    }
     "members" -> {
       use id <- decode.field("id", decode.string)
       use members <- decode.field("members", decode.list(member_decoder()))
@@ -708,6 +754,10 @@ fn reduce(m: Model) -> Decoder(Model) {
         Model(
           ..m,
           status: Online,
+          error: case m.status {
+            Offline | Loading | Denied -> ""
+            Online -> m.error
+          },
           initialized: True,
           draft: case restore {
             True -> saved
@@ -776,18 +826,34 @@ fn reduce(m: Model) -> Decoder(Model) {
         }),
       )
     }
-    "offline" ->
+    "offline" -> {
+      use reason <- decode.optional_field("reason", "", decode.string)
       decode.success(
         Model(
           ..m,
           status: Offline,
+          error: case reason {
+            "joining" -> "Couldn’t join the chat. Retrying…"
+            _ -> ""
+          },
           presence: "",
           pending: "",
           typers: [],
           outbox: save_draft(m).outbox,
         ),
       )
-    "denied" -> decode.success(Model(..init(m.room), status: Denied))
+    }
+    "denied" -> {
+      use reason <- decode.optional_field("reason", "", decode.string)
+      let error = case reason {
+        "invalid_link" ->
+          "This chat request has ended or the invitation has expired."
+        "join_denied" ->
+          "Couldn’t join this chat. The room may be full or this account may not have access."
+        _ -> ""
+      }
+      decode.success(Model(..init(m.room), status: Denied, error:))
+    }
     "error" -> {
       use error <- decode.field("error", decode.string)
       use id <- decode.optional_field("id", "", decode.string)
@@ -887,13 +953,22 @@ pub fn receive(m: Model, raw: String) -> Model {
         True -> m
         False -> reconcile(next)
       }
-    Error(_) -> Model(..m, error: "Unable to read a chat update.")
+    Error(_) ->
+      Model(
+        ..m,
+        error: "Couldn’t load a chat update. Refresh the page to try again.",
+      )
   }
 }
 
 /// The game panel is the sole source of truth for whether the chat is visible.
 pub fn mark_read(m: Model) -> Model {
   Model(..m, unread: 0)
+}
+
+/// Stop accepting more messages until an earlier send succeeds or is discarded.
+pub fn outbox_full(m: Model) -> Bool {
+  list.length(m.outbox) >= 20
 }
 
 /// Allow Enter and the shared submit button under identical conditions.
@@ -906,7 +981,7 @@ pub fn can_submit(m: Model) -> Bool {
       && m.attachment == Empty
       && !m.editing
       && string.byte_size(text) <= 4096
-      && list.length(m.outbox) < 20
+      && !outbox_full(m)
   }
   allowed
   && m.status == Online
@@ -924,6 +999,28 @@ fn composer_focus(room: String, latest: Bool) -> Effect(Msg) {
 
 const file_limit = 524_288
 
+const file_too_large = "This file is too large. Choose a file up to 512 KiB."
+
+fn upload_failure(status: Int) -> FileState {
+  case status {
+    400 | 415 ->
+      Rejected("Choose a JPEG, PNG, PDF or plain text file with a short name.")
+    401 | 403 | 404 ->
+      Rejected(
+        "You can’t send files in this chat. Cancel to return to your draft.",
+      )
+    413 -> Rejected(file_too_large)
+    409 ->
+      UploadFailed("Couldn’t post the file. Check the chat before retrying.")
+    429 -> UploadFailed("Too many uploads. Wait 30 seconds and try again.")
+    0 ->
+      UploadFailed(
+        "Couldn’t confirm the upload. Check your connection and try again.",
+      )
+    _ -> UploadFailed("Couldn’t send the file. Try again.")
+  }
+}
+
 // Keep file work separate from the text draft. Every callback is scoped to
 // this selection, including when someone cancels and picks another image.
 fn pick(
@@ -936,8 +1033,7 @@ fn pick(
   let state = case size, ext {
     0, _ -> Rejected("This file is empty. Choose another file.")
     _, Ok("png") | _, Ok("jpg") | _, Ok("jpeg") -> Inspecting
-    n, _ if n > file_limit ->
-      Rejected("This file is too large. Choose a file up to 512 KiB.")
+    n, _ if n > file_limit -> Rejected(file_too_large)
     _, Ok("txt") | _, Ok("pdf") -> FileReady
     _, _ -> Rejected("Choose a JPEG, PNG, PDF or text file.")
   }
@@ -1127,8 +1223,8 @@ fn update_message(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           Model(..m, pending: room, error: ""),
           send(
             case accept {
-              True -> "accept"
-              False -> "decline"
+              True -> "accept-invite"
+              False -> "decline-invite"
             },
             room,
             room,
@@ -1196,8 +1292,8 @@ fn update_message(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                 error: "",
               ),
               effect.from(fn(dispatch) {
-                upload(m.room, s.id, s.file, fn(err) {
-                  dispatch(Uploaded(s.id, err))
+                upload(m.room, s.id, s.file, fn(status) {
+                  dispatch(Uploaded(s.id, status))
                 })
               }),
             )
@@ -1205,18 +1301,20 @@ fn update_message(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           }
         _, _, _ -> #(m, effect.none())
       }
-    Uploaded(id, error) ->
+    Uploaded(id, status) ->
       case m.attachment {
         Chosen(s) if s.id == id && s.state == Uploading ->
-          case error {
-            "" -> #(
+          case status {
+            204 -> #(
               Model(..m, attachment: Empty, options: False, search: ""),
               composer_focus(m.room, True),
             )
             _ -> #(
               Model(
                 ..m,
-                attachment: Chosen(Selection(..s, state: UploadFailed(error))),
+                attachment: Chosen(
+                  Selection(..s, state: upload_failure(status)),
+                ),
               ),
               composer_focus(m.room, False),
             )
@@ -1341,7 +1439,7 @@ fn update_message(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         True -> #(
           Model(..m, copied: ok, error: case ok {
             True -> ""
-            False -> "Unable to copy the message."
+            False -> "Couldn’t copy the message. Select the text and copy it manually."
           }),
           effect.none(),
         )
@@ -1452,7 +1550,7 @@ fn update_message(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         }
         False -> #(m, effect.none())
       }
-    Report(_) | Requested(_, _, _) -> #(m, effect.none())
+    Report(_) | Requested(_, _) -> #(m, effect.none())
   }
 }
 

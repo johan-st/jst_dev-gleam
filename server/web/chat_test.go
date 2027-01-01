@@ -321,11 +321,26 @@ func TestChatPages(t *testing.T) {
 	if !update.Reset || len(update.Messages) != api.Window+1 || !reflect.DeepEqual(update.Messages[0], want) {
 		t.Fatal("expected a tombstone in the original position", update.Messages)
 	}
-	if err = socket.WriteJSON(chatCommand{Kind: "history", Target: first.Seq, ID: uuid.NewString()}); err != nil {
-		t.Fatal(err)
-	}
-	if result := chatRead(t, socket, "error"); len(result.Versions) != 0 {
-		t.Fatal("deleted post exposed prior versions")
+	// A stale action on the deleted message must not disclose its content
+	// or revisions. Also check invalid input on a message still in the chat.
+	current := page.Messages[1]
+	for _, tc := range []struct{ kind, target, text, hint string }{
+		{"history", first.Seq, "", "edit history"},
+		{"edit", first.Seq, "new text", "save your edit"},
+		{"delete", first.Seq, "", "delete your own messages"},
+		{"react", first.Seq, "👍", "update your reaction"},
+		{"edit", current.Seq, current.Text, "different text"},
+		{"react", current.Seq, "unsupported", "message menu"},
+		{"send", "", strings.Repeat("x", 4097), "4096 bytes"},
+	} {
+		cmd := chatCommand{Kind: tc.kind, Target: tc.target, Text: tc.text, ID: uuid.NewString()}
+		if err = socket.WriteJSON(cmd); err != nil {
+			t.Fatal(err)
+		}
+		f := chatRead(t, socket, "error")
+		if f.ID != cmd.ID || !strings.Contains(f.Error, tc.hint) || strings.Contains(f.Error, first.Text) || len(f.Messages) != 0 || len(f.Versions) != 0 {
+			t.Fatalf("unexpected %s error: %+v", tc.kind, f)
+		}
 	}
 }
 

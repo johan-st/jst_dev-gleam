@@ -3,6 +3,7 @@ package web
 import (
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -81,7 +82,9 @@ func TestChatUnreadAndLinkedReplies(t *testing.T) {
 	}
 	chatRead(t, socket, "ack")
 	send("older", "0")
-	chatRead(t, socket, "error")
+	if f := chatRead(t, socket, "error"); f.Target != "0" || !strings.Contains(f.Error, "expired or been removed") {
+		t.Fatal("missing explanation for unavailable original", f)
+	}
 	seq, _ := strconv.ParseUint(first.Seq, 10, 64)
 	if err := store.Change(ctx, room, "sam", "edit", seq, uuid.NewString(), "Revised"); err != nil {
 		t.Fatal(err)
@@ -99,8 +102,8 @@ func TestChatUnreadAndLinkedReplies(t *testing.T) {
 	}
 	for _, target := range []string{"0", "bogus", first.Seq} {
 		send("send", target)
-		if f := chatRead(t, socket, "error"); f.Target != target || f.ID == "" {
-			t.Fatal("invalid reply not rejected")
+		if f := chatRead(t, socket, "error"); f.Target != target || f.ID == "" || !strings.Contains(f.Error, "as a new message") {
+			t.Fatal("missing failed reply or recovery instructions", f)
 		}
 	}
 }
