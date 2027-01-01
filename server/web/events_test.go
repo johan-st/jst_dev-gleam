@@ -25,7 +25,7 @@ import (
 type requestSpan struct{ phos.Snapshot }
 
 func (s *requestSpan) Export(span phos.Snapshot) {
-	if span.Kind == phos.Server {
+	if span.Kind == phos.Server && strings.Contains(span.Name, " ") {
 		s.Snapshot = span
 	}
 }
@@ -39,6 +39,9 @@ func (s *requestSpan) check(t *testing.T, data string, want map[string]any) {
 	fields := map[string]any{}
 	for _, field := range s.Attrs {
 		fields[field.Key] = field.Value.Any()
+	}
+	if fields["jst.component"] != "web" || event["jst.component"] != nil {
+		t.Error("component should be limited to the trace")
 	}
 	if fields["service.version"] != jst_log.Version() || s.TraceID == "" || s.TraceID != event["trace_id"] ||
 		fields["request_id"] == nil || fields["request_id"] != event["request_id"] {

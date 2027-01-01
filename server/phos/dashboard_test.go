@@ -36,6 +36,7 @@ func TestDashboardStderrHidesPrivatePaths(t *testing.T) {
 func TestDashboardSpanIsScoped(t *testing.T) {
 	ctx, span := sdk.NewSpan(t.Context(), "GET /api/url", sdk.WithKind(sdk.Server), sdk.WithAttrs(
 		slog.Int("http.response.status_code", 200), slog.String("token", "private"),
+		slog.String("jst.component", "private"),
 		slog.String("service.version", "private"), slog.String("reason", "private"),
 		slog.String("nats_failure", "private"), slog.String("access_failure", "private"),
 		slog.String("http.request.method", "private"), slog.String("http.route", "/api/url/private"),
@@ -70,6 +71,33 @@ func TestDashboardSpanIsScoped(t *testing.T) {
 	msg.Data, _ = json.Marshal(manual.Snapshot())
 	if _, ok := dashboardSpan(msg, "jst-dev"); ok {
 		t.Fatal("manual span exposed")
+	}
+}
+
+func TestDashboardNATSComponents(t *testing.T) {
+	for _, tc := range []struct {
+		kind      sdk.SpanKind
+		component string
+	}{
+		{sdk.Client, "web"}, {sdk.Server, "hnefatafl"}, {sdk.Server, "shorturl"},
+		{sdk.Client, "ntfy"}, {sdk.Server, "who"}, {sdk.Consumer, "ntfy"},
+	} {
+		_, span := sdk.NewSpan(t.Context(), "svc.game.hnefatafl.join", sdk.WithKind(tc.kind), sdk.WithAttrs(
+			slog.String("service.version", "v123"), slog.String("jst.component", tc.component),
+			slog.String("jst.component", "who"), slog.String("actor", "member"),
+			slog.String("account_id", "d13a8bb5-f378-4149-ad93-d4102108d99a"), slog.Int("http.response.status_code", 200),
+		))
+		span.End()
+		msg := nats.NewMsg(api.SpanPrefix + span.Snapshot().TraceID)
+		msg.Header.Set(appHeader, "test")
+		msg.Data, _ = json.Marshal(span.Snapshot())
+		got, ok := dashboardSpan(msg, "test")
+		if !ok || got.Kind != int(tc.kind) || len(got.Attrs) != 3 ||
+			got.Attrs[0] != (nativeAttr{"service.name", "string", "test"}) ||
+			got.Attrs[1] != (nativeAttr{"service.version", "string", "v123"}) ||
+			got.Attrs[2] != (nativeAttr{"jst.component", "string", tc.component}) {
+			t.Errorf("%s %s projection: %+v", tc.kind, tc.component, got)
+		}
 	}
 }
 
@@ -173,6 +201,7 @@ func TestManagedDashboard(t *testing.T) {
 func checkDashboardSpan(t *testing.T, url, route, root string, want map[string]string) {
 	t.Helper()
 	want["service.version"] = jst_log.Version()
+	want["jst.component"] = "web"
 	want["http.request.method"] = "POST"
 	want["http.route"] = route
 	want["http.request.content_type"] = "application/json"

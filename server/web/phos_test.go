@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	sdk "github.com/johan-st/phos"
 	ns "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 
@@ -118,7 +119,9 @@ func TestPhosHTTPToNATS(t *testing.T) {
 				Value any
 			}
 		}
+		subject := "svc.shorturl.urls." + tc.op
 		got := map[string]span{}
+		var handler span
 		for range 3 {
 			m, err := sub.NextMsg(2 * time.Second)
 			if err != nil {
@@ -131,24 +134,33 @@ func TestPhosHTTPToNATS(t *testing.T) {
 			if m.Subject != tracing.SpanPrefix+id || s.TraceID != id || bytes.Contains(m.Data, []byte("private")) {
 				t.Fatalf("incorrect trace or private data: %s", m.Data)
 			}
-			got[s.Kind] = s
+			got[s.ID] = s
+			if s.Kind == "server" && s.Name == subject {
+				handler = s
+			}
 		}
-		root, client, consumer := got["server"], got["client"], got["consumer"]
-		subject := "svc.shorturl.urls." + tc.op
-		if root.Name != tc.pattern || client.Name != subject || consumer.Name != subject || root.ID != client.ParentID || client.ID != consumer.ParentID {
+		client := got[handler.ParentID]
+		root := got[client.ParentID]
+		if len(got) != 3 || root.Name != tc.pattern || root.Kind != "server" || client.Name != subject || client.Kind != "client" {
 			t.Fatalf("broken trace chain: %+v", got)
 		}
 		attrs := map[string]any{}
-		for kind, s := range got {
+		for _, s := range got {
 			fields := map[string]any{}
 			for _, a := range s.Attrs {
 				fields[a.Key] = a.Value
 			}
-			if fields["service.version"] != jst_log.Version() {
-				t.Fatalf("missing release on %s span: %+v", kind, fields)
+			component := "web"
+			if s.ID == handler.ID {
+				component = "shorturl"
 			}
-			if kind == "server" {
+			if fields["service.version"] != jst_log.Version() || fields["jst.component"] != component {
+				t.Fatalf("wrong release or component on %s %s: %+v", s.Kind, s.Name, fields)
+			}
+			if s.ID == root.ID {
 				attrs = fields
+			} else if len(fields) != 2 {
+				t.Fatalf("unexpected NATS attributes: %+v", fields)
 			}
 		}
 		_, route, _ := strings.Cut(tc.pattern, " ")
@@ -162,10 +174,10 @@ func TestPhosHTTPToNATS(t *testing.T) {
 			}
 		}
 		if tc.status == 201 {
-			if id != traceID || root.ParentID != parentID || root.Failed || client.Failed || consumer.Failed {
+			if id != traceID || root.ParentID != parentID || root.Failed || client.Failed || handler.Failed {
 				t.Fatalf("unexpected success trace: %+v", got)
 			}
-		} else if id == traceID || root.ParentID != "" || !client.Failed || !consumer.Failed {
+		} else if id == traceID || root.ParentID != "" || !client.Failed || !handler.Failed {
 			t.Fatalf("unexpected failed trace: %+v", got)
 		}
 	}
@@ -177,4 +189,80 @@ func TestPhosHTTPToNATS(t *testing.T) {
 		t.Fatalf("websocket upgrade: %v", err)
 	}
 	socket.Close()
+}
+
+func TestPhosComponentChains(t *testing.T) {
+	traces := sdk.NewInMemExportImporter()
+	site, _, _ := accessSiteWithContext(t, tracing.WithExporter(t.Context(), traces))
+	type hop struct {
+		kind            sdk.SpanKind
+		component, name string
+	}
+	check := func(w *httptest.ResponseRecorder, want ...hop) {
+		t.Helper()
+		id := w.Header().Get("X-Trace-Id")
+		// A reply can arrive just before the responder finishes exporting.
+		deadline := time.Now().Add(2 * time.Second)
+		byParent := map[string]sdk.Snapshot{}
+		for {
+			for _, s := range traces.Spans() {
+				if s.TraceID == id {
+					if other, ok := byParent[s.ParentID]; ok && other.ID != s.ID {
+						t.Fatalf("unexpected siblings %q and %q", other.Name, s.Name)
+					}
+					byParent[s.ParentID] = s
+				}
+			}
+			if len(byParent) >= len(want) || time.Now().After(deadline) {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if len(byParent) != len(want) {
+			t.Fatalf("%s: got %d spans in one trace, want %d", want[0].name, len(byParent), len(want))
+		}
+		parent := ""
+		for _, step := range want {
+			s := byParent[parent]
+			var component string
+			for _, a := range s.Attrs {
+				if a.Key == "jst.component" {
+					component = a.Value.String()
+				}
+			}
+			if s.Name != step.name || s.Kind != step.kind || component != step.component {
+				t.Errorf("got %s %s %s, want %s %s %s", s.Kind, component, s.Name, step.kind, step.component, step.name)
+			}
+			parent = s.ID
+		}
+	}
+
+	request, login := testBrowser(t, site)
+	srv := httptest.NewServer(site.handler)
+	defer srv.Close()
+	host := guest(t, srv)
+	var room struct{ ID string }
+	if err := json.Unmarshal([]byte(host.post(t, "create", `{"side":"defenders","mode":"link"}`, 200)), &room); err != nil {
+		t.Fatal(err)
+	}
+	invite := readGame(t, host.connect(t, room.ID)).Invite
+	request("POST", gamePath+"session", nil, "{}", 204)
+	join := request("POST", gamePath+room.ID+"/join", nil, `{"token":"`+invite+`"}`, 200)
+	check(join,
+		hop{sdk.Server, "web", "POST /api/games/hnefatafl/{id}/join"},
+		hop{sdk.Client, "web", "svc.game.hnefatafl.join"},
+		hop{sdk.Server, "hnefatafl", "svc.game.hnefatafl.join"},
+	)
+
+	startNotificationService(t, site)
+	cookie, id := login("johan-st")
+	// With notifications disabled, the lookup succeeds and the send returns 409.
+	send := request("POST", "/api/users/"+id+"/notifications/test", cookie, "{}", 409)
+	check(send,
+		hop{sdk.Server, "web", "POST /api/users/{id}/notifications/test"},
+		hop{sdk.Client, "web", "ntfy.user.notification"},
+		hop{sdk.Server, "ntfy", "ntfy.user.notification"},
+		hop{sdk.Client, "ntfy", "svc.who.users.notifications"},
+		hop{sdk.Server, "who", "svc.who.users.notifications"},
+	)
 }

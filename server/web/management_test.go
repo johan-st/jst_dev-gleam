@@ -40,6 +40,11 @@ const samplePassword = "sample+1"
 
 func accessSite(t *testing.T) (*httpServer, Management, string) {
 	t.Helper()
+	return accessSiteWithContext(t, t.Context())
+}
+
+func accessSiteWithContext(t *testing.T, parent context.Context) (*httpServer, Management, string) {
+	t.Helper()
 	t.Setenv("FLY_REGION", "local")
 	t.Setenv("PORT", "18409")
 	broker, err := ns.NewServer(&ns.Options{JetStream: true, StoreDir: t.TempDir(), NoSigs: true, NoLog: true, DontListen: true})
@@ -56,7 +61,7 @@ func accessSite(t *testing.T) (*httpServer, Management, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(nc.Close)
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithCancel(parent)
 	logger := jst_log.NewLogger("local-test", jst_log.DefaultSubjects())
 	logger.Connect(nc)
 	secret := rand.Text()

@@ -41,13 +41,16 @@ func TestHTTPFailureAndDetach(t *testing.T) {
 	for _, field := range spans[0].Attrs {
 		fields[field.Key] = field.Value.Any()
 	}
-	if fields["error.type"] != "500" || fields["http.response.content_type"] != "text/plain" || fields["http.response.body.size"] != int64(w.Body.Len()) {
+	if fields["jst.component"] != "web" || fields["error.type"] != "500" || fields["http.response.content_type"] != "text/plain" || fields["http.response.body.size"] != int64(w.Body.Len()) {
 		t.Fatalf("missing server failure details: %v", fields)
 	}
-	_, child := phos.NewSpan(async, "deferred")
+	_, child := newSpan(async, "deferred", phos.Client)
 	child.End()
 	if len(spans) != 2 || spans[1].ParentID != spans[0].ID || spans[1].TraceID != spans[0].TraceID {
 		t.Fatal("lost detached trace")
+	}
+	if component(async) != "web" {
+		t.Fatal("lost detached caller component")
 	}
 }
 

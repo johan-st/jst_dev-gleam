@@ -94,13 +94,18 @@ func TestNtfyTracing(t *testing.T) {
 	if len(spans) != 2 {
 		t.Fatal("missing notification spans")
 	}
+	var handler phos.Snapshot
 	for _, span := range spans {
 		if span.Failed || span.Name != ntfy.SubjectNotification {
 			t.Fatal("incorrect notification span")
 		}
-		if span.Kind == phos.Consumer && spans[span.ParentID].Kind != phos.Client {
-			t.Fatal("unlinked consumer span")
+		if span.Kind == phos.Server {
+			handler = span
 		}
+	}
+	client, ok := spans[handler.ParentID]
+	if !ok || client.Kind != phos.Client || client.TraceID != handler.TraceID {
+		t.Fatal("expected a notification server span linked to its client")
 	}
 	raw, err := json.Marshal(spans)
 	if err != nil || bytes.Contains(raw, []byte(notification.Message)) || bytes.Contains(raw, []byte(notification.NtfyTopic)) {

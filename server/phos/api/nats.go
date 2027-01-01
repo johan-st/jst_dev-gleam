@@ -74,22 +74,38 @@ func finish(span *phos.Span, failed bool) {
 	}
 }
 
-// Handler continues a trace on a fixed service endpoint. Ignore untraced
-// traffic, including background jobs and service discovery.
+// Handler continues a trace on a fixed service endpoint.
 func Handler(ctx context.Context, next micro.Handler) micro.Handler {
 	if exporter(ctx) == nil {
 		return next
 	}
+	return ContextHandler(ctx, func(_ context.Context, req micro.Request) { next.Handle(req) })
+}
+
+// ContextHandler passes the receiving span to downstream calls, retaining the
+// service's cancellation and deadline even when the incoming message is untraced.
+func ContextHandler(ctx context.Context, next func(context.Context, micro.Request)) micro.Handler {
+	if exporter(ctx) == nil {
+		return micro.ContextHandler(ctx, next)
+	}
 	return micro.HandlerFunc(func(req micro.Request) {
 		parent := req.Headers().Get(phos.TraceParentHeader)
 		if !validParent(parent) {
-			next.Handle(req)
+			next(ctx, req)
 			return
 		}
-		child, span := newSpan(remote(ctx, parent), req.Subject(), phos.Consumer)
+		// A reply subject identifies a request/reply call. One-way deliveries
+		// can complete normally without ever calling Respond.
+		kind := phos.Server
+		if req.Reply() == "" {
+			kind = phos.Consumer
+		}
+		child, span := newSpan(remote(ctx, parent), req.Subject(), kind)
 		traced := &tracedRequest{Request: req, ctx: child}
-		defer func() { finish(span, !traced.success) }()
-		next.Handle(traced)
+		completed := false
+		defer func() { finish(span, !completed || kind == phos.Server && !traced.success) }()
+		next(child, traced)
+		completed = true
 	})
 }
 

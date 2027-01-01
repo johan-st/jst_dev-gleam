@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/johan-st/phos"
@@ -222,9 +223,13 @@ func dashboardSpan(msg *nats.Msg, app string) (nativeSpan, bool) {
 	default:
 		return span, false
 	}
+	// Both HTTP routes and NATS responders have server spans. Only the former
+	// carry the request fields reviewed for the HTTP dashboard.
+	method, route, _ := strings.Cut(span.Name, " ")
+	httpServer := span.Kind == int(phos.Server) && strings.HasPrefix(route, "/") && api.HTTPMethod(method) == method
 	seen := make(map[string]bool)
 	for _, field := range wire.Attrs {
-		if seen[field.Key] || (span.Kind != int(phos.Server) && field.Key != "service.version") {
+		if seen[field.Key] || (!httpServer && field.Key != "service.version" && field.Key != "jst.component") {
 			continue
 		}
 		if attr, ok := dashboardAttribute(span.Name, field.Key, field.Value); ok {

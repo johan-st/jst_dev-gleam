@@ -80,7 +80,7 @@ func testURLService(t *testing.T) (*ShortUrlService, createURL) {
 				t.Fatal("missing short URL span")
 			}
 		}
-		client, handler := seen[phos.Client], seen[phos.Consumer]
+		client, handler := seen[phos.Client], seen[phos.Server]
 		if client.ID == "" || handler.ParentID != client.ID || handler.TraceID != client.TraceID || client.Failed != (wantError != "") || handler.Failed != client.Failed {
 			t.Fatal("incorrect trace for URL creation")
 		}

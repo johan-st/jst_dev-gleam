@@ -46,10 +46,11 @@ func remote(ctx context.Context, value string) context.Context {
 	return phos.ExtractTraceContext(ctx, phos.MapCarrier{phos.TraceParentHeader: value})
 }
 
-// Detach preserves just the trace link for work that can outlive its request.
+// Detach preserves the trace link and local component for work that outlives its request.
 func Detach(ctx context.Context) context.Context {
 	if exp := exporter(ctx); exp != nil {
-		return remote(WithExporter(context.Background(), exp), traceparent(ctx))
+		detached := WithComponent(WithExporter(context.Background(), exp), component(ctx))
+		return remote(detached, traceparent(ctx))
 	}
 	return context.Background()
 }
@@ -79,7 +80,7 @@ func HTTP(ctx context.Context, mux *http.ServeMux, next http.Handler) http.Handl
 			next.ServeHTTP(w, r)
 			return
 		}
-		ctx := WithExporter(r.Context(), exp)
+		ctx := WithComponent(WithExporter(r.Context(), exp), "web")
 		if value := r.Header.Get(phos.TraceParentHeader); validParent(value) {
 			ctx = remote(ctx, value)
 		}

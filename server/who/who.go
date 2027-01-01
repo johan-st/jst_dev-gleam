@@ -84,6 +84,7 @@ func New(ctx context.Context, c *Conf) (*Who, error) {
 // Run implements the service.Service interface
 // The service runs until the context is cancelled, then performs cleanup
 func (w *Who) Run(ctx context.Context) error {
+	ctx = tracing.WithComponent(ctx, w.Name())
 	if w.nc.Status() != nats.CONNECTED {
 		return fmt.Errorf("nats connection not connected: %s", w.nc.Status())
 	}
@@ -118,7 +119,7 @@ func (w *Who) Run(ctx context.Context) error {
 		return fmt.Errorf("add users endpoint (user_delete): %w", err)
 	}
 
-	if err = userSvcGroup.AddEndpoint("notification_preferences", tracing.Handler(ctx, micro.ContextHandler(ctx, w.handleNotifications)), micro.WithEndpointSubject(api.Subj.UserNotifications)); err != nil {
+	if err = userSvcGroup.AddEndpoint("notification_preferences", tracing.ContextHandler(ctx, w.handleNotifications), micro.WithEndpointSubject(api.Subj.UserNotifications)); err != nil {
 		return fmt.Errorf("add notification preferences endpoint: %w", err)
 	}
 

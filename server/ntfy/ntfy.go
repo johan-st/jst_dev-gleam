@@ -76,6 +76,7 @@ func NewWithConfig(ctx context.Context, nc *nats.Conn, l *jst_log.Logger, ntfySe
 // Run implements the service.Service interface
 // The service runs until the context is cancelled, then performs cleanup
 func (n *Ntfy) Run(ctx context.Context) error {
+	ctx = tracing.WithComponent(ctx, n.Name())
 	svcMetadata := map[string]string{}
 	svcMetadata["location"] = "unknown"
 	svcMetadata["environment"] = "development"
@@ -95,10 +96,11 @@ func (n *Ntfy) Run(ctx context.Context) error {
 			n.l.Error("failed to stop ntfy service: %v", err)
 		}
 	}()
-	if err = ntfySvc.AddEndpoint("notify_user", tracing.Handler(ctx, micro.ContextHandler(ctx, n.handleNotification)), micro.WithEndpointSubject(api.SubjectUserNotification)); err != nil {
+	handler := tracing.ContextHandler(ctx, n.handleNotification)
+	if err = ntfySvc.AddEndpoint("notify_user", handler, micro.WithEndpointSubject(api.SubjectUserNotification)); err != nil {
 		return fmt.Errorf("add personal notification endpoint: %w", err)
 	}
-	if err = ntfySvc.AddEndpoint("send_notification", tracing.Handler(ctx, micro.ContextHandler(ctx, n.handleNotification)), micro.WithEndpointSubject(SubjectNotification)); err != nil {
+	if err = ntfySvc.AddEndpoint("send_notification", handler, micro.WithEndpointSubject(SubjectNotification)); err != nil {
 		return fmt.Errorf("add notification endpoint: %w", err)
 	}
 

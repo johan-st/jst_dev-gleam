@@ -1,0 +1,52 @@
+{
+  "schema_version": 2, "source": "memory", "epoch": "join-fixture",
+  "query": "join", "base_query": "", "kind": "reset", "base_seq": 0, "seq": 1,
+  "now_ms": 1767268801000,
+  "upserts": [
+    {
+      "id": "1111111111111111", "trace_id": "aabbccdd00112233aabbccdd00112233", "parent_id": "",
+      "kind": 1, "name": "POST /api/games/hnefatafl/{id}/join", "failed": false,
+      "start_ms": 1767268800000, "end_ms": 1767268800193,
+      "start_time": "2026-01-01T12:00:00.000Z", "end_time": "2026-01-01T12:00:00.193Z",
+      "attrs": [
+        {"key": "service.name", "kind": "string", "value": "jst-dev", "group": []},
+        {"key": "service.version", "kind": "string", "value": "v123", "group": []},
+        {"key": "jst.component", "kind": "string", "value": "web", "group": []},
+        {"key": "http.request.method", "kind": "string", "value": "POST", "group": []},
+        {"key": "http.route", "kind": "string", "value": "/api/games/hnefatafl/{id}/join", "group": []},
+        {"key": "http.response.status_code", "kind": "int64", "value": "200", "group": []}
+      ],
+      "events": [], "errors": [], "links": []
+    },
+    {
+      "id": "2222222222222222", "trace_id": "aabbccdd00112233aabbccdd00112233", "parent_id": "1111111111111111",
+      "kind": 2, "name": "svc.game.hnefatafl.join", "failed": false,
+      "start_ms": 1767268800084, "end_ms": 1767268800193,
+      "start_time": "2026-01-01T12:00:00.084Z", "end_time": "2026-01-01T12:00:00.193Z",
+      "attrs": [
+        {"key": "service.name", "kind": "string", "value": "jst-dev", "group": []},
+        {"key": "service.version", "kind": "string", "value": "v123", "group": []},
+        {"key": "jst.component", "kind": "string", "value": "web", "group": []}
+      ],
+      "events": [], "errors": [], "links": []
+    },
+    {
+      "id": "3333333333333333", "trace_id": "aabbccdd00112233aabbccdd00112233", "parent_id": "2222222222222222",
+      "kind": 1, "name": "svc.game.hnefatafl.join", "failed": false,
+      "start_ms": 1767268800121, "end_ms": 1767268800157,
+      "start_time": "2026-01-01T12:00:00.121Z", "end_time": "2026-01-01T12:00:00.157Z",
+      "attrs": [
+        {"key": "service.name", "kind": "string", "value": "jst-dev", "group": []},
+        {"key": "service.version", "kind": "string", "value": "v123", "group": []},
+        {"key": "jst.component", "kind": "string", "value": "hnefatafl", "group": []}
+      ],
+      "events": [], "errors": [], "links": []
+    }
+  ],
+  "removed": [], "members_added": ["aabbccdd00112233aabbccdd00112233"], "members_removed": [],
+  "coverage": {
+    "from_ms": 1767268790000, "to_ms": 1767268801000, "rolling": false,
+    "source_limited": false, "source_limit": 0, "has_more": false,
+    "truncated": false, "available_traces": 1, "loaded_traces": 1
+  }
+}

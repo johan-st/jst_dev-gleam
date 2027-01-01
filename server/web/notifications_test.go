@@ -25,11 +25,8 @@ import (
 
 type publication struct{ topic, title, body, click string }
 
-// Use the real HTTP gateway, game workers, notification service and JetStream.
-// Only the external ntfy.sh endpoint is replaced.
-func notificationSite(t *testing.T) (*httptest.Server, <-chan publication, string, string, func(browser, string)) {
+func startNotificationService(t *testing.T, site *httpServer) <-chan publication {
 	t.Helper()
-	site, _, _ := accessSite(t)
 	nc := site.nc
 	sent := make(chan publication, 32)
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -47,7 +44,7 @@ func notificationSite(t *testing.T) (*httptest.Server, <-chan publication, strin
 		sent <- publication{r.URL.Path[1:], r.Header.Get("Title"), string(body), r.Header.Get("Click")}
 	}))
 	t.Cleanup(provider.Close)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(site.ctx)
 	logger := jst_log.NewLogger("notifications", jst_log.DefaultSubjects())
 	service, err := ntfy.NewWithConfig(ctx, nc, logger, provider.URL, "site-token")
 	if err != nil {
@@ -73,6 +70,15 @@ func notificationSite(t *testing.T) (*httptest.Server, <-chan publication, strin
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+	return sent
+}
+
+// Use the real HTTP gateway, game workers, notification service and JetStream.
+// Only the external ntfy.sh endpoint is replaced.
+func notificationSite(t *testing.T) (*httptest.Server, <-chan publication, string, string, func(browser, string)) {
+	t.Helper()
+	site, _, _ := accessSite(t)
+	sent := startNotificationService(t, site)
 	srv := httptest.NewServer(site.handler)
 	t.Cleanup(srv.Close)
 	request, login := testBrowser(t, site)

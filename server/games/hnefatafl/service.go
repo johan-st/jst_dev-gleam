@@ -53,6 +53,7 @@ func (s *Service) Name() string { return "hnefatafl" }
 
 // Run registers queue-group endpoints until shutdown.
 func (s *Service) Run(ctx context.Context) error {
+	ctx = tracing.WithComponent(ctx, s.Name())
 	defer s.rooms.Close()
 	svc, err := micro.AddService(s.nc, micro.Config{Name: s.Name(), Version: "1.0.0"})
 	if err != nil {
@@ -61,7 +62,7 @@ func (s *Service) Run(ctx context.Context) error {
 	defer svc.Stop()
 	group := svc.AddGroup(api.Group, micro.WithGroupQueueGroup(api.Group))
 	for _, op := range []string{api.Create, api.Join, api.Move, api.Rematch, api.Get, api.Report, api.Close, api.RevokeLinks} {
-		handler := micro.HandlerFunc(func(msg micro.Request) {
+		handler := tracing.ContextHandler(ctx, func(ctx context.Context, msg micro.Request) {
 			requestCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 			defer cancel()
 			var req api.Request
@@ -78,7 +79,7 @@ func (s *Service) Run(ctx context.Context) error {
 				jst_log.Events.Error("game_response", "error", jst_log.ErrorCode(err))
 			}
 		})
-		if err := group.AddEndpoint(op, tracing.Handler(ctx, handler), micro.WithEndpointSubject(op)); err != nil {
+		if err := group.AddEndpoint(op, handler, micro.WithEndpointSubject(op)); err != nil {
 			return err
 		}
 	}

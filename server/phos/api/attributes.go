@@ -11,8 +11,37 @@ import (
 	"jst_dev/server/jst_log"
 )
 
+type componentKey struct{}
+
+// ValidComponent limits automatic traces to the application's known components.
+func ValidComponent(name string) bool {
+	switch name {
+	case "web", "who", "shorturl", "hnefatafl", "ntfy":
+		return true
+	}
+	return false
+}
+
+// WithComponent identifies the code doing the work, including any calls it makes.
+// The receiver sets its own name locally. Never take it from a message header.
+func WithComponent(ctx context.Context, name string) context.Context {
+	if !ValidComponent(name) {
+		name = ""
+	}
+	return context.WithValue(ctx, componentKey{}, name)
+}
+
+func component(ctx context.Context) string {
+	name, _ := ctx.Value(componentKey{}).(string)
+	return name
+}
+
 func newSpan(ctx context.Context, name string, kind phos.SpanKind) (context.Context, *phos.Span) {
-	return phos.NewSpan(ctx, name, phos.WithKind(kind), phos.WithAttrs(slog.String("service.version", jst_log.Version())))
+	ctx, span := phos.NewSpan(ctx, name, phos.WithKind(kind), phos.WithAttrs(slog.String("service.version", jst_log.Version())))
+	if source := component(ctx); source != "" {
+		span.Attrs(slog.String("jst.component", source))
+	}
+	return ctx, span
 }
 
 // HTTPMethod prevents arbitrary method tokens from entering telemetry.

@@ -48,6 +48,7 @@ func (s *ShortUrlService) Name() string { return "shorturl" }
 
 // Run serves the existing NATS API until cancellation.
 func (s *ShortUrlService) Run(ctx context.Context) error {
+	ctx = tracing.WithComponent(ctx, s.Name())
 	defer s.Close()
 	svc, err := micro.AddService(s.nc, micro.Config{Name: s.Name(), Version: "1.0.0", Description: "short url service"})
 	if err != nil {

@@ -51,16 +51,41 @@ curl.exe -sS -D - -o NUL -H 'traceparent: 00-207cb2a882cf4aa6b9989ec53370f964-19
 ```
 
 Look for the same `X-Trace-Id` in the response and three Phos snapshots.
-The `GET /api/url` server span parents the `svc.shorturl.urls.list` client
-span, which parents the consumer span. Use the IDs to establish order.
+Match `parent_id` to `id` to follow the request. The two NATS spans share
+a subject and describe the two sides of one call.
+
+| Span name | Kind | `jst.component` | Duration covers |
+| --- | --- | --- | --- |
+| `GET /api/url` | server | web | HTTP request |
+| `svc.shorturl.urls.list` | client | web | NATS round trip |
+| `svc.shorturl.urls.list` | server | shorturl | Handler execution |
+
 Without a valid incoming traceparent the server creates a new trace.
-A trace ID confers no permissions.
+The example supplies an external parent. Phos can show an incomplete
+trace with unknown root status when that parent is absent. Check the HTTP
+span's status directly. A trace ID confers no permissions.
+
+## Components and span kinds
+
+`service.name` identifies the application. `jst.component` identifies the
+local component on each automatic span. The allowed names are `web`,
+`shorturl`, `who`, `ntfy` and `hnefatafl`. For example, when `ntfy` looks up
+preferences in `who`, its outbound client span belongs to `ntfy`. Each
+service sets its own label locally with `api.WithComponent`. Use
+`api.ContextHandler` for handlers that make downstream calls.
+
+The top-level `kind` field follows the [OpenTelemetry request/reply roles](https://opentelemetry.io/docs/specs/semconv/rpc/rpc-spans/).
+A traced NATS request with a reply subject uses a client and a server span.
+A traced one-way delivery uses a consumer span. Older responders can still
+emit consumer spans without a component. The dashboard accepts both versions
+and limits NATS attributes to service identity, version and component.
+See the [Phos UI handover](PHOS_HANDOVER.md) for a reproducible example.
 
 ## Reading HTTP spans
 
 Compare `service.version` with `deploy_version` in the [application logs](../jst_log/README.md).
-Each span records its own producer's version. During a rolling release a
-consumer and its caller may run different versions. Match the trace ID or
+Each span records the emitting application version. During a rolling release
+a handler and its caller may run different versions. Match the trace ID or
 `request_id` for one HTTP exchange and `attempt` across browser retries.
 
 - Use `http.request.method`, `http.route`, `http.response.status_code`,
