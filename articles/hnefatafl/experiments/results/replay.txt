@@ -1,0 +1,43 @@
+=== RUN   TestArticleArchive
+    check_test.go:128: d1: 4408 legal histories
+    check_test.go:128: d2: 4408 legal histories
+    check_test.go:40: opening 2080: D5D7 I4G4 E5D5 I6G6 D5D2 B5B2 C5C1 A4A3 E3B3 A5D5 C1B1 A3A2 D2C2 D1D2 C2C1, announced [C1 C9], board .D.AAA...A.K.A.....D...........D.A.....A.D.AAA...D.A.....DD........A.......AAA...
+    check_test.go:40: opening 2337: F5F3 I6I9 E5F5 H5H7 F5F8 I5I8 F8G8 F9G9 E6H6 A6E6 G8H8 G9H9 H8H7 D1D2 H7I7, announced [I7 A7], board ...AAA.......A........DD...A...D...AAADD..D......A..D........K.....A...A...AA..AA
+    check_test.go:40: opening 2544: F5F7 A4C4 E5F5 A6C6 F5F2 H5H2 G5G1 I4I3 E3H3 I5F5 G1H1 I3I2 F2G2 D1D2 G2G1, announced [G1 G9], board ...AAA.D.....A.K.A.......D...A.D....AA.D.A.....A.D...A....DD.......A.......AAA...
+    check_test.go:54: opening 788: announced [G1 G9] on move 119, board ..A......................A...DD........D........D.D....A....KD............A....A., finish  C7G7 C1C2
+    check_test.go:58: opening 788: extra move 121 {G7 G1} produces escape
+    check_test.go:54: opening 4047: announced [C1 C9] on move 119, board .........A.........A...........A.A.....D.......K.......A.............D..........A, finish  B6C6 A2A1
+    check_test.go:58: opening 4047: extra move 121 {C6 C1} produces escape
+    check_test.go:128: d3: 4408 legal histories
+    check_test.go:131: d3: 241680 computer turns, repetition list lengths middle 5/5, p90 23, max 112, 841 games with Tuichu, 839 ending in escape, 839 immediately
+    check_test.go:128: difficulty: 2048 legal histories
+    check_test.go:128: clocks: 192 legal histories
+    check_test.go:128: longclock: 64 legal histories
+    check_test.go:128: equal: 32 legal histories
+    check_test.go:128: extended: 4408 legal histories
+--- PASS: TestArticleArchive (2.01s)
+=== RUN   TestArticleExample
+    check_test.go:145: D5D6 F1F3, depth three chooses {C5 C4}
+    check_test.go:155: {C5 C4} has score 136
+    check_test.go:155: {C5 C6} has score 136
+    check_test.go:155: {G5 G4} has score -146
+    check_test.go:155: {G5 G6} has score -146
+    check_test.go:145: F5F4 D9D7, depth three chooses {G5 G4}
+    check_test.go:155: {C5 C4} has score -146
+    check_test.go:155: {C5 C6} has score -146
+    check_test.go:155: {G5 G4} has score 136
+    check_test.go:155: {G5 G6} has score 136
+    check_test.go:161: 1 ....AA...
+    check_test.go:161: 2 ..A......
+    check_test.go:161: 3 ...ADD...
+    check_test.go:161: 4 A...D...A
+    check_test.go:161: 5 AA.AKA.AA
+    check_test.go:161: 6 AD..A....
+    check_test.go:161: 7 ......D..
+    check_test.go:161: 8 ....A....
+    check_test.go:161: 9 ....A....
+    check_test.go:165: E4D4 I4E4 enclosure attackers
+    check_test.go:165: F3F4 F1F3 G7E7 C2C6 E4E3 C6E6 E5E4 D3D4 E4G4 E1F1 G4G1 escape defenders
+--- PASS: TestArticleExample (0.01s)
+PASS
+ok  	jst_dev/server/games/hnefatafl/ai	2.370s

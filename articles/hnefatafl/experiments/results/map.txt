@@ -1,0 +1,77 @@
+goos: windows
+goarch: amd64
+pkg: jst_dev/server/games/hnefatafl/ai
+cpu: Intel(R) Core(TM) Ultra 7 155H
+BenchmarkArticle/Lookup/0         	17421349	        18.88 ns/op	       0 B/op	       0 allocs/op
+BenchmarkArticle/Search/0         	     939	    326132 ns/op	         1.000 best_E3F3	       514.0 moves/op	         0 score	  384224 B/op	    2095 allocs/op
+BenchmarkArticle/Lookup/17        	18904384	        20.29 ns/op	       0 B/op	       0 allocs/op
+BenchmarkArticle/Search/17        	    1095	    302603 ns/op	         1.000 best_I4G4	       286.0 moves/op	       128.0 score	  567104 B/op	    1597 allocs/op
+BenchmarkArticle/Lookup/128       	18479923	        20.11 ns/op	       0 B/op	       0 allocs/op
+BenchmarkArticle/Search/128       	     757	    468777 ns/op	         1.000 best_D3D4	       190.0 moves/op	       -92.00 score	 2535632 B/op	    1113 allocs/op
+PASS
+goos: windows
+goarch: amd64
+pkg: jst_dev/server/games/hnefatafl/ai
+cpu: Intel(R) Core(TM) Ultra 7 155H
+BenchmarkArticle/Lookup/0         	19132527	        18.90 ns/op	       0 B/op	       0 allocs/op
+BenchmarkArticle/Search/0         	    1113	    317728 ns/op	         1.000 best_E3F3	       514.0 moves/op	         0 score	  384224 B/op	    2095 allocs/op
+BenchmarkArticle/Lookup/17        	21810646	        18.39 ns/op	       0 B/op	       0 allocs/op
+BenchmarkArticle/Search/17        	    1366	    264001 ns/op	         1.000 best_I4G4	       286.0 moves/op	       128.0 score	  567104 B/op	    1597 allocs/op
+BenchmarkArticle/Lookup/128       	17941420	        21.38 ns/op	       0 B/op	       0 allocs/op
+BenchmarkArticle/Search/128       	     780	    450398 ns/op	         1.000 best_D3D4	       190.0 moves/op	       -92.00 score	 2535632 B/op	    1113 allocs/op
+PASS
+goos: windows
+goarch: amd64
+pkg: jst_dev/server/games/hnefatafl/ai
+cpu: Intel(R) Core(TM) Ultra 7 155H
+BenchmarkArticle/Lookup/0         	19229947	        18.66 ns/op	       0 B/op	       0 allocs/op
+BenchmarkArticle/Search/0         	    1178	    307131 ns/op	         1.000 best_E3F3	       514.0 moves/op	         0 score	  384224 B/op	    2095 allocs/op
+BenchmarkArticle/Lookup/17        	18521852	        19.28 ns/op	       0 B/op	       0 allocs/op
+BenchmarkArticle/Search/17        	    1326	    271782 ns/op	         1.000 best_I4G4	       286.0 moves/op	       128.0 score	  567104 B/op	    1597 allocs/op
+BenchmarkArticle/Lookup/128       	21201412	        19.31 ns/op	       0 B/op	       0 allocs/op
+BenchmarkArticle/Search/128       	     730	    488689 ns/op	         1.000 best_D3D4	       190.0 moves/op	       -92.00 score	 2535632 B/op	    1113 allocs/op
+PASS
+goos: windows
+goarch: amd64
+pkg: jst_dev/server/games/hnefatafl/ai
+cpu: Intel(R) Core(TM) Ultra 7 155H
+BenchmarkArticle/Lookup/0         	18565312	        18.49 ns/op	       0 B/op	       0 allocs/op
+BenchmarkArticle/Search/0         	    1041	    317281 ns/op	         1.000 best_E3F3	       514.0 moves/op	         0 score	  384224 B/op	    2095 allocs/op
+BenchmarkArticle/Lookup/17        	18423368	        17.52 ns/op	       0 B/op	       0 allocs/op
+BenchmarkArticle/Search/17        	    1417	    252612 ns/op	         1.000 best_I4G4	       286.0 moves/op	       128.0 score	  567104 B/op	    1597 allocs/op
+BenchmarkArticle/Lookup/128       	21894613	        18.77 ns/op	       0 B/op	       0 allocs/op
+BenchmarkArticle/Search/128       	     781	    445368 ns/op	         1.000 best_D3D4	       190.0 moves/op	       -92.00 score	 2535632 B/op	    1113 allocs/op
+PASS
+goos: windows
+goarch: amd64
+pkg: jst_dev/server/games/hnefatafl/ai
+cpu: Intel(R) Core(TM) Ultra 7 155H
+BenchmarkArticle/Lookup/0         	16969285	        18.69 ns/op	       0 B/op	       0 allocs/op
+BenchmarkArticle/Search/0         	    1122	    302598 ns/op	         1.000 best_E3F3	       514.0 moves/op	         0 score	  384224 B/op	    2095 allocs/op
+BenchmarkArticle/Lookup/17        	18440355	        19.83 ns/op	       0 B/op	       0 allocs/op
+BenchmarkArticle/Search/17        	    1167	    289306 ns/op	         1.000 best_I4G4	       286.0 moves/op	       128.0 score	  567104 B/op	    1597 allocs/op
+BenchmarkArticle/Lookup/128       	19536124	        18.29 ns/op	       0 B/op	       0 allocs/op
+BenchmarkArticle/Search/128       	     726	    467015 ns/op	         1.000 best_D3D4	       190.0 moves/op	       -92.00 score	 2535632 B/op	    1113 allocs/op
+PASS
+goos: windows
+goarch: amd64
+pkg: jst_dev/server/games/hnefatafl/ai
+cpu: Intel(R) Core(TM) Ultra 7 155H
+BenchmarkArticle/Lookup/0         	21488816	        17.73 ns/op	       0 B/op	       0 allocs/op
+BenchmarkArticle/Search/0         	    1171	    308103 ns/op	         1.000 best_E3F3	       514.0 moves/op	         0 score	  384224 B/op	    2095 allocs/op
+BenchmarkArticle/Lookup/17        	16597126	        22.15 ns/op	       0 B/op	       0 allocs/op
+BenchmarkArticle/Search/17        	    1266	    314557 ns/op	         1.000 best_I4G4	       286.0 moves/op	       128.0 score	  567104 B/op	    1597 allocs/op
+BenchmarkArticle/Lookup/128       	17752704	        19.69 ns/op	       0 B/op	       0 allocs/op
+BenchmarkArticle/Search/128       	     792	    435972 ns/op	         1.000 best_D3D4	       190.0 moves/op	       -92.00 score	 2535632 B/op	    1113 allocs/op
+PASS
+goos: windows
+goarch: amd64
+pkg: jst_dev/server/games/hnefatafl/ai
+cpu: Intel(R) Core(TM) Ultra 7 155H
+BenchmarkArticle/Lookup/0         	21590888	        19.63 ns/op	       0 B/op	       0 allocs/op
+BenchmarkArticle/Search/0         	    1114	    341107 ns/op	         1.000 best_E3F3	       514.0 moves/op	         0 score	  384224 B/op	    2095 allocs/op
+BenchmarkArticle/Lookup/17        	12714019	        25.47 ns/op	       0 B/op	       0 allocs/op
+BenchmarkArticle/Search/17        	    1378	    265307 ns/op	         1.000 best_I4G4	       286.0 moves/op	       128.0 score	  567104 B/op	    1597 allocs/op
+BenchmarkArticle/Lookup/128       	19899067	        17.74 ns/op	       0 B/op	       0 allocs/op
+BenchmarkArticle/Search/128       	     854	    478316 ns/op	         1.000 best_D3D4	       190.0 moves/op	       -92.00 score	 2535632 B/op	    1113 allocs/op
+PASS

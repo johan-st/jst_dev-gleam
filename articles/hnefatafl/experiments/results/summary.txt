@@ -1,0 +1,72 @@
+Balance: defenders, attackers, repetitions, unfinished
+d1 (3010, 60, 1332, 6) median moves 19.0
+  endings {'escape': 3010, 'repetition': 1332, 'enclosure': 60, 'limit': 6}
+  opposing winners after rotation 17 any change 861
+d2 (153, 36, 921, 3298) median moves 120.0
+  endings {'repetition': 921, 'limit': 3298, 'enclosure': 36, 'escape': 153}
+  opposing winners after rotation 1 any change 766
+d3 (3101, 339, 562, 406) median moves 49.0
+  endings {'escape': 3101, 'enclosure': 330, 'repetition': 562, 'limit': 406, 'no_legal_moves': 9}
+  opposing winners after rotation 207 any change 975
+extended (287, 275, 2428, 1418) median moves 357.0
+  endings {'repetition': 2428, 'limit': 1418, 'enclosure': 268, 'escape': 287, 'no_legal_moves': 7}
+  opposing winners after rotation 26 any change 1149
+400 ms both (14, 3, 8, 7) median moves 66.0
+Depth two follow-up
+120 {'repetition': 921, 'limit': 3298, 'enclosure': 36, 'escape': 153}
+240 {'repetition': 1265, 'limit': 2806, 'enclosure': 109, 'escape': 228}
+360 {'repetition': 1778, 'limit': 2178, 'enclosure': 193, 'escape': 252, 'no_legal_moves': 7}
+480 {'repetition': 2124, 'limit': 1733, 'enclosure': 260, 'escape': 284, 'no_legal_moves': 7}
+600 {'repetition': 2428, 'limit': 1418, 'enclosure': 268, 'escape': 287, 'no_legal_moves': 7}
+Time: longer clock W, L, repetition, unfinished
+40ms vs 4ms (37, 17, 9, 1) median moves 46.0
+  pairs {('40ms', '4ms'): 17, ('40ms', 'repetition'): 8, ('40ms', '40ms'): 6, ('limit', 'repetition'): 1}
+  as defenders (31, 0, 0, 1)
+  as attackers (6, 17, 9, 0)
+400ms vs 40ms (30, 9, 15, 10) median moves 53.5
+  pairs {('40ms', 'limit'): 2, ('400ms', '400ms'): 6, ('400ms', 'limit'): 6, ('400ms', 'repetition'): 7, ('40ms', 'repetition'): 2, ('repetition', 'repetition'): 2, ('400ms', '40ms'): 5, ('limit', 'repetition'): 2}
+  as defenders (18, 0, 10, 4)
+  as attackers (12, 9, 5, 6)
+400ms vs 4ms (36, 3, 15, 10) median moves 52.0
+  pairs {('400ms', '400ms'): 15, ('400ms', '4ms'): 1, ('400ms', 'limit'): 1, ('limit', 'repetition'): 4, ('400ms', 'repetition'): 4, ('4ms', 'repetition'): 1, ('4ms', 'limit'): 1, ('repetition', 'repetition'): 3, ('limit', 'limit'): 2}
+  as defenders (18, 0, 11, 3)
+  as attackers (18, 3, 4, 7)
+1600ms vs 400ms (22, 13, 18, 11) median moves 57.5
+  pairs {('1600ms', 'repetition'): 8, ('1600ms', '400ms'): 7, ('repetition', 'repetition'): 2, ('1600ms', '1600ms'): 1, ('1600ms', 'limit'): 5, ('limit', 'repetition'): 2, ('400ms', 'repetition'): 4, ('400ms', 'limit'): 2, ('limit', 'limit'): 1}
+  as defenders (18, 2, 7, 5)
+  as attackers (4, 11, 11, 6)
+Difficulty: experimental W, L, repetition, unfinished
+unmodified reference (by side) (5, 3, 56, 192) median moves 120.0
+raw20 (29, 182, 48, 253) median moves 120.0
+  avoidable proposals, lottery turns 80 4891
+  as defenders (26, 158, 17, 55)
+  as attackers (3, 24, 31, 198)
+guard20 (32, 139, 48, 293) median moves 120.0
+  avoidable proposals, lottery turns 140 5124
+  as defenders (29, 118, 17, 92)
+  as attackers (3, 21, 31, 201)
+raw50 (14, 318, 6, 174) median moves 68.0
+  avoidable proposals, lottery turns 195 9544
+  as defenders (14, 237, 2, 3)
+  as attackers (0, 81, 4, 171)
+guard50 (28, 278, 9, 197) median moves 88.0
+  avoidable proposals, lottery turns 489 10586
+  as defenders (28, 205, 4, 19)
+  as attackers (0, 73, 5, 178)
+Clock probe: budget, distribution of completed depths, median elapsed ms
+4 {3: 12} 4.329
+40 {4: 11, 3: 1} 40.635
+400 {5: 12} 400.29
+Benchmarks: median ns/op, B/op, allocs/op across seven runs
+list BenchmarkArticle/Lookup/0 (0.6454, 0.0, 0.0)
+list BenchmarkArticle/Search/0 (240554.0, 145728.0, 1581.0) (514.0, 0.0, 'best_E3F3')
+list BenchmarkArticle/Lookup/17 (65.64, 0.0, 0.0)
+list BenchmarkArticle/Search/17 (174206.0, 87072.0, 879.0) (286.0, 128.0, 'best_I4G4')
+list BenchmarkArticle/Lookup/128 (387.0, 0.0, 0.0)
+list BenchmarkArticle/Search/128 (177951.0, 55872.0, 623.0) (190.0, -92.0, 'best_D3D4')
+map BenchmarkArticle/Lookup/0 (18.69, 0.0, 0.0)
+map BenchmarkArticle/Search/0 (317281.0, 384224.0, 2095.0) (514.0, 0.0, 'best_E3F3')
+map BenchmarkArticle/Lookup/17 (19.83, 0.0, 0.0)
+map BenchmarkArticle/Search/17 (271782.0, 567104.0, 1597.0) (286.0, 128.0, 'best_I4G4')
+map BenchmarkArticle/Lookup/128 (19.31, 0.0, 0.0)
+map BenchmarkArticle/Search/128 (467015.0, 2535632.0, 1113.0) (190.0, -92.0, 'best_D3D4')

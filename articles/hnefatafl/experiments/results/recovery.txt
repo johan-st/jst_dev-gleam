@@ -1,0 +1,38 @@
+=== RUN   TestArticleRedelivery
+=== RUN   TestArticleRedelivery/before_save
+    recovery_test.go:117: cut=before_save redelivery=6.002s deliveries=2 final_sequence=3 frames=3
+=== RUN   TestArticleRedelivery/after_save
+    recovery_test.go:117: cut=after_save redelivery=6.001s deliveries=2 final_sequence=3 frames=3
+--- PASS: TestArticleRedelivery (12.97s)
+    --- PASS: TestArticleRedelivery/before_save (6.72s)
+    --- PASS: TestArticleRedelivery/after_save (6.25s)
+=== RUN   TestRoomRecoveryAtEveryCut
+--- PASS: TestRoomRecoveryAtEveryCut (0.00s)
+=== RUN   TestComputerRecoveryAndRematch
+--- PASS: TestComputerRecoveryAndRematch (1.34s)
+=== RUN   TestArticleRedelivery
+=== RUN   TestArticleRedelivery/before_save
+    recovery_test.go:117: cut=before_save redelivery=6.005s deliveries=2 final_sequence=3 frames=3
+=== RUN   TestArticleRedelivery/after_save
+    recovery_test.go:117: cut=after_save redelivery=6.001s deliveries=2 final_sequence=3 frames=3
+--- PASS: TestArticleRedelivery (12.81s)
+    --- PASS: TestArticleRedelivery/before_save (6.65s)
+    --- PASS: TestArticleRedelivery/after_save (6.16s)
+=== RUN   TestRoomRecoveryAtEveryCut
+--- PASS: TestRoomRecoveryAtEveryCut (0.00s)
+=== RUN   TestComputerRecoveryAndRematch
+--- PASS: TestComputerRecoveryAndRematch (1.10s)
+=== RUN   TestArticleRedelivery
+=== RUN   TestArticleRedelivery/before_save
+    recovery_test.go:117: cut=before_save redelivery=6.001s deliveries=2 final_sequence=3 frames=3
+=== RUN   TestArticleRedelivery/after_save
+    recovery_test.go:117: cut=after_save redelivery=6.002s deliveries=2 final_sequence=3 frames=3
+--- PASS: TestArticleRedelivery (12.74s)
+    --- PASS: TestArticleRedelivery/before_save (6.59s)
+    --- PASS: TestArticleRedelivery/after_save (6.15s)
+=== RUN   TestRoomRecoveryAtEveryCut
+--- PASS: TestRoomRecoveryAtEveryCut (0.00s)
+=== RUN   TestComputerRecoveryAndRematch
+--- PASS: TestComputerRecoveryAndRematch (1.12s)
+PASS
+ok  	jst_dev/server/games/hnefatafl	42.502s

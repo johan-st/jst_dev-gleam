@@ -1,0 +1,40 @@
+=== RUN   TestArticleClockProbe
+trial 0 budget 4 elapsed_us 4608 depth 3 completed_nodes 5918 move {E3 F3}
+trial 0 budget 40 elapsed_us 40179 depth 4 completed_nodes 70681 move {E3 F3}
+trial 0 budget 400 elapsed_us 400444 depth 5 completed_nodes 671824 move {E3 F3}
+trial 1 budget 40 elapsed_us 40582 depth 4 completed_nodes 70681 move {E3 F3}
+trial 1 budget 400 elapsed_us 400117 depth 5 completed_nodes 671824 move {E3 F3}
+trial 1 budget 4 elapsed_us 5158 depth 3 completed_nodes 5918 move {E3 F3}
+trial 2 budget 400 elapsed_us 400288 depth 5 completed_nodes 671824 move {E3 F3}
+trial 2 budget 4 elapsed_us 4335 depth 3 completed_nodes 5918 move {E3 F3}
+trial 2 budget 40 elapsed_us 40824 depth 4 completed_nodes 70681 move {E3 F3}
+trial 3 budget 4 elapsed_us 4292 depth 3 completed_nodes 5918 move {E3 F3}
+trial 3 budget 40 elapsed_us 40810 depth 3 completed_nodes 5918 move {E3 F3}
+trial 3 budget 400 elapsed_us 400273 depth 5 completed_nodes 671824 move {E3 F3}
+trial 4 budget 40 elapsed_us 40920 depth 4 completed_nodes 70681 move {E3 F3}
+trial 4 budget 400 elapsed_us 400485 depth 5 completed_nodes 671824 move {E3 F3}
+trial 4 budget 4 elapsed_us 4391 depth 3 completed_nodes 5918 move {E3 F3}
+trial 5 budget 400 elapsed_us 400247 depth 5 completed_nodes 671824 move {E3 F3}
+trial 5 budget 4 elapsed_us 4182 depth 3 completed_nodes 5918 move {E3 F3}
+trial 5 budget 40 elapsed_us 40275 depth 4 completed_nodes 70681 move {E3 F3}
+trial 6 budget 4 elapsed_us 4746 depth 3 completed_nodes 5918 move {E3 F3}
+trial 6 budget 40 elapsed_us 40180 depth 4 completed_nodes 70681 move {E3 F3}
+trial 6 budget 400 elapsed_us 400706 depth 5 completed_nodes 671824 move {E3 F3}
+trial 7 budget 40 elapsed_us 40171 depth 4 completed_nodes 70681 move {E3 F3}
+trial 7 budget 400 elapsed_us 400271 depth 5 completed_nodes 671824 move {E3 F3}
+trial 7 budget 4 elapsed_us 4239 depth 3 completed_nodes 5918 move {E3 F3}
+trial 8 budget 400 elapsed_us 400292 depth 5 completed_nodes 671824 move {E3 F3}
+trial 8 budget 4 elapsed_us 4323 depth 3 completed_nodes 5918 move {E3 F3}
+trial 8 budget 40 elapsed_us 40756 depth 4 completed_nodes 70681 move {E3 F3}
+trial 9 budget 4 elapsed_us 4197 depth 3 completed_nodes 5918 move {E3 F3}
+trial 9 budget 40 elapsed_us 40251 depth 4 completed_nodes 70681 move {E3 F3}
+trial 9 budget 400 elapsed_us 400853 depth 5 completed_nodes 671824 move {E3 F3}
+trial 10 budget 40 elapsed_us 40844 depth 4 completed_nodes 70681 move {E3 F3}
+trial 10 budget 400 elapsed_us 400251 depth 5 completed_nodes 671824 move {E3 F3}
+trial 10 budget 4 elapsed_us 4659 depth 3 completed_nodes 5918 move {E3 F3}
+trial 11 budget 400 elapsed_us 400431 depth 5 completed_nodes 671824 move {E3 F3}
+trial 11 budget 4 elapsed_us 4156 depth 3 completed_nodes 5918 move {E3 F3}
+trial 11 budget 40 elapsed_us 40688 depth 4 completed_nodes 70681 move {E3 F3}
+--- PASS: TestArticleClockProbe (5.34s)
+PASS
+ok  	jst_dev/server/games/hnefatafl/ai	5.728s

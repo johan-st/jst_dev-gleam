@@ -1,0 +1,72 @@
+[
+  {
+    "slug": "teaching-my-blog-to-play-hnefatafl",
+    "id": "f47d9686-08d5-4407-9a52-22b597b8aa77",
+    "tags": [
+      "hnefatafl",
+      "go",
+      "ai",
+      "nats",
+      "gleam"
+    ]
+  },
+  {
+    "slug": "hnefatafl-400-milliseconds",
+    "id": "ed00367b-89f8-4dd7-ab45-e248ce01c5c9",
+    "tags": [
+      "hnefatafl",
+      "ai",
+      "go",
+      "self-play"
+    ]
+  },
+  {
+    "slug": "is-hnefatafl-fair",
+    "id": "0fcfaf71-bdb9-459d-a9e8-104242cd77c2",
+    "tags": [
+      "hnefatafl",
+      "game-design",
+      "ai",
+      "self-play"
+    ]
+  },
+  {
+    "slug": "teaching-a-computer-to-lose",
+    "id": "04d029a8-6071-468e-9816-4ae985682d96",
+    "tags": [
+      "hnefatafl",
+      "ai",
+      "game-design"
+    ]
+  },
+  {
+    "slug": "event-sourcing-hnefatafl",
+    "id": "494c3929-27d0-4296-b405-423b87b9ae70",
+    "tags": [
+      "hnefatafl",
+      "nats",
+      "go",
+      "gleam",
+      "event-sourcing"
+    ]
+  },
+  {
+    "slug": "hnefatafl-linked-list",
+    "id": "c4abaa38-c907-4fba-bed2-e11e548b23d1",
+    "tags": [
+      "hnefatafl",
+      "go",
+      "benchmarks"
+    ]
+  },
+  {
+    "slug": "hnefatafl-search-tree",
+    "id": "64967cb4-4593-4ee9-a1bf-b86cdcd9ff90",
+    "tags": [
+      "hnefatafl",
+      "ai",
+      "go",
+      "algorithms"
+    ]
+  }
+]

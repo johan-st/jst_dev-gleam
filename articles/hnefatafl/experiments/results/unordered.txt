@@ -1,0 +1,9 @@
+=== RUN   TestArticleTree
+unordered depth 1 nodes 56 cumulative 56 score 18 move {E4 F4}
+unordered depth 2 nodes 1142 cumulative 1198 score 0 move {E3 F3}
+unordered depth 3 nodes 13213 cumulative 14411 score 36 move {E3 F3}
+unordered depth 4 nodes 212768 cumulative 227179 score 0 move {E3 F3}
+unordered depth 5 nodes 17867766 cumulative 18094945 score 54 move {E3 F3}
+--- PASS: TestArticleTree (25.60s)
+PASS
+ok  	jst_dev/server/games/hnefatafl/ai	26.798s

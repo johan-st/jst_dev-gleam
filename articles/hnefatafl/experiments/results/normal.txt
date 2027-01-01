@@ -1,0 +1,10 @@
+=== RUN   TestArticleTree
+all edges by ply (index 0 = root) [1 56 4408 248616 19160008], captures [0 0 40 1744 348952], wins [0 0 0 0 0], scores [0 18 0 36 0]
+normal depth 1 nodes 56 cumulative 56 score 18 move {E4 F4}
+normal depth 2 nodes 595 cumulative 651 score 0 move {E3 G3}
+normal depth 3 nodes 5267 cumulative 5918 score 36 move {E3 F3}
+normal depth 4 nodes 64763 cumulative 70681 score 0 move {E3 F3}
+normal depth 5 nodes 601143 cumulative 671824 score 54 move {E3 F3}
+--- PASS: TestArticleTree (31.10s)
+PASS
+ok  	jst_dev/server/games/hnefatafl/ai	32.027s
