@@ -72,13 +72,14 @@ func New(ctx context.Context, nc *nats.Conn, jwtSecret string, l *jst_log.Logger
 		}
 	}
 	management.routes(s.mux, nc)
+	s.mux.HandleFunc("POST /api/diagnostics", diagnostics())
 	dashboardRoutes(s.mux, dashboard, management.authorize)
 	routes(s.mux, l.WithBreadcrumb("route"), s.articleRepo, nc, s.embedFs, jwtSecret, dev, bridge, management.permissions, management.authorize, management)
 
 	// Apply global middleware to create the final handler
 	// note: last added is first called
 	var handler http.Handler = s.mux
-	handler = logger(l.WithBreadcrumb("log"), handler)
+	handler = requestEvents(jst_log.Events, s.mux, handler)
 	handler = authJwt(jwtSecret, handler)
 	// handler = authJwtDummy(jwtSecret, handler)
 	handler = cors(l.WithBreadcrumb("cors"), handler)

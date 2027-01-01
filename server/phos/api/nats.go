@@ -10,9 +10,31 @@ import (
 	"github.com/nats-io/nats.go/micro"
 )
 
+type observerKey struct{}
+
+// ObserveRequests measures gateway calls even when the Phos exporter is off.
+// Only fixed service subjects, timings and failure flags reach the observer.
+func ObserveRequests(ctx context.Context, observe func(string, time.Duration, error, bool)) context.Context {
+	return context.WithValue(ctx, observerKey{}, observe)
+}
+
+func observe(ctx context.Context, subject string) func(*nats.Msg, error) {
+	record, _ := ctx.Value(observerKey{}).(func(string, time.Duration, error, bool))
+	if record == nil {
+		return nil
+	}
+	start := time.Now()
+	return func(reply *nats.Msg, err error) {
+		record(subject, time.Since(start), err, reply != nil && reply.Header.Get(micro.ErrorCodeHeader) != "")
+	}
+}
+
 // Request propagates the trace on an existing request with a fixed timeout.
 // Subjects passed to tracing must be service constants, never resource IDs.
-func Request(ctx context.Context, nc *nats.Conn, subject string, data []byte, timeout time.Duration) (*nats.Msg, error) {
+func Request(ctx context.Context, nc *nats.Conn, subject string, data []byte, timeout time.Duration) (reply *nats.Msg, err error) {
+	if record := observe(ctx, subject); record != nil {
+		defer func() { record(reply, err) }()
+	}
 	if exporter(ctx) == nil {
 		return nc.Request(subject, data, timeout)
 	}
@@ -22,7 +44,10 @@ func Request(ctx context.Context, nc *nats.Conn, subject string, data []byte, ti
 }
 
 // RequestWithContext preserves the caller's cancellation and deadline.
-func RequestWithContext(ctx context.Context, nc *nats.Conn, subject string, data []byte) (*nats.Msg, error) {
+func RequestWithContext(ctx context.Context, nc *nats.Conn, subject string, data []byte) (reply *nats.Msg, err error) {
+	if record := observe(ctx, subject); record != nil {
+		defer func() { record(reply, err) }()
+	}
 	if exporter(ctx) == nil {
 		return nc.RequestWithContext(ctx, subject, data)
 	}

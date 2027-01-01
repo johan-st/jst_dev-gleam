@@ -323,6 +323,108 @@ async function computerGames(board, lobby, guest) {
   console.log("PASS computer opening, reply, replay, refresh, private spectator link and mobile setup");
 }
 
+// Hold the real, origin-wide cookie migration lock in another browser tab.
+async function holdGuestLock(context) {
+  const tab = await context.newPage();
+  await tab.goto("/favicon.ico");
+  await tab.evaluate(() => new Promise(held => {
+    navigator.locks.request("jst.guest", () => new Promise(release => {
+      window.releaseGuest = release;
+      held();
+    }));
+  }));
+  return async () => {
+    await tab.evaluate(() => window.releaseGuest());
+    await tab.close();
+  };
+}
+
+function diagnostic(page, event, source) {
+  return page.waitForResponse(r => r.url() === baseURL + "/api/diagnostics"
+    && r.request().postDataJSON().event === event && r.request().postDataJSON().source === source
+    && r.status() === 204);
+}
+
+async function memberJoinRecovery(browser, admin) {
+  const context = await browser.newContext({ baseURL, viewport: { width: 390, height: 844 } });
+  const recipient = await context.newPage();
+  const host = await admin.newPage();
+  recipient.setDefaultTimeout(7500);
+  host.setDefaultTimeout(7500);
+  // Lose the seat delta too. Only a fresh, authorized snapshot can confirm it.
+  let accepting = "";
+  let snapshotAttempt;
+  await recipient.routeWebSocket(url => url.pathname === api + "mine", socket => {
+    const server = socket.connectToServer();
+    server.onMessage(data => {
+      const frame = JSON.parse(data);
+      if (accepting && frame.id === accepting) return;
+      if (Array.isArray(frame) && frame.some(row => row.id === accepting && row.status === "playing")) {
+        snapshotAttempt = new URL(socket.url()).searchParams.get("attempt");
+      }
+      socket.send(data);
+    });
+  });
+  await recipient.goto("/games");
+  await login(recipient, "bob");
+  const { id } = await (await post(admin, "create", { username: "bob", side: "defenders" })).json();
+  await host.goto(setup + "/" + id);
+  await visible(host, "Game log");
+  await button(recipient, "Accept").waitFor();
+  const release = await holdGuestLock(context);
+  let accepts = 0;
+  let attempt;
+  const history = await recipient.evaluate(() => window.history.length);
+  await recipient.route("**/" + id + "/accept", async route => {
+    accepts++;
+    attempt = route.request().headers()["x-jst-attempt"];
+    // Let the real server commit and publish the seat, then lose only the response.
+    const saved = await route.fetch();
+    assert.equal(saved.status(), 200);
+    await route.abort("connectionreset");
+  });
+  const lost = diagnostic(recipient, "accept_unconfirmed", "member");
+  const ready = diagnostic(recipient, "game_ready", "member");
+  accepting = id;
+  await button(recipient, "Accept").press("Enter");
+  await visible(recipient, "Game log");
+  assert.equal(recipient.url(), baseURL + setup + "/" + id);
+  assert.equal(accepts, 1);
+  assert.ok(attempt);
+  assert.equal(snapshotAttempt, attempt);
+  for (const response of await Promise.all([lost, ready])) {
+    assert.equal(response.request().headers()["x-jst-attempt"], attempt);
+    assert.equal(response.request().headers().referer, undefined);
+    assert.deepEqual(Object.keys(response.request().postDataJSON()).sort(),
+      ["elapsed_ms", "event", "hidden", "online", "page", "retries", "source"]);
+    assert.ok(!response.request().postData().includes(id));
+  }
+  assert.equal(await recipient.evaluate(() => window.history.length), history + 1);
+  await release();
+  await play(host, id, "E3", "D3");
+  await play(recipient, id, "E2", "C2");
+
+  // A heartbeat without an initial board must not leave the page opening forever.
+  let openings = 0;
+  await recipient.routeWebSocket(url => url.pathname === api + id + "/live", socket => {
+    if (++openings === 1) socket.send(JSON.stringify({ unchanged: true }));
+    else socket.connectToServer();
+  });
+  recipient.setDefaultTimeout(16000);
+  const stalled = diagnostic(recipient, "game_socket_timeout", "direct");
+  const recovered = diagnostic(recipient, "game_ready", "direct");
+  await recipient.reload();
+  await visible(recipient, "Move 2 of 2");
+  const [timeout, reopened] = await Promise.all([stalled, recovered]);
+  assert.equal(openings, 2);
+  assert.equal(timeout.request().headers()["x-jst-attempt"], reopened.request().headers()["x-jst-attempt"]);
+  assert.equal(reopened.request().postDataJSON().retries, 1);
+  await context.close();
+  await host.close();
+  console.log("PASS lost accept response and delta with blocked guest lock, one navigation, both seats playable on refresh");
+  console.log("PASS a silent board after refresh reconnects automatically");
+}
+
 async function run(browser) {
   const admin = await browser.newContext({ baseURL });
   await registerMembers(browser, admin);
@@ -335,7 +437,7 @@ async function run(browser) {
   let revoked = false;
   let boardUpdates = 0;
   board.on("websocket", socket => {
-    if (!socket.url().endsWith("/live") || !socket.url().includes(api)) return;
+    if (!new URL(socket.url()).pathname.endsWith("/live") || !socket.url().includes(api)) return;
     socket.on("framereceived", ({ payload }) => {
       if (!JSON.parse(payload).history) return;
       boardUpdates++;
@@ -362,17 +464,37 @@ async function run(browser) {
   console.log("PASS guest setup and private directory restrictions");
 
   const newHost=await browser.newPage({baseURL});
-  const newGuest=await browser.newPage({baseURL});
+  const guestContext=await browser.newContext({baseURL});
+  const newGuest=await guestContext.newPage();
+  newGuest.setDefaultTimeout(7500);
   const match=await create(newHost);
   await newGuest.goto(match.join);
+  const release = await holdGuestLock(guestContext);
+  const timeout = diagnostic(newGuest, "visitor_lock_timeout", "game");
+  let guestJoins = 0;
+  let sessions = 0;
+  newGuest.on("request", r => {
+    if (r.url().endsWith(match.id + "/join")) guestJoins++;
+    if (r.url().endsWith(api + "session")) sessions++;
+  });
   await button(newGuest,"Join game").click();
+  await timeout;
+  await visible(newGuest, "Another tab is setting up");
+  assert.equal(guestJoins, 0);
+  assert.equal(sessions, 0);
+  assert.equal(newGuest.url(), match.join);
+  await button(newGuest, "Try again").press("Enter");
+  await release();
   await visible(newGuest,"Game log");
+  assert.equal(guestJoins, 1);
+  assert.equal(sessions, 1);
+  assert.equal(newGuest.url(), match.room);
   await newHost.reload();
   await play(newHost,match.id,"E3","D3");
   await play(newGuest,match.id,"E2","C2");
   await newHost.close();
-  await newGuest.close();
-  console.log("PASS guest hosting, private guest joins and moves on reload");
+  await guestContext.close();
+  console.log("PASS guest lock timeout, keyboard retry, one private join and moves on reload");
   const alice = await login(lobby, "alice");
   await visible(lobby, "No games or invitations");
   await computerGames(board, lobby, guest);
@@ -459,6 +581,7 @@ async function run(browser) {
   await visible(board, "Game access unavailable");
   assert.deepEqual(errors, []);
   console.log("PASS live role revocation, cached game/chat cleared, reads and writes denied after refresh");
+  await memberJoinRecovery(browser, admin);
 }
 
 (async () => {

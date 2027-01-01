@@ -1,4 +1,5 @@
 import { ensureVisitor } from "./visitor.ffi.mjs";
+import { report } from "./diagnostics.ffi.mjs";
 
 // Transport only. Lustre owns rendering and the room model.
 const api = "/api/chat/";
@@ -13,9 +14,11 @@ export function clock(ms) {
   return time.format(ms);
 }
 
-async function post(path, body) {
+async function post(path, body, attempt) {
+  const headers = { "Content-Type": "application/json" };
+  if (attempt) headers["X-Jst-Attempt"] = attempt;
   const response = await fetch(api + path, {
-    method: "POST", headers: { "Content-Type": "application/json" },
+    method: "POST", headers,
     body: JSON.stringify(body), signal: AbortSignal.timeout(10000),
   });
   if (!response.ok) throw response;
@@ -41,6 +44,9 @@ export function leaveChat(id, done) {
 export function connect(id, token, receive, created) {
   leave(id);
   const view = { id, receive, created, after: "", delay: 500, lastPulse: 0, timers: new Map(), controller: new AbortController() };
+  const attempt = crypto.randomUUID();
+  const start = performance.now();
+  let retries = 0;
   connections.set(channel(id), view);
   const active = () => connections.get(channel(id)) === view;
   // Report only a rendered, foreground conversation at the newest message.
@@ -71,6 +77,7 @@ export function connect(id, token, receive, created) {
   }
   const retry = () => {
     if (!active()) return;
+    retries++;
     view.joined = false;
     clearTimeout(view.presence);
     clearTimeout(view.guard);
@@ -83,37 +90,50 @@ export function connect(id, token, receive, created) {
   async function open() {
     if (!active()) return;
     try {
-      await ensureVisitor(post);
+      await ensureVisitor(post, attempt, "chat");
       if (!active()) return;
       if (token) {
         if (document.hidden) {
           document.addEventListener("visibilitychange", open, {once:true,signal:view.controller.signal});
           return;
         }
-        await post(encodeURIComponent(id) + "/join", {token});
+        await post(encodeURIComponent(id) + "/join", {token}, attempt);
         if (!active()) return;
         token = "";
         history.replaceState(history.state, "", location.pathname + location.search);
       }
       const url = new URL(api + "live", location.href);
+      url.searchParams.set("attempt", attempt);
       url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
       if (id) url.searchParams.set("room", id);
       if (view.limit) url.searchParams.set("limit", view.limit);
       if (view.after) url.searchParams.set("after", view.after);
       const socket = view.socket = new WebSocket(url);
+      let reason = "chat_socket_closed";
+      view.timeout = event => {
+        reason = event;
+        socket.close();
+      };
       const guard = () => {
         clearTimeout(view.guard);
-        view.guard = setTimeout(() => socket.close(), 45000);
+        view.guard = setTimeout(() => view.timeout("chat_socket_timeout"), 45000);
       };
       guard();
-      socket.onclose = retry;
+      socket.onclose = () => {
+        if (!active() || socket !== view.socket) return;
+        report(reason, attempt, start, retries, channel(id));
+        retry();
+      };
       socket.onmessage = ({ data }) => {
         if (!active() || socket !== view.socket) return;
         guard();
         const f = JSON.parse(data);
         if (f.kind === "ping" && !id) return;
         if (f.kind === "denied") leave(id);
-        if (f.kind === "ready") view.delay = 500;
+        if (f.kind === "ready") {
+          view.delay = 500;
+          retries = 0;
+        }
         if (f.kind === "online" || f.kind === "away") {
           view.lastSeen = time.format(Date.now());
           clearTimeout(view.presence);
@@ -152,7 +172,10 @@ export function connect(id, token, receive, created) {
       if ([400, 401, 403, 404, 405].includes(error.status)) {
         leave(id);
         receive('{"kind":"denied"}');
-      } else retry();
+      } else {
+        if (error.message !== "session busy") report("chat_admission_failed", attempt, start, retries, channel(id));
+        retry();
+      }
     }
   }
   open();
@@ -219,7 +242,7 @@ export function command(kind, text, id, target) {
   }
   if (view.socket?.readyState !== WebSocket.OPEN) return view.receive('{"kind":"offline"}');
   view.socket.send(JSON.stringify({ kind, text, id, target }));
-  view.timers.set(id, setTimeout(() => view.socket.close(), 10000));
+  view.timers.set(id, setTimeout(() => view.timeout("chat_command_timeout"), 10000));
 }
 
 // A second interaction can arrive before Lustre has painted the first.

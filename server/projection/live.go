@@ -3,10 +3,11 @@ package projection
 import (
 	"container/list"
 	"context"
-	"log"
 	"strings"
 	"sync"
 	"time"
+
+	"jst_dev/server/jst_log"
 
 	"github.com/nats-io/nats.go/jetstream"
 )
@@ -122,7 +123,7 @@ func (p *Runner[S, E]) deliver(s *session[S], msg jetstream.Msg, seq uint64) err
 		if err := p.advance(&r, seq, msg.Data()); err != nil {
 			// Recover on the next access. A bad key cannot poison other rooms.
 			s.remove(key)
-			log.Printf("projection %s at %d: %v", p.model.Stream, seq, err)
+			jst_log.Events.Error("projection_apply", "stream", p.model.Stream, "sequence", seq, "error", jst_log.ErrorCode(err))
 		} else {
 			p.remember(s, r)
 		}
@@ -222,7 +223,7 @@ func (p *Runner[S, E]) run(s *session[S]) {
 		if p.ctx.Err() != nil || p.js.Conn().IsClosed() {
 			return
 		}
-		log.Printf("projection %s restarting: %v", p.model.Stream, err)
+		jst_log.Events.Warn("projection_restart", "stream", p.model.Stream, "error", jst_log.ErrorCode(err))
 		for {
 			select {
 			case <-p.ctx.Done():
@@ -240,7 +241,7 @@ func (p *Runner[S, E]) run(s *session[S]) {
 				continue
 			}
 			if info.Created.UTC().Format(time.RFC3339Nano) != p.generation {
-				log.Printf("projection %s journal replaced, reopen required", p.model.Stream)
+				jst_log.Events.Error("projection_reopen_required", "stream", p.model.Stream)
 				return
 			}
 			s, err = p.subscribe()

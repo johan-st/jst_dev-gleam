@@ -52,6 +52,17 @@ func (l *chatLimits) allow(key string, burst int, interval time.Duration, now ti
 	return accepted
 }
 
+// Only used for in-memory rate limiting. Never attach the address to logs.
+func clientHost(r *http.Request) string {
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	if os.Getenv("FLY_APP_NAME") != "" {
+		if addr, err := netip.ParseAddr(r.Header.Get("Fly-Client-IP")); err == nil {
+			host = addr.String()
+		}
+	}
+	return host
+}
+
 func (b chatBoundary) allowed(r *http.Request, kind string) bool {
 	burst, interval := 12, 500*time.Millisecond
 	switch kind {
@@ -70,12 +81,7 @@ func (b chatBoundary) allowed(r *http.Request, kind string) bool {
 		return false
 	}
 	if userIDFromRequest(r) == "" {
-		host, _, _ := net.SplitHostPort(r.RemoteAddr)
-		if os.Getenv("FLY_APP_NAME") != "" {
-			if addr, err := netip.ParseAddr(r.Header.Get("Fly-Client-IP")); err == nil {
-				host = addr.String()
-			}
-		}
+		host := clientHost(r)
 		if !b.limits.allow(kind+"/ip/"+host, 4*burst, interval/4, now) {
 			return false
 		}

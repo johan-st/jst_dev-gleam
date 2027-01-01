@@ -3,6 +3,7 @@ package jst_log
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,7 +39,6 @@ type LoggerSubjects struct {
 type LogMessage struct {
 	level Level
 	msg   string
-	args  []any
 }
 type Logger struct {
 	nc          *nats.Conn
@@ -70,7 +70,7 @@ func (l *Logger) Connect(nc *nats.Conn) {
 
 	// publish queued messages
 	for _, msg := range l.queue {
-		l.log(msg.level, msg.msg, msg.args...)
+		l.log(msg.level, msg.msg)
 	}
 	l.queue = []LogMessage{}
 
@@ -135,15 +135,21 @@ func (l *Logger) Fatal(msg string, args ...any) {
 func (l *Logger) log(level Level, msg string, args ...any) {
 	msg = strings.TrimSuffix(msg, "\n")
 
-	// Always format first so local logs include args too
+	// Redact transport errors before either local output or NATS publication.
 	if len(args) > 0 {
+		args = slices.Clone(args)
+		for i, arg := range args {
+			if err, ok := arg.(error); ok {
+				args[i] = ErrorCode(err)
+			}
+		}
 		msg = fmt.Sprintf(msg, args...)
 	}
 
 	if l.nc == nil {
 		fmt.Printf("[local] %s\n", msg)
 		l.mu.Lock()
-		l.queue = append(l.queue, LogMessage{level, msg, args})
+		l.queue = append(l.queue, LogMessage{level, msg})
 		l.mu.Unlock()
 		return
 	}

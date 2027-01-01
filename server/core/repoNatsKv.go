@@ -275,7 +275,7 @@ func (r *repoKv[V]) entryToUpdate(entry jetstream.KeyValueEntry) RepoUpdate[V] {
 	value, err := value.FromBytes(entry.Value())
 	if err != nil {
 		// Log error but don't fail the update
-		r.l.Error("value from bytes: " + err.Error())
+		r.l.Error("value from bytes: %v", err)
 		return RepoUpdate[V]{
 			operation: operation,
 			key:       key,

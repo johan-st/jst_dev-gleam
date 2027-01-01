@@ -130,6 +130,7 @@ pub type Msg {
   Create
   Created(String, Bool)
   Join
+  RetryConnection
   Snapshot(String)
   Receipt(round: Int, ply: Int)
   Status(String)
@@ -166,10 +167,14 @@ fn sound(model: Model, cue: String) -> Effect(Msg) {
 fn connect(
   id: String,
   round: Int,
+  accepted_attempt: String,
   receive: fn(String) -> Nil,
   delivered: fn(Int, Int) -> Nil,
   status: fn(String) -> Nil,
 ) -> Nil
+
+@external(javascript, "./hnefatafl.ffi.mjs", "boardDecoded")
+fn board_decoded(id: String, ok: Bool) -> Nil
 
 @external(javascript, "./hnefatafl.ffi.mjs", "acknowledge")
 fn acknowledge(id: String, round: Int, ply: Int) -> Nil
@@ -397,6 +402,11 @@ pub fn can_open(model: Model) -> Bool {
 
 /// Close the previous room and subscribe only while its page is active.
 pub fn start(model: Model) -> Effect(Msg) {
+  start_room(model, "")
+}
+
+/// Reuse the attempt only when navigating directly from a confirmed member seat.
+pub fn start_room(model: Model, accepted_attempt: String) -> Effect(Msg) {
   use dispatch <- effect.from
   leave()
   case model.id, model.invited, can_open(model) {
@@ -405,6 +415,7 @@ pub fn start(model: Model) -> Effect(Msg) {
       connect(
         model.id,
         model.target_round,
+        accepted_attempt,
         fn(raw) { dispatch(Snapshot(raw)) },
         fn(round, ply) { dispatch(Receipt(round, ply)) },
         fn(text) { dispatch(Status(text)) },
@@ -780,6 +791,10 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         )
       }
     SignIn | Created(_, _) -> #(model, effect.none())
+    RetryConnection -> {
+      let next = Model(..model, notice: "")
+      #(next, start(next))
+    }
     Join if model.challenge_link && model.auth == session.Unauthenticated -> #(
       model,
       effect.none(),
@@ -816,11 +831,23 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       ),
       effect.none(),
     )
-    Snapshot(raw) ->
-      case json.parse(raw, room_decoder()) {
-        Ok(Room(history: [_, ..], ..) as room) -> received(model, room)
-        _ -> update(model, Status("Could not read the game."))
+    Snapshot(raw) -> {
+      let #(ok, result) = case json.parse(raw, room_decoder()) {
+        Ok(Room(history: [_, ..], ..) as room) -> #(True, received(model, room))
+        _ -> #(False, update(model, Status("Could not read the game.")))
       }
+      let #(next, effect) = result
+      case model.online && ok {
+        True -> #(next, effect)
+        False -> #(
+          next,
+          effect.batch([
+            effect,
+            effect.from(fn(_) { board_decoded(model.id, ok) }),
+          ]),
+        )
+      }
+    }
     Receipt(round, ply) -> {
       let delivery = case model.room, model.delivery {
         Some(room), Saved if !room.computer && room.round == round ->

@@ -41,6 +41,10 @@ Send `{"side":"attackers","computer":true}` or `{"side":"defenders","computer":t
 
 Choose a side and select a member under **Opponent**. **Create and invite** reserves the other seat in one operation. You can also create a room first and use **Invite member** while waiting. The recipient can **Accept** or **Decline** on Games. Accepting opens the board.
 
+The acceptance response or a confirmed seat in the account's private Games feed can open the board. If the reply is lost, the browser checks a fresh snapshot for up to four seconds. Leaving Games or changing accounts cancels pending navigation. The client never repeats the acceptance automatically.
+
+Guest setup waits up to 2.5 seconds for another tab to finish updating the shared session. A blocked tab shows **Try again** and retries automatically. See [join diagnostics](../../jst_log/README.md) to trace an attempt.
+
 Only one player can hold a reservation. The player link pauses until the invitation is withdrawn or declined. Accepting fills the seat. Spectators can chat and watch the board. Only players can move. To invite a guest, choose **Share a player link** and copy the link after creating the room. Use a second browser profile for local guest play.
 
 ## Game panel

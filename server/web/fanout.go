@@ -104,7 +104,7 @@ func (c *rtClient) listen(key feedKey, pattern string, startSeq uint64, batch in
 		if key.kind == "sub" {
 			sub, err := b.nc.Subscribe(key.name, f.publishSubject)
 			if err != nil {
-				b.log.Error("subscribe %s: %v", key.name, err)
+				b.log.Error("subscribe failed: %v", err)
 				return
 			}
 			f.stop = func() { _ = sub.Unsubscribe() }
@@ -194,7 +194,7 @@ func (f *feed) run(ctx context.Context, startSeq uint64, batch int) {
 	// still be detaching when a replacement subscription is opened.
 	delete(f.bridge.feeds, f.key)
 	f.stop()
-	f.bridge.log.Error("realtime %s %s stopped: %v", f.key.kind, f.key.name, err)
+	f.bridge.log.Error("realtime %s stopped: %v", f.key.kind, err)
 	for l := range f.listeners {
 		l.client.cancel()
 	}

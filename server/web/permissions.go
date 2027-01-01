@@ -40,7 +40,9 @@ type permissionLookup func(context.Context, string) (whoAPI.Permissions, []strin
 // Neither the browser nor the JWT supplies action names or proof material.
 type authorize func(r *http.Request, resource []string, command []byte, actions ...string) error
 
-func (m Management) authorize(r *http.Request, resource []string, command []byte, actions ...string) error {
+func (m Management) authorize(r *http.Request, resource []string, command []byte, actions ...string) (err error) {
+	start := time.Now()
+	defer func() { accessTiming(r.Context(), start, err) }()
 	id := userIDFromRequest(r)
 	exp, _ := r.Context().Value(sessionExpiryKey{}).(int64)
 	if id == "" || id == access.GameGuest || id == access.ChatGuest || exp <= time.Now().Unix() || m.Users == nil || !m.Users.Active(r.Context(), id) {
@@ -52,7 +54,9 @@ func (m Management) authorize(r *http.Request, resource []string, command []byte
 
 // Only game and chat session handlers can select a guest subject. An
 // authenticated or expired login must never acquire fallback permissions.
-func (m Management) authorizeGuest(r *http.Request, subject string, path []string, data []byte, actions ...string) error {
+func (m Management) authorizeGuest(r *http.Request, subject string, path []string, data []byte, actions ...string) (err error) {
+	start := time.Now()
+	defer func() { accessTiming(r.Context(), start, err) }()
 	now := time.Now().Unix()
 	if now <= 0 || (subject != access.GameGuest && subject != access.ChatGuest) || userIDFromRequest(r) != "" || hasLoginCookie(r) {
 		return rights.ErrDenied

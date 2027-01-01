@@ -62,7 +62,6 @@ func NewWithConfig(ctx context.Context, nc *nats.Conn, l *jst_log.Logger, ntfySe
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 
-	l.Debug("ntfy server: %s", ntfyServer)
 	l.Debug("ntfy token configured: %t", ntfyToken != "")
 	l.Debug("http client timeout: %s", httpClient.Timeout)
 	return Ntfy{
@@ -155,11 +154,15 @@ func (n *Ntfy) handleNotification(ctx context.Context, req micro.Request) {
 		fail("400", "invalid ntfy topic")
 		return
 	}
-	if err := n.sendNtfyNotification(ctx, notification, topic); err != nil {
-		n.l.Error("notification %s failed: %v", notification.ID, err)
+	start := time.Now()
+	status, err := n.sendNtfyNotification(ctx, notification, topic)
+	elapsed := time.Since(start).Milliseconds()
+	if err != nil {
+		jst_log.Events.Error("notification_publish", "status", status, "duration_ms", elapsed, "error", jst_log.ErrorCode(err))
 		fail("502", "failed to publish notification")
 		return
 	}
+	jst_log.Events.Info("notification_publish", "status", status, "duration_ms", elapsed)
 	if req.Reply() != "" {
 		if err := req.Respond([]byte("success")); err != nil {
 			n.l.Error("failed to send success response: %v", err)
@@ -168,7 +171,7 @@ func (n *Ntfy) handleNotification(ctx context.Context, req micro.Request) {
 }
 
 // Send notification via ntfy.sh
-func (n *Ntfy) sendNtfyNotification(ctx context.Context, notification Notification, topic string) error {
+func (n *Ntfy) sendNtfyNotification(ctx context.Context, notification Notification, topic string) (int, error) {
 	// Build ntfy.sh request
 	url := fmt.Sprintf("%s/%s", n.ntfyServer, topic)
 
@@ -178,7 +181,7 @@ func (n *Ntfy) sendNtfyNotification(ctx context.Context, notification Notificati
 	// Create HTTP request
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, body)
 	if err != nil {
-		return errors.New("failed to create ntfy request")
+		return 0, err
 	}
 
 	// Set headers
@@ -205,16 +208,15 @@ func (n *Ntfy) sendNtfyNotification(ctx context.Context, notification Notificati
 	// Send request
 	resp, err := n.httpClient.Do(req)
 	if err != nil {
-		// Transport errors can include the full URL, which contains the topic.
-		return errors.New("ntfy request failed")
+		return 0, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 8192))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("ntfy request failed with status %d", resp.StatusCode)
+		return resp.StatusCode, errors.New("notification rejected")
 	}
 
-	return nil
+	return resp.StatusCode, nil
 }
 
 // Map our priority levels to ntfy.sh priority levels

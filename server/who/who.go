@@ -176,7 +176,7 @@ func (w *Who) handleUserCreate() micro.HandlerFunc {
 		l.Debug("got request")
 		err = json.Unmarshal(req.Data(), &reqData)
 		if err != nil {
-			l.Warn(fmt.Sprintf("failed to unmarshal user create request: %s", err.Error()))
+			l.Warn("failed to unmarshal user create request: %v", err)
 			if err := req.Error("INVALID_REQUEST", "invalid request", []byte(err.Error())); err != nil {
 				l.Error("failed to respond to user create request: %v", err)
 			}
@@ -184,7 +184,7 @@ func (w *Who) handleUserCreate() micro.HandlerFunc {
 		}
 		reqData.Normalize()
 		if err := reqData.Validate(); err != nil {
-			l.Warn(fmt.Sprintf("invalid user create request: %s", err.Error()))
+			l.Warn("invalid user create request: %v", err)
 			if err := req.Error("INVALID_REQUEST", "invalid request", []byte(err.Error())); err != nil {
 				l.Error("failed to respond to user create request: %v", err)
 			}
@@ -210,7 +210,7 @@ func (w *Who) handleUserCreate() micro.HandlerFunc {
 
 		user, err = w.userCreate(reqData)
 		if err != nil {
-			l.Error(fmt.Sprintf("failed to create user: %s", err.Error()))
+			l.Error("failed to create user: %v", err)
 			if err := req.Error("SERVER_ERROR", "server error", []byte(err.Error())); err != nil {
 				l.Error("failed to respond to user create request: %v", err)
 			}
@@ -237,14 +237,14 @@ func (w *Who) handleUserGet() micro.HandlerFunc {
 		l.Debug("got request")
 		err = json.Unmarshal(req.Data(), &reqData)
 		if err != nil {
-			l.Warn(fmt.Sprintf("failed to unmarshal user get request: %s", err.Error()))
+			l.Warn("failed to unmarshal user get request: %v", err)
 			if err := req.Error("INVALID_REQUEST", "invalid request", []byte(err.Error())); err != nil {
 				l.Error("failed to respond to user get request: %v", err)
 			}
 			return
 		}
 		if err := reqData.Validate(); err != nil {
-			l.Warn(fmt.Sprintf("invalid user get request: %s", err.Error()))
+			l.Warn("invalid user get request: %v", err)
 			if err := req.Error("INVALID_REQUEST", "invalid request", []byte(err.Error())); err != nil {
 				l.Error("failed to respond to user get request: %v", err)
 			}
@@ -253,14 +253,14 @@ func (w *Who) handleUserGet() micro.HandlerFunc {
 		if reqData.ID != "" {
 			user, err = w.userRepo.Get(reqData.ID)
 			if err != nil {
-				l.Warn(fmt.Sprintf("error getting user with id: %s", reqData.ID))
+				l.Warn("account lookup by id failed")
 				if err := req.Error("SERVER_ERROR", "server error while getting user", []byte("error getting user with id: "+reqData.ID)); err != nil {
 					l.Error("failed to respond to user get request: %v", err)
 				}
 				return
 			}
 			if user.ID == "" {
-				l.Info(fmt.Sprintf("user not found with id: %s", reqData.ID))
+				l.Info("account not found")
 				if err := req.Error("USER_NOT_FOUND", "user not found", []byte("user not found with id: "+reqData.ID)); err != nil {
 					l.Error("failed to send error response: %v", err)
 				}
@@ -269,14 +269,14 @@ func (w *Who) handleUserGet() micro.HandlerFunc {
 		} else if reqData.Email != "" {
 			user, err = w.userRepo.GetByEmail(reqData.Email)
 			if err != nil {
-				l.Warn(fmt.Sprintf("error getting user with email: %s", reqData.Email))
+				l.Warn("account lookup by email failed")
 				if err := req.Error("SERVER_ERROR", "server error while getting user", []byte("error getting user with email: "+reqData.Email)); err != nil {
 					l.Error("failed to respond to user get request: %v", err)
 				}
 				return
 			}
 			if user.ID == "" {
-				l.Info(fmt.Sprintf("user not found with email: %s", reqData.Email))
+				l.Info("account not found")
 				if err := req.Error("USER_NOT_FOUND", "user not found", []byte("user not found with email: "+reqData.Email)); err != nil {
 					l.Error("failed to respond to user get request: %v", err)
 				}
@@ -305,7 +305,7 @@ func (w *Who) handleUserUpdate() micro.HandlerFunc {
 		l.Debug("got request")
 		err = json.Unmarshal(req.Data(), &reqData)
 		if err != nil {
-			l.Warn(fmt.Sprintf("failed to unmarshal user update request: %s", err.Error()))
+			l.Warn("failed to unmarshal user update request: %v", err)
 			if err := req.Error("INVALID_REQUEST", "invalid request", []byte(err.Error())); err != nil {
 				l.Error("failed to respond to user update request: %v", err)
 			}
@@ -313,7 +313,7 @@ func (w *Who) handleUserUpdate() micro.HandlerFunc {
 		}
 		reqData.Normalize()
 		if err := reqData.Validate(); err != nil {
-			l.Warn(fmt.Sprintf("invalid user update request: %s", err.Error()))
+			l.Warn("invalid user update request: %v", err)
 			if err := req.Error("INVALID_REQUEST", "invalid request", []byte(err.Error())); err != nil {
 				l.Error("failed to respond to user update request: %v", err)
 			}
@@ -321,14 +321,14 @@ func (w *Who) handleUserUpdate() micro.HandlerFunc {
 		}
 		user, err = w.userRepo.Get(reqData.ID)
 		if err != nil {
-			l.Warn(fmt.Sprintf("error getting user with id: %s", reqData.ID))
+			l.Warn("account lookup by id failed")
 			if err := req.Error("SERVER_ERROR", "server error while getting user", []byte("error getting user with id: "+reqData.ID)); err != nil {
 				l.Error("failed to respond to user update request: %v", err)
 			}
 			return
 		}
 		if user.ID == "" {
-			l.Warn(fmt.Sprintf("user not found: %s", reqData.ID))
+			l.Warn("account not found")
 			if err := req.Error("NOT_FOUND", "user not found", []byte(reqData.ID)); err != nil {
 				l.Error("failed to respond to user update request: %v", err)
 			}
@@ -382,7 +382,7 @@ func (w *Who) handleUserUpdate() micro.HandlerFunc {
 
 		err = w.userUpdate(user)
 		if err != nil {
-			l.Warn(fmt.Sprintf("failed to update user: %s", err.Error()))
+			l.Warn("failed to update user: %v", err)
 			if err := req.Error("SERVER_ERROR", "server error while updating user", []byte(err.Error())); err != nil {
 				l.Error("failed to respond to user update request: %v", err)
 			}
@@ -394,7 +394,7 @@ func (w *Who) handleUserUpdate() micro.HandlerFunc {
 		//       We should not handle revisions here?
 		updatedUser, err := w.userRepo.Get(user.ID)
 		if err != nil {
-			l.Warn(fmt.Sprintf("error getting user with id: %s", user.ID))
+			l.Warn("account lookup by id failed")
 			if err := req.Error("SERVER_ERROR", "server error while getting user", []byte("error getting user with id: "+user.ID)); err != nil {
 				l.Error("failed to respond to user update request: %v", err)
 			}
@@ -427,14 +427,14 @@ func (w *Who) handleUserDelete() micro.HandlerFunc {
 		l.Debug("got request")
 		err = json.Unmarshal(req.Data(), &reqData)
 		if err != nil {
-			l.Warn(fmt.Sprintf("failed to unmarshal user delete request: %s", err.Error()))
+			l.Warn("failed to unmarshal user delete request: %v", err)
 			if err := req.Error("INVALID_REQUEST", "invalid request", []byte(err.Error())); err != nil {
 				l.Error("failed to respond to user delete request: %v", err)
 			}
 			return
 		}
 		if err := reqData.Validate(); err != nil {
-			l.Warn(fmt.Sprintf("invalid user delete request: %s", err.Error()))
+			l.Warn("invalid user delete request: %v", err)
 			if err := req.Error("INVALID_REQUEST", "invalid request", []byte(err.Error())); err != nil {
 				l.Error("failed to respond to user delete request: %v", err)
 			}
@@ -442,14 +442,14 @@ func (w *Who) handleUserDelete() micro.HandlerFunc {
 		}
 		user, err = w.userRepo.Get(reqData.ID)
 		if err != nil {
-			l.Warn(fmt.Sprintf("error getting user with id: %s", reqData.ID))
+			l.Warn("account lookup by id failed")
 			if err := req.Error("SERVER_ERROR", "server error while getting user", []byte("error getting user with id: "+reqData.ID)); err != nil {
 				l.Error("failed to respond to user delete request: %v", err)
 			}
 			return
 		}
 		if user.ID == "" {
-			l.Warn(fmt.Sprintf("user not found: %s", reqData.ID))
+			l.Warn("account not found")
 			if err := req.Error("NOT_FOUND", "user not found and could thus not be deleted", []byte(reqData.ID)); err != nil {
 				l.Error("failed to respond to user delete request: %v", err)
 			}
@@ -457,7 +457,7 @@ func (w *Who) handleUserDelete() micro.HandlerFunc {
 		}
 		err = w.userRepo.Delete(user.ID)
 		if err != nil {
-			l.Warn(fmt.Sprintf("failed to delete user: %s", err.Error()))
+			l.Warn("failed to delete user: %v", err)
 			if err := req.Error("SERVER_ERROR", "server error while deleting user", []byte(err.Error())); err != nil {
 				l.Error("failed to respond to user delete request: %v", err)
 			}
@@ -487,7 +487,7 @@ func (w *Who) handleAuth() micro.HandlerFunc {
 		l.Debug("got request")
 		err = json.Unmarshal(req.Data(), &reqData)
 		if err != nil {
-			l.Warn(fmt.Sprintf("failed to unmarshal auth request: %s", err.Error()))
+			l.Warn("failed to unmarshal auth request: %v", err)
 			if err := req.Error("INVALID_REQUEST", "invalid request", []byte(err.Error())); err != nil {
 				l.Error("failed to respond to auth request: %v", err)
 			}
@@ -502,7 +502,7 @@ func (w *Who) handleAuth() micro.HandlerFunc {
 		}
 		l.Debug("got username or email")
 		if reqData.Password == "" {
-			l.Warn("password empty for user %s", reqData.Username)
+			l.Warn("password missing")
 			if err := req.Error("INVALID_REQUEST", "password required", nil); err != nil {
 				l.Error("failed to respond to auth request: %v", err)
 			}
@@ -535,7 +535,7 @@ func (w *Who) handleAuth() micro.HandlerFunc {
 
 		token, err = w.userJwt(user)
 		if err != nil {
-			l.Warn(fmt.Sprintf("failed to create token: %s", err.Error()))
+			l.Warn("failed to create token: %v", err)
 			if err := req.Error("OPERATION_FAILED", "the operation failed to complete", []byte(err.Error())); err != nil {
 				l.Error("failed to respond to auth request: %v", err)
 			}
@@ -568,14 +568,14 @@ func (w *Who) handleAuthRefresh() micro.HandlerFunc {
 		l.Debug("got request")
 		err = json.Unmarshal(req.Data(), &reqData)
 		if err != nil {
-			l.Warn(fmt.Sprintf("failed to unmarshal auth refresh request: %s", err.Error()))
+			l.Warn("failed to unmarshal auth refresh request: %v", err)
 			if err := req.Error("INVALID_REQUEST", "invalid request", []byte(err.Error())); err != nil {
 				l.Error("failed to respond to auth refresh request: %v", err)
 			}
 			return
 		}
 		if err := reqData.Validate(); err != nil {
-			l.Warn(fmt.Sprintf("invalid auth refresh request: %s", err.Error()))
+			l.Warn("invalid auth refresh request: %v", err)
 			if err := req.Error("INVALID_REQUEST", "invalid request", []byte(err.Error())); err != nil {
 				l.Error("failed to respond to auth refresh request: %v", err)
 			}
@@ -584,14 +584,14 @@ func (w *Who) handleAuthRefresh() micro.HandlerFunc {
 
 		user, err = w.userRepo.Get(reqData.Subject)
 		if err != nil {
-			l.Warn(fmt.Sprintf("error getting user with id: %s", reqData.Subject))
+			l.Warn("account lookup by id failed")
 			if err := req.Error("SERVER_ERROR", "server error while getting user", []byte("error getting user with id: "+reqData.Subject)); err != nil {
 				l.Error("failed to respond to auth refresh request: %v", err)
 			}
 			return
 		}
 		if user.ID == "" {
-			l.Warn(fmt.Sprintf("user not found: %s", reqData.Subject))
+			l.Warn("account not found")
 			if err := req.Error("NOT_FOUND", "user not found", []byte(reqData.Subject)); err != nil {
 				l.Error("failed to respond to auth refresh request: %v", err)
 			}
@@ -600,7 +600,7 @@ func (w *Who) handleAuthRefresh() micro.HandlerFunc {
 
 		token, err = w.userJwt(user)
 		if err != nil {
-			l.Warn(fmt.Sprintf("failed to create token: %s", err.Error()))
+			l.Warn("failed to create token: %v", err)
 			if err := req.Error("OPERATION_FAILED", "the operation failed to complete", []byte(err.Error())); err != nil {
 				l.Error("failed to respond to auth refresh request: %v", err)
 			}

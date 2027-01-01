@@ -350,8 +350,11 @@ type chatSession struct {
 func (s *chatSession) can(action string) bool { return slices.Contains(s.actions, action) }
 
 func (s *chatSession) write(f chatFrame) bool {
+	if f.Kind == "error" {
+		frameError(s.r.Context())
+	}
 	_ = s.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	return s.conn.WriteJSON(f) == nil
+	return socketWrite(s.r.Context(), s.conn.WriteJSON(f)) == nil
 }
 
 func (s *chatSession) participant(r api.State) string {
@@ -679,6 +682,7 @@ func (s *chatSession) update(rows []api.State, initial bool) bool {
 }
 
 func (s *chatSession) denied() bool {
+	eventFor(s.r.Context()).fail("chat_denied")
 	s.write(chatFrame{Kind: "denied", Error: "This chat is unavailable."})
 	return false
 }
@@ -761,6 +765,16 @@ func (b chatBoundary) live(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("room")
 	after, _ := strconv.ParseUint(r.URL.Query().Get("after"), 10, 64)
 	s := chatSession{chatBoundary: b, r: r, conn: conn, user: chatIdentity(r), legacy: resolveVisitor(r).oldChatID(), room: id, game: api.GameID(id), after: after}
+	if e := eventFor(r.Context()); e != nil {
+		switch {
+		case id == "":
+			e.mode = "inbox"
+		case s.game != "":
+			e.mode = "game"
+		default:
+			e.mode = "room"
+		}
+	}
 	s.visible = map[string]uint64{}
 	s.expiry = map[string]time.Time{}
 	s.limit = api.Window
@@ -824,7 +838,9 @@ func (b chatBoundary) live(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		for {
 			var cmd chatCommand
-			if conn.ReadJSON(&cmd) != nil {
+			err := conn.ReadJSON(&cmd)
+			socketRead(ctx, err)
+			if err != nil {
 				return
 			}
 			select {

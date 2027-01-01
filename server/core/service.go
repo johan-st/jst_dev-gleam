@@ -3,8 +3,9 @@ package core
 
 import (
 	"context"
-	"fmt"
 	"sync"
+
+	"jst_dev/server/jst_log"
 )
 
 // A new Service implementation should be created with `name.New(..deps) (*Service, error)`.
@@ -42,7 +43,7 @@ func Run(ctx context.Context, waitGroup *sync.WaitGroup, svc Service) {
 	go func() {
 		defer waitGroup.Done()
 		if err := svc.Run(ctx); err != nil {
-			fmt.Printf("- Service error %s: %v\n", svc.Name(), err)
+			jst_log.Events.Error("service_stopped", "service", svc.Name(), "error", jst_log.ErrorCode(err))
 		}
 	}()
 }

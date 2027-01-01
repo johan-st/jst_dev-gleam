@@ -4,9 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"strings"
 	"time"
+
+	"jst_dev/server/jst_log"
 
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -25,7 +26,7 @@ func (s *Service) runComputer(ctx context.Context) error {
 	}
 	for ctx.Err() == nil {
 		if err := s.consumeTurns(ctx, js); err != nil && ctx.Err() == nil {
-			log.Printf("hnefatafl computer consumer: %v", err)
+			jst_log.Events.Error("computer_consumer", "error", jst_log.ErrorCode(err))
 			select {
 			case <-ctx.Done():
 			case <-time.After(2 * time.Second):
@@ -67,7 +68,7 @@ func (s *Service) consumeTurns(ctx context.Context, js jetstream.JetStream) erro
 			delay := time.Second
 			if ctx.Err() == nil {
 				delay <<= min(meta.NumDelivered-1, 6)
-				log.Printf("hnefatafl computer %s: %v", msg.Subject(), err)
+				jst_log.Events.Warn("computer_retry", "sequence", meta.Sequence.Stream, "delivery", meta.NumDelivered, "retry_ms", delay.Milliseconds(), "error", jst_log.ErrorCode(err))
 			}
 			err = msg.NakWithDelay(delay)
 		} else {

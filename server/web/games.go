@@ -259,6 +259,7 @@ func (b gameBoundary) post(op string) http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		if media != "application/json" || r.Header.Get("Sec-Fetch-Site") == "cross-site" || (r.Header.Get("Origin") != "" && !upgrader.CheckOrigin(r)) {
+			eventFor(r.Context()).fail("invalid_origin_or_media")
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -268,10 +269,12 @@ func (b gameBoundary) post(op string) http.HandlerFunc {
 		}
 		v := resolveVisitor(r)
 		if v.invalid {
+			eventFor(r.Context()).fail("invalid_session")
 			accessError(w, rights.ErrDenied)
 			return
 		}
 		if v.guest == "" && v.account == "" {
+			eventFor(r.Context()).fail("session_missing")
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -280,13 +283,28 @@ func (b gameBoundary) post(op string) http.HandlerFunc {
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&input); err != nil {
+			eventFor(r.Context()).fail("invalid_body")
 			w.WriteHeader(http.StatusBadRequest)
 			return
+		}
+		event := eventFor(r.Context())
+		if event != nil && op == api.Create {
+			switch {
+			case input.Computer:
+				event.mode = "computer"
+			case input.Username != "" || input.MemberKey != "":
+				event.mode = "member"
+			case input.Mode == "challenge":
+				event.mode = "challenge"
+			default:
+				event.mode = "link"
+			}
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 		req := gameRequest(r)
 		if op == api.Create && (req.UserID == "" || input.Mode == "challenge") && !limits.allowed(r, "request") {
+			event.fail("rate_limited")
 			w.Header().Set("Retry-After", "60")
 			w.WriteHeader(http.StatusTooManyRequests)
 			_ = json.NewEncoder(w).Encode(api.Response{Error: "rate limited"})
@@ -297,15 +315,18 @@ func (b gameBoundary) post(op string) http.HandlerFunc {
 		}
 		result, err := b.call(r.WithContext(ctx), op, &req, input)
 		if errors.Is(err, rights.ErrDenied) {
+			event.fail("access_denied")
 			w.WriteHeader(http.StatusForbidden)
 			_ = json.NewEncoder(w).Encode(api.Response{Error: "access denied"})
 			return
 		}
 		if err != nil {
+			event.fail("game_service_failed")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
 		if result.Error != "" {
+			event.reject(result.Error)
 			status := http.StatusConflict
 			switch result.Error {
 			case "private game":
@@ -515,7 +536,7 @@ func (f *gameFeed) write(ctx context.Context, data any) error {
 		return err
 	}
 	_ = f.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	return f.conn.WriteJSON(data)
+	return socketWrite(ctx, f.conn.WriteJSON(data))
 }
 
 func (f *gameFeed) refresh(ctx context.Context) bool {
@@ -523,17 +544,20 @@ func (f *gameFeed) refresh(ctx context.Context) bool {
 	defer stop()
 	result, err := api.Call(timeout, f.nc, api.Get, f.req)
 	if err != nil || result.Error == "service unavailable" {
+		eventFor(ctx).fail("snapshot_unavailable")
 		return false
 	}
 	if f.req.KnownSequence != 0 && result.Sequence == f.req.KnownSequence {
 		return f.write(ctx, map[string]bool{"unchanged": true}) == nil
 	}
 	if result.View == nil {
+		eventFor(ctx).reject(result.Error)
 		_ = f.write(ctx, map[string]string{"error": result.Error})
 		return false
 	}
 	if result.View.Role == "spectator" {
 		if err := f.watch(ctx); err != nil {
+			eventFor(ctx).fail("watch_access_denied")
 			if errors.Is(err, rights.ErrDenied) {
 				_ = f.write(ctx, map[string]string{"error": "private game"})
 			}
@@ -541,6 +565,25 @@ func (f *gameFeed) refresh(ctx context.Context) bool {
 		}
 	}
 	f.watching.Store(result.View.Role == "spectator")
+	// Describe the initial view without copying the room, names, links or moves.
+	if e := eventFor(ctx); e != nil {
+		e.mu.Lock()
+		if e.sent == 0 {
+			view := result.View
+			switch {
+			case view.Role == "spectator":
+				e.mode = "spectator"
+			case view.Computer:
+				e.mode = "computer"
+			case view.Host:
+				e.mode = "host"
+			default:
+				e.mode = "player"
+			}
+			e.log = e.log.With("initial_round", view.Round, "initial_ply", max(0, len(view.History)-1), "opponent_ready", view.Ready)
+		}
+		e.mu.Unlock()
+	}
 	f.req.KnownSequence = result.Sequence
 	f.snapshot = gameSnapshot{View: result.View}
 	if f.snapshot.Host && !f.snapshot.LinksRevoked {
@@ -597,6 +640,7 @@ func (b gameBoundary) socket(w http.ResponseWriter, r *http.Request, updates *ga
 		return check(r.WithContext(ctx), path, data, rights.GameLive)
 	}
 	if err := operation(r.Context()); err != nil {
+		eventFor(r.Context()).fail("live_access_denied")
 		accessError(w, err)
 		return
 	}
@@ -626,7 +670,9 @@ func (b gameBoundary) socket(w http.ResponseWriter, r *http.Request, updates *ga
 		defer cancel()
 		for {
 			var receipt gameReceipt
-			if err := conn.ReadJSON(&receipt); err != nil {
+			err := conn.ReadJSON(&receipt)
+			socketRead(ctx, err)
+			if err != nil {
 				return
 			}
 			select {
@@ -719,6 +765,7 @@ func gameAccess(conn *websocket.Conn, check func(context.Context) error) func(co
 	return func(ctx context.Context) error {
 		err := check(ctx)
 		if errors.Is(err, rights.ErrDenied) {
+			eventFor(ctx).fail("session_changed")
 			_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "Session changed"), time.Now().Add(time.Second))
 		}
 		return err
@@ -761,11 +808,12 @@ func (b gameBoundary) mine(w http.ResponseWriter, r *http.Request, games *hnefat
 	})
 	go func() {
 		defer cancel()
-		_, _, _ = conn.ReadMessage()
+		_, _, err := conn.ReadMessage()
+		socketRead(ctx, err)
 	}()
 	write := func(data any) error {
 		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		return conn.WriteJSON(data)
+		return socketWrite(ctx, conn.WriteJSON(data))
 	}
 	if check(ctx) != nil || write(rows) != nil {
 		return

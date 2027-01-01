@@ -7,9 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"time"
+
+	"jst_dev/server/jst_log"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/micro"
@@ -70,11 +71,11 @@ func (s *Service) Run(ctx context.Context) error {
 			}
 			result, err := s.execute(requestCtx, op, req)
 			if err != nil {
-				log.Printf("hnefatafl %s: %v", op, err)
+				jst_log.Events.Error("game_command", "operation", op, "error", jst_log.ErrorCode(err))
 				result = api.Response{Error: "service unavailable"}
 			}
 			if err := msg.RespondJSON(result); err != nil {
-				log.Printf("hnefatafl response: %v", err)
+				jst_log.Events.Error("game_response", "error", jst_log.ErrorCode(err))
 			}
 		})
 		if err := group.AddEndpoint(op, tracing.Handler(ctx, handler), micro.WithEndpointSubject(op)); err != nil {
@@ -483,14 +484,14 @@ func (s *Service) write(ctx context.Context, op string, req api.Request) (api.Re
 				Previous: e.Previous, Sequence: item.Version,
 			})
 			if err != nil {
-				log.Printf("hnefatafl update encoding: %v", err)
+				jst_log.Events.Error("game_update_encoding", "error", jst_log.ErrorCode(err))
 			}
 		}
 		if err := s.nc.Publish(api.Updates(req.ID), update); err != nil {
-			log.Printf("hnefatafl update: %v", err)
+			jst_log.Events.Error("game_update", "error", jst_log.ErrorCode(err))
 		}
 		if err := s.notifyPlayers(req.ID, item.State, e, item.Version); err != nil {
-			log.Printf("hnefatafl turn notification: %v", err)
+			jst_log.Events.Error("game_turn_notification", "error", jst_log.ErrorCode(err))
 		}
 		return api.Response{}, nil
 	}
@@ -520,7 +521,7 @@ func (s *Service) notifyPlayers(id string, r room, e event, sequence uint64) err
 	if userID == "" {
 		return nil
 	}
-	return s.notify(userID, sequence, fmt.Sprintf("It’s your turn as the %s in game %s.", frame.Turn, id), "/games/hnefatafl/"+id)
+	return s.notify(userID, sequence, fmt.Sprintf("Itâ€™s your turn as the %s in game %s.", frame.Turn, id), "/games/hnefatafl/"+id)
 }
 
 func (s *Service) notify(userID string, sequence uint64, message, path string) error {

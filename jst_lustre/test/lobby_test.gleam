@@ -27,12 +27,69 @@ pub fn invitations_and_games_are_replaced_by_room_test() {
   invite.version |> should.equal(2)
   let #(waiting, _) = lobby.update(model, lobby.Reply(invite, True))
   let changed = receive(waiting, accepted)
-  changed.pending |> should.equal(invite.id)
+  let assert Some(reply) = lobby.opening(changed)
+  reply.id |> should.equal(invite.id)
+  let #(late, _) =
+    lobby.update(changed, lobby.Answered(reply.attempt, "unconfirmed"))
+  late |> should.equal(changed)
   let assert Some([joined, other]) = changed.rows
   joined.status |> should.equal("playing")
   other |> should.equal(game)
   receive(changed, removed).rows |> should.equal(Some([game]))
   receive(changed, "[]").rows |> should.equal(Some([]))
+}
+
+pub fn lost_accept_response_can_be_confirmed_by_snapshot_or_delta_test() {
+  let model = receive(lobby.init(), "[" <> first <> "]")
+  let assert Some([invite]) = model.rows
+  let #(waiting, _) = lobby.update(model, lobby.Reply(invite, True))
+  let assert Some(reply) = waiting.pending
+  let #(checking, _) =
+    lobby.update(waiting, lobby.Answered(reply.attempt, "unconfirmed"))
+  let assert Some(lobby.Pending(_, _, lobby.Checking)) = checking.pending
+  let #(duplicate, _) =
+    lobby.update(checking, lobby.Answered(reply.attempt, "unconfirmed"))
+  duplicate |> should.equal(checking)
+  let #(reset, _) = lobby.sync(checking, True, True, True)
+  reset.pending |> should.equal(None)
+  lobby.opening(receive(reset, "[" <> accepted <> "]")) |> should.equal(None)
+  lobby.opening(receive(checking, second)) |> should.equal(None)
+  lobby.opening(receive(checking, removed)) |> should.equal(None)
+  lobby.opening(receive(checking, first)) |> should.equal(None)
+  let expected = Some(lobby.Pending(invite.id, reply.attempt, lobby.Opening))
+  lobby.opening(receive(checking, accepted)) |> should.equal(expected)
+  let #(offline, _) = lobby.update(checking, lobby.Disconnected)
+  let open = receive(offline, "[" <> accepted <> "]")
+  lobby.opening(open) |> should.equal(expected)
+  open.error |> should.equal("")
+  let #(online, _) = lobby.update(open, lobby.CheckExpired(reply.attempt))
+  online |> should.equal(open)
+  let #(expired, _) = lobby.update(checking, lobby.CheckExpired(reply.attempt))
+  expired.pending |> should.equal(None)
+  string.contains(expired.error, "couldn’t confirm") |> should.be_true
+}
+
+pub fn only_active_acceptance_can_navigate_test() {
+  let model = receive(lobby.init(), "[" <> first <> "]")
+  let assert Some([invite]) = model.rows
+  let #(decline, _) = lobby.update(model, lobby.Reply(invite, False))
+  lobby.opening(receive(decline, accepted)) |> should.equal(None)
+  let #(waiting, _) = lobby.update(model, lobby.Reply(invite, True))
+  let assert Some(reply) = waiting.pending
+  let #(denied, _) =
+    lobby.update(waiting, lobby.Answered(reply.attempt, "denied"))
+  denied.error |> should.equal("denied")
+  denied.pending |> should.equal(None)
+  let #(away, _) = lobby.sync(waiting, False, False, False)
+  let #(late, _) = lobby.update(away, lobby.Answered(reply.attempt, ""))
+  late |> should.equal(away)
+  lobby.opening(receive(away, accepted)) |> should.equal(None)
+  let #(again, _) = lobby.update(away, lobby.Reply(invite, True))
+  let #(stale, _) = lobby.update(again, lobby.Answered(reply.attempt, ""))
+  stale |> should.equal(again)
+  let #(success, _) = lobby.update(waiting, lobby.Answered(reply.attempt, ""))
+  let assert Some(confirmed) = lobby.opening(success)
+  confirmed.id |> should.equal(invite.id)
 }
 
 pub fn keep_games_warm_only_in_the_same_session_test() {

@@ -108,18 +108,6 @@ func spa(frontend http.Handler) http.Handler {
 
 // --- MIDDLEWARE ---
 
-func logger(l *jst_log.Logger, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		user, ok := r.Context().Value(who.ContextKey).(whoApi.User)
-		if ok {
-			l.Debug("%s %s (%s)", r.Method, r.URL.Path, user.ID)
-		} else {
-			l.Debug("%s %s (no_user)", r.Method, r.URL.Path)
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
 func cors(_ *jst_log.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
@@ -205,7 +193,6 @@ func handleProxy(l *jst_log.Logger, targetUrl string) http.Handler {
 
 	l.Debug("ready (%s)", targetUrl)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		l.Debug("proxying request %s %s to %s\n", r.Method, r.URL.Path, targetUrl)
 		proxy.ServeHTTP(w, r)
 	})
 }
@@ -261,7 +248,7 @@ func handleAuth(l *jst_log.Logger, nc *nats.Conn, jwtSecret string, lookup permi
 		)
 
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			l.Warn("Failed to decode request", "error", err)
+			eventFor(r.Context()).fail("invalid_body")
 			http.Error(w, "Invalid request body", http.StatusBadRequest)
 			return
 		}
@@ -292,8 +279,10 @@ func handleAuth(l *jst_log.Logger, nc *nats.Conn, jwtSecret string, lookup permi
 		if whoMsg.Header.Get(micro.ErrorHeader) != "" {
 			switch whoMsg.Header.Get(micro.ErrorCodeHeader) {
 			case "INVALID_REQUEST":
+				eventFor(r.Context()).fail("missing_credentials")
 				http.Error(w, "username or email and password required", http.StatusBadRequest)
 			case "NOT_FOUND", "UNAUTHORIZED":
+				eventFor(r.Context()).fail("invalid_credentials")
 				http.Error(w, "invalid credentials", http.StatusUnauthorized)
 			default:
 				http.Error(w, "authentication failed", http.StatusBadGateway)
@@ -314,7 +303,9 @@ func handleAuth(l *jst_log.Logger, nc *nats.Conn, jwtSecret string, lookup permi
 			return
 		}
 		subject = claims.Subject
-		l.Debug("subject: %s\n", subject)
+		if e := eventFor(r.Context()); e != nil {
+			e.account = subject
+		}
 		permissions, wide, err := lookup(r.Context(), subject)
 		if err != nil {
 			http.Error(w, "permissions unavailable", http.StatusServiceUnavailable)
@@ -388,7 +379,7 @@ func handleAuthRefresh(l *jst_log.Logger, nc *nats.Conn, jwtSecret string, looku
 			return
 		}
 		if whoMsg.Header.Get("Nats-Service-Error") != "" {
-			l.Error("error requesting auth refresh: %s\n", string(whoMsg.Data))
+			eventFor(r.Context()).fail("refresh_rejected")
 			http.Error(w, string(whoMsg.Data), http.StatusBadGateway)
 			return
 		}
@@ -678,7 +669,7 @@ func handleArticleNew(l *jst_log.Logger, repo *articles.Store, nc *nats.Conn, ch
 				http.Error(w, "gateway timeout while getting user data", http.StatusGatewayTimeout)
 				return
 			}
-			logger.Error("failed to get user data: %w", err)
+			logger.Error("failed to get user data: %v", err)
 			http.Error(w, "failed to get user data", http.StatusInternalServerError)
 			return
 		}
@@ -916,7 +907,7 @@ func handleShortUrlCreate(l *jst_log.Logger, nc *nats.Conn, check authorize, m M
 		if msg.Header.Get("Nats-Service-Error") != "" {
 			errorCode := msg.Header.Get("Nats-Service-Error-Code")
 			errorMsg := string(msg.Data)
-			logger.Error("service error: %s - %s", errorCode, errorMsg)
+			eventFor(r.Context()).reject(errorCode)
 
 			switch errorCode {
 			case "LINK_TOO_LARGE":
@@ -939,7 +930,6 @@ func handleShortUrlCreate(l *jst_log.Logger, nc *nats.Conn, check authorize, m M
 			return
 		}
 
-		logger.Debug("created short url: %s", resp.ShortCode)
 		respJson(w, resp, http.StatusCreated)
 	})
 }
@@ -1091,7 +1081,7 @@ func handleShortUrlUpdate(l *jst_log.Logger, nc *nats.Conn, check authorize) htt
 		if msg.Header.Get("Nats-Service-Error") != "" {
 			errorCode := msg.Header.Get("Nats-Service-Error-Code")
 			errorMsg := string(msg.Data)
-			logger.Error("service error: %s - %s", errorCode, errorMsg)
+			eventFor(r.Context()).reject(errorCode)
 
 			switch errorCode {
 			case "HELD":
@@ -1118,7 +1108,6 @@ func handleShortUrlUpdate(l *jst_log.Logger, nc *nats.Conn, check authorize) htt
 			return
 		}
 
-		logger.Debug("updated short url: %s", resp.ShortCode)
 		if check(r, linkPath(link), nil, rights.URLRead) != nil {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -1207,7 +1196,6 @@ func handleShortUrlDelete(l *jst_log.Logger, nc *nats.Conn, check authorize) htt
 			return
 		}
 
-		logger.Debug("deleted short url: %s", resp.IDDeleted)
 		respJson(w, resp, http.StatusOK)
 	})
 }
@@ -1311,12 +1299,11 @@ func handleShortUrlRedirect(l *jst_log.Logger, nc *nats.Conn) http.Handler {
 
 			// Check for service errors
 			if accessMsg.Header.Get("Nats-Service-Error") != "" {
-				logger.Error("access tracking failed: %s", string(accessMsg.Data))
+				logger.Error("access tracking rejected")
 				return
 			}
 		}()
 
-		logger.Debug("redirecting %s to %s", shortCode, shortUrl.TargetURL)
 		http.Redirect(w, r, shortUrl.TargetURL, http.StatusFound)
 	})
 }

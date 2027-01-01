@@ -72,7 +72,7 @@ func (m Management) routes(mux *http.ServeMux, nc *nats.Conn) {
 	joinProtection := http.NewCrossOriginProtection()
 	joinProtection.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		privateAccess(w)
-		m.rejectJoin(w, joinProblem{403, "cross_origin", "Open the original invitation in your browser and submit the form there.", false})
+		m.rejectJoin(w, r, joinProblem{403, "cross_origin", "Open the original invitation in your browser and submit the form there.", false})
 	}))
 	mux.Handle("POST /join/accept", joinProtection.Handler(http.HandlerFunc(m.serve)))
 }
@@ -112,9 +112,9 @@ func (m Management) serve(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
 			if r.URL.Path == "/join/accept" {
 				if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
-					m.rejectJoin(w, joinProblem{400, "form_too_large", "The form is too large. Reopen the link and shorten your entries.", false})
+					m.rejectJoin(w, r, joinProblem{400, "form_too_large", "The form is too large. Reopen the link and shorten your entries.", false})
 				} else {
-					m.rejectJoin(w, joinProblem{400, "form_invalid", "We couldn't read the form. Reopen the invitation and try again.", false})
+					m.rejectJoin(w, r, joinProblem{400, "form_invalid", "We couldn't read the form. Reopen the invitation and try again.", false})
 				}
 				return
 			}
@@ -139,9 +139,18 @@ func (m Management) serve(w http.ResponseWriter, r *http.Request) {
 	p := managementPage{Subject: actor, Tab: r.URL.Query().Get("tab")}
 	status := http.StatusOK
 	if r.Method == http.MethodPost {
+		op := r.PostForm.Get("op")
+		if e := eventFor(ctx); e != nil {
+			switch op {
+			case "assign", "role", "remove", "invite", "cancel":
+				e.mode = op
+			default:
+				e.mode = "invalid"
+			}
+		}
 		token, err := m.change(ctx, actor, r)
-		if err != nil && r.PostForm.Get("op") == "invite" {
-			m.logIssueFailure(err)
+		if err != nil && op == "invite" {
+			m.logIssueFailure(r, err)
 		}
 		switch {
 		case errors.Is(err, rights.ErrConflict):

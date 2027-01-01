@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
 	"net/url"
 	"os"
 	"os/signal"
@@ -31,7 +30,7 @@ import (
 )
 
 // main is the entry point of the server application, initializing the context and running the server.
-// If an error occurs during startup or execution, it prints the error to standard error and exits with status code 1.
+// Startup errors are reported at the failing stage, before exiting.
 func main() {
 	ctx := context.Background()
 	_ = godotenv.Load()
@@ -44,9 +43,14 @@ func main() {
 		os.Getenv,
 		// os.Getwd,
 	); err != nil {
-		fmt.Fprintf(os.Stderr, "%s\n", err)
 		os.Exit(1)
 	}
+}
+
+// Configuration and connection failures can include credentials or URLs.
+func startupFailure(stage string, err error) error {
+	jst_log.Events.Error("startup_failed", "stage", stage, "error", jst_log.ErrorCode(err))
+	return fmt.Errorf("%s: %w", stage, err)
 }
 
 // run initializes and starts all core services, manages their lifecycle, and handles graceful shutdown on interrupt signals.
@@ -74,7 +78,7 @@ func run(
 	// - conf
 	conf, err := loadConf(getenv)
 	if err != nil {
-		return fmt.Errorf("load conf: %w", err)
+		return startupFailure("configuration", err)
 	}
 
 	// - logger (create)
@@ -90,7 +94,7 @@ func run(
 			lRoot.WithBreadcrumb("talk"),
 		)
 		if err != nil {
-			return fmt.Errorf("embedded NATS server: %w", err)
+			return startupFailure("embedded_nats", err)
 		}
 	} else {
 		l.Info("connecting to nats..")
@@ -108,16 +112,16 @@ func run(
 			nats.Name(conf.AppName+"-"+conf.Region),
 			// Add connection event handlers
 			nats.DisconnectHandler(func(nc *nats.Conn) {
-				l.Error("NATS connection disconnected")
+				jst_log.Events.Error("nats_disconnected", "subscriptions", nc.NumSubscriptions())
 			}),
 			nats.ReconnectHandler(func(nc *nats.Conn) {
-				l.Info("NATS connection reconnected")
+				jst_log.Events.Info("nats_reconnected", "subscriptions", nc.NumSubscriptions(), "reconnects", nc.Stats().Reconnects)
 			}),
 			nats.ClosedHandler(func(nc *nats.Conn) {
-				l.Error("NATS connection closed")
+				jst_log.Events.Info("nats_closed", "error", jst_log.ErrorCode(nc.LastError()))
 			}),
 			nats.ErrorHandler(func(nc *nats.Conn, sub *nats.Subscription, err error) {
-				l.Error("NATS error on %s (%d subscriptions): %v", nc.Opts.Name, nc.NumSubscriptions(), err)
+				jst_log.Events.Error("nats_error", "subscriptions", nc.NumSubscriptions(), "error", jst_log.ErrorCode(err))
 			}),
 			nats.MaxReconnects(60),
 			nats.ReconnectWait(1*time.Second),
@@ -130,15 +134,12 @@ func run(
 		// }
 	}
 	if err != nil {
-		// Panic on initial connection failure - server cannot function without NATS
-		l.Fatal("failed to connect to NATS cluster: %v", err)
-		return fmt.Errorf("failed to connect to NATS cluster: %v", err)
+		return startupFailure("connect_nats", err)
 	}
 
 	// Verify connection is established
 	if nc.Status() != nats.CONNECTED {
-		l.Fatal("NATS connection not in CONNECTED state: %s", nc.Status())
-		return fmt.Errorf("NATS connection not in CONNECTED state: %s", nc.Status())
+		return startupFailure("nats_not_connected", fmt.Errorf("NATS state: %s", nc.Status()))
 	}
 
 	l.Info("Successfully connected to NATS cluster")
@@ -149,7 +150,7 @@ func run(
 	// Parse log level from configuration
 	logLevel, err := jst_log.LogLevelFromString(conf.Flags.LogLevel)
 	if err != nil {
-		log.Fatalf("Failed to parse log level: %v\n", err)
+		return startupFailure("log_level", err)
 	}
 
 	jst_log.StdOut(nc, "log."+conf.AppName, jst_log.DefaultSubjects(), logLevel)
@@ -183,7 +184,7 @@ func run(
 	l.Debug("starting ntfy")
 	ntfySvc, err := ntfy.NewWithConfig(ctx, nc, lRoot.WithBreadcrumb("ntfy"), ntfy.DefaultNtfyServer, conf.NtfyToken)
 	if err != nil {
-		return fmt.Errorf("new ntfy: %w", err)
+		return startupFailure("ntfy", err)
 	}
 	core.Run(ctx, cleanShutdown, &ntfySvc)
 
@@ -197,7 +198,7 @@ func run(
 	}
 	whoSvc, err := who.New(ctx, whoConf)
 	if err != nil {
-		return fmt.Errorf("new who: %w", err)
+		return startupFailure("who", err)
 	}
 	core.Run(ctx, cleanShutdown, whoSvc)
 
@@ -210,7 +211,7 @@ func run(
 	}
 	shortUrlSvc, err := urlShort.New(ctx, shortUrlConf)
 	if err != nil {
-		return fmt.Errorf("new short url: %w", err)
+		return startupFailure("short_url", err)
 	}
 	core.Run(ctx, cleanShutdown, shortUrlSvc)
 
@@ -218,17 +219,17 @@ func run(
 	l.Debug("starting articles")
 	articleRepo, err := articles.OpenStore(ctx, nc)
 	if err != nil {
-		return fmt.Errorf("new articles: %w", err)
+		return startupFailure("articles", err)
 	}
 	defer articleRepo.Close()
 
 	storage, err := roomspace.Open(ctx, nc)
 	if err != nil {
-		return fmt.Errorf("open room storage: %w", err)
+		return startupFailure("room_storage", err)
 	}
 	games, err := hnefatafl.NewWithStorage(ctx, nc, storage)
 	if err != nil {
-		return fmt.Errorf("start hnefatafl: %w", err)
+		return startupFailure("hnefatafl", err)
 	}
 	core.Run(ctx, cleanShutdown, games)
 
@@ -237,18 +238,18 @@ func run(
 	if encoded := os.Getenv("SCION_KEY"); encoded != "" {
 		key, err := access.Key(encoded)
 		if err != nil {
-			return fmt.Errorf("SCION_KEY: %w", err)
+			return startupFailure("scion_key_invalid", err)
 		}
 		js, err := jetstream.New(nc)
 		if err != nil {
-			return err
+			return startupFailure("jetstream", err)
 		}
 		management.Grants, err = access.Open(ctx, js, key)
 		if err != nil {
-			return fmt.Errorf("open Scion: %w", err)
+			return startupFailure("scion", err)
 		}
 	} else if os.Getenv("FLY_APP_NAME") != "" && os.Getenv("FLY_REGION") != "local" {
-		return fmt.Errorf("SCION_KEY required on Fly")
+		return startupFailure("scion_key_missing", fmt.Errorf("SCION_KEY required on Fly"))
 	} else {
 		l.Warn("SCION_KEY unset, privileged routes disabled")
 	}
@@ -257,7 +258,7 @@ func run(
 	l.Debug("http server, start")
 	httpServer, err := web.New(ctx, nc, conf.WebJwtSecret, lRoot.WithBreadcrumb("http"), articleRepo, conf.Flags.ProxyFrontend, conf.Flags.SlowSocket, conf.WebPort, dashboard, management)
 	if err != nil {
-		return fmt.Errorf("start web: %w", err)
+		return startupFailure("web", err)
 	}
 	core.Run(ctx, cleanShutdown, httpServer)
 

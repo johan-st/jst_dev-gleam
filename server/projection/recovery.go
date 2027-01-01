@@ -6,9 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"time"
+
+	"jst_dev/server/jst_log"
 
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -189,7 +190,7 @@ func (p *Runner[S, E]) checkpointLoop() {
 			err := p.save(ctx, item)
 			cancel()
 			if err != nil && p.ctx.Err() == nil && !errors.Is(err, jetstream.ErrKeyExists) {
-				log.Printf("projection %s checkpoint at %d: %v", p.model.Stream, item.Version, err)
+				jst_log.Events.Error("projection_checkpoint", "stream", p.model.Stream, "sequence", item.Version, "error", jst_log.ErrorCode(err))
 			}
 		}
 	}

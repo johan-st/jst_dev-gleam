@@ -1,0 +1,39 @@
+# Investigating a game join
+
+Start with the approximate time and the signed-in player's `account_id`. Each browser connection attempt gets a random `attempt` UUID. Use it to follow one join across machines, HTTP, WebSockets and browser reports. Only the server verifies the account. Treat the attempt and client metrics as diagnostic hints.
+
+For example, in PowerShell, filter recent Fly output to a single account and then an attempt.
+
+```powershell
+$events = fly logs -a jst-dev --no-tail --json | ForEach-Object {
+    $record = $_ | ConvertFrom-Json -ErrorAction SilentlyContinue
+    if ($record.message -like '{*') {
+        $record.message | ConvertFrom-Json -ErrorAction SilentlyContinue
+    }
+}
+$events | Where-Object account_id -eq $account | Select-Object time, route, attempt, outcome, reason
+$events | Where-Object attempt -eq $attempt | Sort-Object time | ConvertTo-Json -Depth 4
+```
+
+| Evidence in the same attempt | What it tells you |
+| --- | --- |
+| `http_request` for `POST /api/games/hnefatafl/{id}/accept` | Check the HTTP status, reason, access checks and NATS timing. A 200 confirms the server accepted the player. |
+| `browser` with `client.event=accept_unconfirmed` | The browser lost a usable reply. The private Games feed may have already confirmed the seat. The client requests a fresh snapshot if confirmation is still pending. |
+| `accept_check_timeout` | The private feed did not confirm the seat in four seconds. Check the matching `/mine` socket for a first frame, close or access denial. |
+| `visitor_lock_timeout` | Another tab held the guest session lock for 2.5 seconds. Check `client.source` to distinguish game and chat setup. A confirmed member acceptance opens directly. |
+| `socket_first_frame` on `GET /api/games/hnefatafl/{id}/live` | The server wrote a frame. Check `reason` for a denial, `mode` for the viewer, and `first_frame_ms` for startup delay. |
+| `game_socket_timeout` or `game_decode_failed` | The browser failed to receive a board within 10 seconds, lost its heartbeat for 45 seconds, or could not read the data. Check `client.retries`, `online` and `hidden`. |
+| `game_ready` | Lustre decoded the initial board or a board after reconnecting. `client.elapsed_ms` starts at room connection setup. |
+| `socket_closed` | Review frame counts, errors, close code and duration. A zero close code means the server did not observe a close frame. |
+
+Compare server acceptances with subsequent `game_ready` events. Investigate sustained gaps alongside lock, admission, socket and decode failures. Reports may arrive out of order. An offline, suspended or closed tab may never report. Each tab sends up to 12 reports per minute. The server validates a 512-byte schema and rate-limits reports in memory.
+
+## Other operations
+
+The app writes JSON events to the originating machine's stdout. A request summary includes the registered route, method, actor at entry, status, duration, first byte, bytes written and request ID. When available, `trace_id` links to Phos. Access and NATS counts and durations are totals, which can overlap. A service rejection and a transport timeout have different codes. Successful root probes, static assets and dashboard proxy polls are omitted.
+
+Chat and site sockets use the same frame and close summaries. Browser reports cover uncaught errors, rejected promises, live feed failures and chat timeouts. Service events identify NATS outages, notification delivery status, projection failures and computer move retries. Invitation errors include the support reference shown to the person signing up.
+
+## Privacy
+
+Treat logs as sensitive. The verified account ID is the deliberate identity field. Never attach usernames, guest identities, IP addresses, tokens, cookies, headers, raw URLs, query strings, room IDs, form values, request or response bodies, messages or exception text. Use fixed operation names and reviewed domain codes. Pass errors directly to the legacy logger or use `jst_log.ErrorCode` for structured events. Formatting an error into a string first bypasses classification.

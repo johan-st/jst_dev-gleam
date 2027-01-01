@@ -1,4 +1,5 @@
 import { Ok, Error } from "./gleam.mjs";
+import { report, watchErrors } from "./diagnostics.ffi.mjs";
 
 export function close_site_socket(socket) {
     socket.close()
@@ -53,6 +54,7 @@ export function pressed_link(event) {
 // never a user ID, token or set of permissions.
 let sessionChannel
 export function watch_session(changed) {
+    watchErrors()
     if (typeof BroadcastChannel !== "undefined") {
         sessionChannel?.close()
         sessionChannel = new BroadcastChannel("jst.dev.session")
@@ -84,6 +86,7 @@ export function watch_access(tab, receive, failed) {
         failed(true)
     })
     source.onerror = () => {
+        if (directory === source) report("access_feed_failed")
         if (source.readyState === EventSource.CLOSED) failed(false)
     }
 }

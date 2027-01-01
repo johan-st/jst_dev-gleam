@@ -74,6 +74,13 @@ fn set_timeout(callback: fn() -> Nil, delay: Int) -> Nil
 @external(javascript, "./app.ffi.mjs", "close_site_socket")
 fn close_site_socket(socket: ws.WebSocket) -> Nil
 
+@external(javascript, "./diagnostics.ffi.mjs", "report")
+fn report_issue(event: String) -> Nil
+
+fn site_issue(event: String) -> Effect(msg) {
+  effect.from(fn(_) { report_issue(event) })
+}
+
 type SaveStatus {
   Ready
   Saving
@@ -521,10 +528,14 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       update(model, SessionChanged)
     LobbyMsg(action) -> {
       let #(games, effects) = lobby.update(model.lobby, action)
-      let open = case action, model.route {
-        lobby.Answered(id, True, ""), routes.Games if id == model.lobby.pending ->
-          modem.push(routes.to_string(routes.Hnefatafl(id)), None, None)
-        _, _ -> effect.none()
+      let open = case
+        model.route,
+        lobby.opening(model.lobby),
+        lobby.opening(games)
+      {
+        routes.Games, None, Some(reply) ->
+          modem.push(routes.to_string(routes.Hnefatafl(reply.id)), None, None)
+        _, _, _ -> effect.none()
       }
       #(
         Model(..model, lobby: games),
@@ -613,12 +624,16 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       case model.route, next.route {
         routes.Hnefatafl(_), _ | _, routes.Hnefatafl(_) -> {
           let room = game.Model(..game_page(uri), auth: model.session)
+          let attempt = case lobby.opening(model.lobby) {
+            Some(reply) if reply.id == room.id -> reply.attempt
+            _ -> ""
+          }
           #(
             Model(..next, game: room),
             effect.batch([
               effects,
               site_socket,
-              effect.map(game.start(room), GameMsg),
+              effect.map(game.start_room(room, attempt), GameMsg),
             ]),
           )
         }
@@ -746,11 +761,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     ArticleUpdateResponse(_, result) -> {
       case result {
         Ok(saved_article) -> #(put_article(model, saved_article), effect.none())
-        Error(err) -> {
-          echo "article update response error"
-          echo err
-          #(model, effect.none())
-        }
+        Error(_) -> #(model, effect.none())
       }
     }
     // AUTH
@@ -948,7 +959,6 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     ArticleCreateResponse(_, result) -> {
       case result {
         Ok(created_article) -> {
-          echo "article created successfully with id: " <> created_article.id
           let model = case article.can_view(created_article, model.session) {
             True -> put_article(model, created_article)
             False -> model
@@ -1025,11 +1035,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             effect.none(),
           )
         }
-        Error(err) -> {
-          echo "article delete response error"
-          echo err
-          #(model, effect.none())
-        }
+        Error(_) -> #(model, effect.none())
       }
     }
     ArticlePublishClicked(article) -> {
@@ -1210,11 +1216,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             effect.none(),
           )
         }
-        Error(err) -> {
-          echo "short url toggle active response error"
-          echo err
-          #(model, effect.none())
-        }
+        Error(_) -> #(model, effect.none())
       }
     }
     ShortUrlToggleExpanded(id) -> {
@@ -1606,17 +1608,8 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                 model.short_url_kv |> sync.kv_ws_text_message(body)
               #(Model(..model, short_url_kv: kv), effect)
             }
-            Error(errors) -> {
-              echo "Error parsing envelope"
-              echo errors
-              #(model, effect.none())
-            }
-            Ok(sync.Envelope(op, target, body: body)) -> {
-              echo "Unknown envelope"
-              echo "op: " <> op <> ", target: " <> target
-              echo body
-              #(model, effect.none())
-            }
+            Error(_) -> #(model, site_issue("site_decode_failed"))
+            Ok(_) -> #(model, site_issue("site_unknown_frame"))
           }
         }
         ws.InvalidUrl -> {
@@ -1684,6 +1677,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             Model(..model, site_socket: None),
             effect.batch([
               effect,
+              site_issue("site_socket_closed"),
               effect.from(fn(dispatch) {
                 set_timeout(fn() { dispatch(RetrySiteSocket(generation)) }, 500)
               }),

@@ -154,6 +154,7 @@ type rtClient struct {
 
 // Ask Lustre to forget its private model immediately on loss of authority.
 func (c *rtClient) revoke() {
+	eventFor(c.request.Context()).fail("session_changed")
 	_ = c.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "Session changed"), time.Now().Add(time.Second))
 	c.cancel()
 }
@@ -186,7 +187,7 @@ func (c *rtClient) writeLoop() {
 					continue
 				}
 				_ = c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				if err := c.conn.WriteJSON(msg); err != nil {
+				if err := socketWrite(c.request.Context(), c.conn.WriteJSON(msg)); err != nil {
 					return
 				}
 			}
@@ -212,10 +213,12 @@ func (c *rtClient) readLoop() {
 	for {
 		var m clientMsg
 		_, data, err := c.conn.ReadMessage()
+		socketRead(c.request.Context(), err)
 		if err != nil {
 			return
 		}
 		if err := json.Unmarshal(data, &m); err != nil {
+			frameError(c.request.Context())
 			c.send(serverMsg{Op: "error", Data: json.RawMessage(`{"reason": "bad json"}`)})
 			continue
 		}
@@ -244,7 +247,7 @@ func (c *rtClient) readLoop() {
 				c.handleJSSub(m.Target, opts.StartSeq, opts.Batch, opts.Filter)
 			}
 		default:
-			c.srv.log.Warn("Unknown operation: %s", m.Op)
+			frameError(c.request.Context())
 		}
 	}
 }

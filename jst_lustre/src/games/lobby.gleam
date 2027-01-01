@@ -19,7 +19,23 @@ pub type Game {
 }
 
 pub type Model {
-  Model(started: Bool, rows: Option(List(Game)), pending: String, error: String)
+  Model(
+    started: Bool,
+    rows: Option(List(Game)),
+    pending: Option(Pending),
+    error: String,
+  )
+}
+
+pub type Pending {
+  Pending(id: String, attempt: String, stage: Stage)
+}
+
+pub type Stage {
+  Accepting
+  Declining
+  Checking
+  Opening
 }
 
 pub type Msg {
@@ -27,7 +43,8 @@ pub type Msg {
   Disconnected
   SessionChanged
   Reply(Game, accept: Bool)
-  Answered(id: String, accepted: Bool, error: String)
+  Answered(attempt: String, error: String)
+  CheckExpired(attempt: String)
 }
 
 type Frame {
@@ -37,6 +54,7 @@ type Frame {
 
 @external(javascript, "./hnefatafl.ffi.mjs", "mine")
 fn mine(
+  attempt: String,
   receive: fn(String) -> Nil,
   offline: fn() -> Nil,
   changed: fn() -> Nil,
@@ -50,11 +68,21 @@ fn answer(
   id: String,
   version: Int,
   accept: Bool,
+  attempt: String,
   done: fn(String) -> Nil,
 ) -> Nil
 
+@external(javascript, "./hnefatafl.ffi.mjs", "newAttempt")
+fn new_attempt() -> String
+
+@external(javascript, "../diagnostics.ffi.mjs", "report")
+fn report(event: String, attempt: String) -> Nil
+
+@external(javascript, "../app.ffi.mjs", "set_timeout")
+fn set_timeout(callback: fn() -> Nil, delay: Int) -> Nil
+
 pub fn init() -> Model {
-  Model(False, None, "", "")
+  Model(False, None, None, "")
 }
 
 /// Only an account with live access can list games, even on a guest browser.
@@ -69,15 +97,22 @@ pub fn sync(
   reset: Bool,
   renew: Bool,
 ) -> #(Model, Effect(Msg)) {
-  let model = case reset {
-    True -> init()
-    False -> model
+  let model = case reset, active, model.pending {
+    True, _, _ -> init()
+    // Keep the list warm, but never let a late response redirect another page.
+    False, False, Some(_) -> Model(..model, pending: None, error: "")
+    _, _, _ -> model
   }
   case model.started, active, reset, renew {
     False, True, _, _ | True, _, _, True -> #(
       Model(..model, started: True),
       effect.from(fn(dispatch) {
+        let attempt = case model.pending {
+          Some(Pending(_, attempt, Checking)) -> attempt
+          _ -> ""
+        }
         mine(
+          attempt,
           fn(data) { dispatch(Received(data)) },
           fn() { dispatch(Disconnected) },
           fn() { dispatch(SessionChanged) },
@@ -123,9 +158,45 @@ fn receive(model: Model, data: String) -> Model {
   }
 }
 
+/// A pending acceptance can be confirmed by HTTP or the private game feed.
+/// Only the transition into Opening should push a new history entry.
+pub fn opening(model: Model) -> Option(Pending) {
+  case model.pending {
+    Some(Pending(stage: Opening, ..)) -> model.pending
+    _ -> None
+  }
+}
+
+fn confirm(model: Model, pending: Pending) -> Model {
+  Model(..model, pending: Some(Pending(..pending, stage: Opening)), error: "")
+}
+
+fn reconcile(model: Model) -> Model {
+  case model.pending, model.rows {
+    Some(pending), Some(rows)
+      if pending.stage == Accepting || pending.stage == Checking
+    -> {
+      let seated =
+        list.any(rows, fn(row) {
+          row.id == pending.id
+          && { row.role == "attackers" || row.role == "defenders" }
+          && list.contains(
+            ["playing", "turn", "rematch", "offered", "won", "lost", "draw"],
+            row.status,
+          )
+        })
+      case seated {
+        True -> confirm(model, pending)
+        False -> model
+      }
+    }
+    _, _ -> model
+  }
+}
+
 pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
   case msg {
-    Received(data) -> #(receive(model, data), effect.none())
+    Received(data) -> #(reconcile(receive(model, data)), effect.none())
     SessionChanged -> #(init(), effect.none())
     Disconnected -> #(
       Model(..model, rows: None, error: "Reconnecting to your games…"),
@@ -133,19 +204,70 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     )
     Reply(game, accept) ->
       case model.pending {
-        "" -> #(
-          Model(..model, pending: game.id, error: ""),
-          effect.from(fn(dispatch) {
-            answer(game.id, game.version, accept, fn(error) {
-              dispatch(Answered(game.id, accept, error))
-            })
-          }),
+        None -> {
+          let attempt = new_attempt()
+          let stage = case accept {
+            True -> Accepting
+            False -> Declining
+          }
+          #(
+            Model(
+              ..model,
+              pending: Some(Pending(game.id, attempt, stage)),
+              error: "",
+            ),
+            effect.from(fn(dispatch) {
+              answer(game.id, game.version, accept, attempt, fn(error) {
+                dispatch(Answered(attempt, error))
+              })
+            }),
+          )
+        }
+        _ -> #(model, effect.none())
+      }
+    Answered(attempt, error) ->
+      case model.pending {
+        Some(p)
+          if p.attempt == attempt
+          && { p.stage == Accepting || p.stage == Declining }
+        ->
+          case p.stage, error {
+            Accepting, "" -> #(confirm(model, p), effect.none())
+            Accepting, "unconfirmed" -> {
+              // Fetch a fresh private snapshot in case we also missed the
+              // directory delta. Never resend the acceptance automatically.
+              let checking =
+                Model(
+                  ..model,
+                  pending: Some(Pending(..p, stage: Checking)),
+                  error: "Checking whether you joined…",
+                )
+              let #(model, refresh) = sync(checking, True, False, True)
+              #(
+                model,
+                effect.batch([
+                  refresh,
+                  effect.from(fn(dispatch) {
+                    set_timeout(fn() { dispatch(CheckExpired(attempt)) }, 4000)
+                  }),
+                ]),
+              )
+            }
+            _, _ -> #(Model(..model, pending: None, error:), effect.none())
+          }
+        _ -> #(model, effect.none())
+      }
+    CheckExpired(attempt) ->
+      case model.pending {
+        Some(Pending(_, current, Checking)) if current == attempt -> #(
+          Model(
+            ..model,
+            pending: None,
+            error: "We couldn’t confirm the join. Check Your games or try accepting again.",
+          ),
+          effect.from(fn(_) { report("accept_check_timeout", attempt) }),
         )
         _ -> #(model, effect.none())
       }
-    Answered(_, _, error) -> #(
-      Model(..model, pending: "", error:),
-      effect.none(),
-    )
   }
 }

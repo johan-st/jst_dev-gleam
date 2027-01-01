@@ -135,10 +135,7 @@ pub fn sub_ws_text_message(
         state: InSync,
       )
     }
-    Error(errors) -> {
-      echo errors
-      sub
-    }
+    Error(_) -> sub
   }
 }
 
@@ -214,17 +211,13 @@ pub fn kv_ws_text_message(
     }
     Ok(KvError(rev:, error:)) -> {
       echo "kv_msg: kv-error"
-      echo error
-      echo body
       #(
         KV(..kv, state: KVError(error), message_count: kv.message_count + 1),
         effect.none(),
       )
     }
-    Error(errors) -> {
+    Error(_) -> {
       echo "kv_msg: error"
-      echo errors
-      echo body
       #(
         KV(
           ..kv,

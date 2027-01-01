@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"sync"
 	"time"
+
+	"jst_dev/server/jst_log"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -71,7 +72,7 @@ func Follow[S any](ctx context.Context, nc *nats.Conn, src Source[S]) (*View[S],
 			if ctx.Err() != nil || nc.IsClosed() {
 				return
 			}
-			log.Printf("projection %s rebuilding: %v", src.Stream, err)
+			jst_log.Events.Warn("projection_rebuild", "stream", src.Stream, "error", jst_log.ErrorCode(err))
 			select {
 			case <-ctx.Done():
 				return

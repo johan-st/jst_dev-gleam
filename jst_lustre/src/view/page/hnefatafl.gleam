@@ -44,7 +44,7 @@ fn game_status(status: String) -> #(String, ui.Color, String) {
 
 fn game_row(
   row: lobby.Game,
-  pending: String,
+  pending: Option(lobby.Pending),
   can_join: Bool,
 ) -> Element(lobby.Msg) {
   let #(status, color, label) = game_status(row.status)
@@ -87,21 +87,27 @@ fn game_row(
           case can_join {
             False -> [ui.help_text("Your role cannot join games.")]
             True -> {
-              let state = case pending {
-                "" -> ui.ButtonStateNormal
-                _ -> ui.ButtonStateDisabled
+              let state = fn(accept) {
+                case pending {
+                  None -> ui.ButtonStateNormal
+                  Some(p)
+                    if p.id == row.id
+                    && accept == { p.stage != lobby.Declining }
+                  -> ui.ButtonStatePending
+                  _ -> ui.ButtonStateDisabled
+                }
               }
               [
                 ui.button_on_click(
                   "Accept",
                   ui.ColorTeal,
-                  state,
+                  state(True),
                   lobby.Reply(row, True),
                 ),
                 ui.button_on_click(
                   "Decline",
                   ui.ColorNeutral,
-                  state,
+                  state(False),
                   lobby.Reply(row, False),
                 ),
               ]
@@ -492,6 +498,13 @@ fn setup(model: game.Model) -> Element(game.Msg) {
           _ -> notice(model)
         },
         case model.notice {
+          "offline" | "session busy" | "Could not read the game." ->
+            ui.button_on_click(
+              "Try again",
+              ui.ColorTeal,
+              ui.ButtonStateNormal,
+              game.RetryConnection,
+            )
           "This game is private." <> _ -> sign_in(model)
           _ -> element.none()
         },
@@ -505,6 +518,13 @@ fn notice(model: game.Model) -> Element(msg) {
     "" -> element.none()
     "offline" ->
       ui.loading("Reconnecting… Checking the latest board.", ui.ColorOrange)
+    "session busy" ->
+      ui.notice(
+        "Another tab is setting up your session. Close it if this continues. We’ll keep trying.",
+        ui.ColorOrange,
+        False,
+        None,
+      )
     reason -> ui.notice(reason, ui.ColorRed, False, None)
   }
 }
@@ -653,6 +673,7 @@ fn turn_description(
   }
   case model.notice, room.ready, model.cursor, frame.end, model.delivery {
     "offline", _, _, _, _ -> "Reconnecting… Checking the latest board."
+    "session busy", _, _, _, _ -> "Waiting for another tab to finish session setup…"
     notice, _, _, _, _ if notice != "" -> notice
     _, False, _, _, _ -> "Waiting for opponent"
     _, _, Some(_), _, _ -> "Reviewing · " <> outcome(frame)

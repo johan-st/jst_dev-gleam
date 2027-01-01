@@ -19,7 +19,7 @@ type joinProblem struct {
 }
 
 // Only these fixed codes and messages may leave the handler. In particular,
-// never log a form, link, invitation ID, account identifier or raw error.
+// never log a form, link, invitation ID, submitted identity or raw error.
 var registrationMessages = map[whoAPI.RegistrationError]string{
 	whoAPI.UsernameRequired:     "Enter a username.",
 	whoAPI.UsernameInvalid:      "Use 2–40 characters for your username. Start with a letter (A–Z) or number. You can also use dots, hyphens and underscores after the first character.",
@@ -92,8 +92,11 @@ func explainJoin(err error) joinProblem {
 	return joinProblem{503, reason, "We couldn't finish checking your invitation. Wait a moment and try again.", true}
 }
 
-func (m Management) rejectJoin(w http.ResponseWriter, problem joinProblem) {
+func (m Management) rejectJoin(w http.ResponseWriter, r *http.Request, problem joinProblem) {
 	ref := rand.Text()[:10]
+	if e := eventFor(r.Context()); e != nil {
+		e.reference, e.reason = ref, problem.reason
+	}
 	log := m.inviteLog.Warn
 	if problem.status >= 500 {
 		log = m.inviteLog.Error
@@ -102,7 +105,7 @@ func (m Management) rejectJoin(w http.ResponseWriter, problem joinProblem) {
 	writeAccess(w, problem.status, managementPage{Tab: "join", RetryJoin: problem.retry, Problem: problem.message + " Reference " + ref + "."})
 }
 
-func (m Management) logIssueFailure(err error) {
+func (m Management) logIssueFailure(r *http.Request, err error) {
 	reason := "unavailable"
 	switch {
 	case errors.Is(err, rights.ErrInvitationID):
@@ -116,6 +119,7 @@ func (m Management) logIssueFailure(err error) {
 	case errors.Is(err, rights.ErrInvalid):
 		reason = "invalid_request"
 	}
+	eventFor(r.Context()).fail(reason)
 	m.inviteLog.Warn("invitation_failed operation=create reason=%s", reason)
 }
 
@@ -136,7 +140,7 @@ func (m Management) join(ctx context.Context, w http.ResponseWriter, r *http.Req
 		})
 	})
 	if err != nil {
-		m.rejectJoin(w, explainJoin(err))
+		m.rejectJoin(w, r, explainJoin(err))
 		return
 	}
 	writeAccess(w, http.StatusOK, managementPage{Tab: "join", Notice: "Account created. You can now sign in."})

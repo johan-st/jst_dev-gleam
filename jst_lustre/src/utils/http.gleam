@@ -110,20 +110,29 @@ pub fn send(req: Request(String), expect: Expect(msg)) -> Effect(msg) {
 }
 
 @target(javascript)
+@external(javascript, "../diagnostics.ffi.mjs", "startRequest")
+fn start_request(path: String) -> fn() -> Nil
+
+@target(javascript)
 fn do_send(
   req: Request(String),
   expect: Expect(msg),
   dispatch: fn(msg) -> Nil,
 ) -> Nil {
+  let report = start_request(req.path)
+  let network_error = fn() {
+    report()
+    expect.run(Error(NetworkError))
+  }
   fetch.send(req)
   |> promise.try_await(fetch.read_text_body)
   |> promise.map(fn(response) {
     case response {
       Ok(res) -> expect.run(Ok(res))
-      Error(_) -> expect.run(Error(NetworkError))
+      Error(_) -> network_error()
     }
   })
-  |> promise.rescue(fn(_) { expect.run(Error(NetworkError)) })
+  |> promise.rescue(fn(_) { network_error() })
   |> promise.tap(dispatch)
 
   Nil
