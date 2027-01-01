@@ -8,7 +8,7 @@ try {
     New-Item -ItemType Directory -Force -Path $out | Out-Null
     Set-Location jst_lustre
     gleam build --target javascript
-    gleam run -m lustre/dev build --minify --tailwind-entry=./src/styles.css --outdir=../build/tafl-series/compiled
+    ./build-frontend.ps1 -OutDir "$out/compiled"
     Set-Location ..
     node articles/hnefatafl/reader.mjs
     Compress-Archive -LiteralPath $PSScriptRoot,"$out/Hnefatafl.html" -DestinationPath "$out/Hnefatafl-series.zip" -Force

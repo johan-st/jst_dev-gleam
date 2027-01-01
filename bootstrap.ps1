@@ -86,9 +86,8 @@ $null = New-Item -ItemType Directory -Force -Path $instances
 $work = (New-Item -ItemType Directory -Path (Join-Path $instances ([guid]::NewGuid().ToString()))).FullName
 Push-Location -LiteralPath $PSScriptRoot
 try {
-    Set-Location jst_lustre
-    gleam run -m lustre/dev build --minify --tailwind-entry=./src/styles.css "--outdir=$work/compiled"
-    Set-Location ../server
+    ./jst_lustre/build-frontend.ps1 -OutDir "$work/compiled"
+    Set-Location server
     # Embed the production frontend without touching tracked assets or another server.
     $files = @{}
     foreach ($file in 'jst_lustre.min.css','jst_lustre.min.mjs') {
