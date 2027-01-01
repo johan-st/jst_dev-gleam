@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"jst_dev/server/convo/api"
 )
@@ -36,10 +37,7 @@ func (s *chatSession) replySources(posts []api.Message, initial bool) map[uint64
 			sources[post.ReplyTo] = nil
 		}
 	}
-	// Private room summaries also schedule stalled notification recovery.
-	if s.game != "" {
-		delete(s.expiry, s.room)
-	}
+	delete(s.expiry, s.room)
 	var first uint64
 	if len(sources) > 0 {
 		for i := range posts {
@@ -48,10 +46,7 @@ func (s *chatSession) replySources(posts []api.Message, initial bool) map[uint64
 				sources[p.Seq] = p
 				if first == 0 {
 					first = p.Seq
-					when := p.At.Add(api.Retention)
-					if scheduled, ok := s.expiry[s.room]; !ok || when.Before(scheduled) {
-						s.expiry[s.room] = when
-					}
+					s.scheduleRefresh(p.At.Add(api.Retention))
 				}
 			}
 		}
@@ -62,6 +57,13 @@ func (s *chatSession) replySources(posts []api.Message, initial bool) map[uint64
 	}
 	s.replyFloor = first
 	return sources
+}
+
+// Delivery recovery and reply expiry share one timer per subscription.
+func (s *chatSession) scheduleRefresh(when time.Time) {
+	if scheduled, ok := s.expiry[s.room]; !ok || when.Before(scheduled) {
+		s.expiry[s.room] = when
+	}
 }
 
 func (p *chatPost) setReply(r api.State, seq uint64, source *api.Message) {

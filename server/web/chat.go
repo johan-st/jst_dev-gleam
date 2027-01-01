@@ -658,10 +658,6 @@ func (s *chatSession) summary(r api.State, v *chatRoom) error {
 		if len(posts) > 0 {
 			s.expiry[r.ID] = posts[0].At.Add(api.Retention)
 		}
-	} else if v.Notification == "publishing" {
-		s.expiry[r.ID] = time.UnixMilli(r.NotifyAt).Add(15 * time.Second)
-	} else {
-		delete(s.expiry, r.ID)
 	}
 	if len(posts) > 0 {
 		last := posts[len(posts)-1]
@@ -756,6 +752,9 @@ func (s *chatSession) update(rows []api.State, initial bool) bool {
 			s.editVersion = r.EditVersion
 		}
 		sources := s.replySources(all, initial)
+		if v.Notification == "publishing" {
+			s.scheduleRefresh(time.UnixMilli(r.NotifyAt).Add(15 * time.Second))
+		}
 		posts, reset := r.Since(s.after, now)
 		if len(posts) > s.limit {
 			posts = posts[len(posts)-s.limit:]
