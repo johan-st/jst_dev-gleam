@@ -99,5 +99,5 @@ func TestURLCreationTraces(t *testing.T) {
 	create("fixed", "https://example.com", "owner", "")
 	create("fixed", "https://duplicate.example", "owner", "SHORT_CODE_TAKEN")
 	create("invalid", "", "owner", "INVALID_REQUEST")
-	create("large", "https://example.test/"+strings.Repeat("x", 1024), "owner", "LINK_TOO_LARGE")
+	create("large", "https://example.test/"+strings.Repeat("x", api.MaxDestinationBytes), "owner", "LINK_TOO_LARGE")
 }

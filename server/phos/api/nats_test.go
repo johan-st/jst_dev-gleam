@@ -36,9 +36,11 @@ func TestNATSReplyAndOneWayDelivery(t *testing.T) {
 	})
 	handler.Handle(testDelivery{parent: parent})
 	handler.Handle(testDelivery{parent: parent, reply: "_INBOX.example"})
-	if len(spans) != 2 || spans[0].Kind != phos.Consumer || spans[0].Failed ||
-		spans[1].Kind != phos.Server || !spans[1].Failed {
-		t.Fatalf("incorrect handling of a missing reply: %+v", spans)
+	Handler(ctx, micro.HandlerFunc(MarkDeliveryFailed)).Handle(testDelivery{parent: parent})
+	if len(spans) != 3 || spans[0].Kind != phos.Consumer || spans[0].Failed ||
+		spans[1].Kind != phos.Server || !spans[1].Failed ||
+		spans[2].Kind != phos.Consumer || !spans[2].Failed {
+		t.Fatalf("incorrect delivery outcomes: %+v", spans)
 	}
 	for _, span := range spans {
 		checkService(t, span, "ntfy")
@@ -53,8 +55,9 @@ func TestNATSUntracedContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(WithComponent(WithExporter(t.Context(), &spans), "who"))
 	cancel()
 	calls := 0
-	handler := ContextHandler(ctx, func(child context.Context, _ micro.Request) {
+	handler := ContextHandler(ctx, func(child context.Context, req micro.Request) {
 		calls++
+		MarkDeliveryFailed(req)
 		if child != ctx || child.Err() != context.Canceled {
 			t.Error("untraced message lost the service context")
 		}

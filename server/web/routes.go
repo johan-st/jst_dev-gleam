@@ -35,6 +35,7 @@ func routes(
 	mux *http.ServeMux,
 	l *jst_log.Logger,
 	repo *articles.Store,
+	shortURLs shortUrlApi.Directory,
 	nc *nats.Conn,
 	embeddedFS fs.FS,
 	jwtSecret string,
@@ -64,9 +65,10 @@ func routes(
 	mux.Handle("GET /api/url/{id}", handleShortUrlGet(nc, check))
 	mux.Handle("PUT /api/url/{id}", handleShortUrlUpdate(l, nc, check))
 	mux.Handle("DELETE /api/url/{id}", handleShortUrlDelete(l, nc, check))
-	mux.Handle("GET /u/{shortCode}", handleShortUrlRedirect(l, nc))
-	mux.Handle("GET u.jst.dev/{shortCode}", handleShortUrlRedirect(l, nc))
-	mux.Handle("GET url.jst.dev/{shortCode}", handleShortUrlRedirect(l, nc))
+	redirect := handleShortUrlRedirect(shortURLs, nc)
+	mux.Handle("GET /u/{shortCode}", redirect)
+	mux.Handle("GET u.jst.dev/{shortCode}", redirect)
+	mux.Handle("GET url.jst.dev/{shortCode}", redirect)
 
 	// notifications
 	mux.Handle("POST /api/notifications", handleNotificationSend(l, nc, check))
@@ -848,6 +850,15 @@ func handleShortUrlList(l *jst_log.Logger, nc *nats.Conn, check authorize) http.
 	})
 }
 
+func destinationFits(w http.ResponseWriter, r *http.Request, target string) bool {
+	if len(target) <= shortUrlApi.MaxDestinationBytes {
+		return true
+	}
+	eventFor(r.Context()).reject("LINK_TOO_LARGE")
+	http.Error(w, fmt.Sprintf("Destination URL exceeds %d bytes.", shortUrlApi.MaxDestinationBytes), http.StatusRequestEntityTooLarge)
+	return false
+}
+
 // handleShortUrlCreate creates a handler for creating new short URLs
 func handleShortUrlCreate(l *jst_log.Logger, nc *nats.Conn, check authorize, m Management) http.Handler {
 	logger := l.WithBreadcrumb("shorturls").WithBreadcrumb("create")
@@ -875,6 +886,9 @@ func handleShortUrlCreate(l *jst_log.Logger, nc *nats.Conn, check authorize, m M
 		// Validate required fields
 		if req.TargetURL == "" {
 			http.Error(w, "target URL is required", http.StatusBadRequest)
+			return
+		}
+		if !destinationFits(w, r, req.TargetURL) {
 			return
 		}
 
@@ -1031,6 +1045,9 @@ func handleShortUrlUpdate(l *jst_log.Logger, nc *nats.Conn, check authorize) htt
 			return
 		}
 
+		if !destinationFits(w, r, req.TargetURL) {
+			return
+		}
 		req.ID = id
 		link, ok := getShortURL(w, r, nc, id)
 		if !ok {
@@ -1201,111 +1218,53 @@ func handleShortUrlDelete(l *jst_log.Logger, nc *nats.Conn, check authorize) htt
 	})
 }
 
-// handleShortUrlRedirect creates a handler for redirecting short URLs
-func handleShortUrlRedirect(l *jst_log.Logger, nc *nats.Conn) http.Handler {
-	logger := l.WithBreadcrumb("shorturls").WithBreadcrumb("redirect")
-	logger.Debug("ready")
-
+// Resolve from the service's live directory. Never redirect from an offline
+// snapshot, which could miss a deletion or a moderation hold.
+func handleShortUrlRedirect(links shortUrlApi.Directory, nc *nats.Conn) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		logger.Debug("called")
-
-		shortCode := r.PathValue("shortCode")
-		if shortCode == "" {
+		code := r.PathValue("shortCode")
+		if code == "" {
 			http.NotFound(w, r)
 			return
 		}
 
-		// Create request
-		req := shortUrlApi.ShortUrlGetRequest{
-			ShortCode: shortCode,
-		}
-
-		reqBytes, err := json.Marshal(req)
+		start := time.Now()
+		link, err := links.Resolve(code)
+		lookup := time.Since(start)
 		if err != nil {
-			logger.Error("failed to marshal request: %v", err)
-			http.Error(w, "internal server error", http.StatusInternalServerError)
+			http.Error(w, "short URL directory unavailable", http.StatusServiceUnavailable)
 			return
 		}
-
-		// Send request to short URL service
-		msg, err := tracing.Request(r.Context(), nc,
-			shortUrlApi.Subj.ShortUrlGroup+"."+shortUrlApi.Subj.ShortUrlGet,
-			reqBytes,
-			4*time.Second,
-		)
-		if err != nil {
-			if err == nats.ErrTimeout {
-				logger.Error("failed to get short url: timeout")
-				http.Error(w, "gateway timeout while fetching short url", http.StatusGatewayTimeout)
-				return
-			}
-			logger.Error("failed to get short url: %v", err)
-			http.Error(w, "failed to get short url", http.StatusInternalServerError)
+		if link.ID == "" || link.TargetURL == "" {
+			http.NotFound(w, r)
 			return
 		}
-
-		// Check for service errors
-		if msg.Header.Get("Nats-Service-Error") != "" {
-			errorCode := msg.Header.Get("Nats-Service-Error-Code")
-			if errorCode == "NOT_FOUND" {
-				http.NotFound(w, r)
-				return
-			}
-			http.Error(w, "service error", http.StatusInternalServerError)
-			return
-		}
-
-		// Parse response
-		var shortUrl shortUrlApi.ShortUrl
-		if err := json.Unmarshal(msg.Data, &shortUrl); err != nil {
-			logger.Error("failed to unmarshal response: %v", err)
-			http.Error(w, "failed to parse response", http.StatusInternalServerError)
-			return
-		}
-
-		// Check if short URL is active
-		if !shortUrl.IsActive || shortUrl.Suspended {
+		if !link.IsActive || link.Suspended {
 			http.Error(w, "short URL is inactive", http.StatusGone)
 			return
 		}
 
-		// Increment access count
-		traceCtx := tracing.Detach(r.Context())
-		go func() {
-			accessReq := shortUrlApi.ShortUrlAccessRequest{
-				ID:        shortUrl.ID,
-				ShortCode: shortCode,
-			}
-			accessReqBytes, err := json.Marshal(accessReq)
-			if err != nil {
-				logger.Error("failed to marshal access request: %v", err)
-				return
-			}
+		// Suppress the HTML fallback so the complete 302 can leave before
+		// logging or posting the visit, even on a persistent connection.
+		w.Header()["Content-Type"] = nil
+		w.Header().Set("Content-Length", "0")
+		http.Redirect(w, r, link.TargetURL, http.StatusFound)
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			return
+		}
+		eventFor(r.Context()).shortURLRedirect(r, link.ID, lookup)
 
-			// Call the access endpoint to track the redirect
-			accessMsg, err := tracing.Request(traceCtx, nc,
-				shortUrlApi.Subj.ShortUrlGroup+"."+shortUrlApi.Subj.ShortUrlAccess,
-				accessReqBytes,
-				4*time.Second,
-			)
-			if err != nil {
-				if err == nats.ErrTimeout {
-					logger.Error("failed to track access: timeout")
-					return
-				}
-				logger.Error("failed to track access: %v", err)
-				return
-			}
-
-			// Check for service errors
-			if accessMsg.Header.Get("Nats-Service-Error") != "" {
-				logger.Error("access tracking rejected")
-				return
-			}
-		}()
-
-		http.Redirect(w, r, shortUrl.TargetURL, http.StatusFound)
+		// Bind the delayed count to the resolved ID even if the alias is reused.
+		data, err := json.Marshal(shortUrlApi.ShortUrlAccessRequest{ID: link.ID, ShortCode: link.ShortCode})
+		if err != nil {
+			eventFor(r.Context()).fail("access_encode_failed")
+			return
+		}
+		subject := shortUrlApi.Subj.ShortUrlGroup + "." + shortUrlApi.Subj.ShortUrlAccess
+		if err := tracing.Publish(r.Context(), nc, subject, data); err != nil {
+			eventFor(r.Context()).fail("access_publish_failed")
+		}
 	})
 }
 

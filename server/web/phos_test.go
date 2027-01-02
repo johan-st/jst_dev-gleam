@@ -14,11 +14,13 @@ import (
 	sdk "github.com/johan-st/phos"
 	ns "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"jst_dev/server/jst_log"
 	"jst_dev/server/phos"
 	tracing "jst_dev/server/phos/api"
 	"jst_dev/server/urlShort"
+	links "jst_dev/server/urlShort/api"
 )
 
 func TestPhosHTTPToNATS(t *testing.T) {
@@ -75,7 +77,7 @@ func TestPhosHTTPToNATS(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	app, err := New(ctx, nc, "test", logs, nil, false, 0, "0", nil, Management{})
+	app, err := New(ctx, nc, "test", logs, nil, urls, false, 0, "0", nil, Management{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +201,7 @@ func TestPhosComponentChains(t *testing.T) {
 		kind            sdk.SpanKind
 		component, name string
 	}
-	check := func(w *httptest.ResponseRecorder, want ...hop) {
+	check := func(w *httptest.ResponseRecorder, want ...hop) []sdk.Snapshot {
 		t.Helper()
 		id := w.Header().Get("X-Trace-Id")
 		// A reply can arrive just before the responder finishes exporting.
@@ -222,6 +224,7 @@ func TestPhosComponentChains(t *testing.T) {
 		if len(byParent) != len(want) {
 			t.Fatalf("%s: got %d spans in one trace, want %d", want[0].name, len(byParent), len(want))
 		}
+		var chain []sdk.Snapshot
 		parent := ""
 		for _, step := range want {
 			s := byParent[parent]
@@ -233,11 +236,42 @@ func TestPhosComponentChains(t *testing.T) {
 				fields["service.name"] != step.component || fields["service.version"] != jst_log.Version() {
 				t.Errorf("got %s %s.%s %s, want %s jst.%s %s", s.Kind, fields["service.namespace"], fields["service.name"], s.Name, step.kind, step.component, step.name)
 			}
+			chain = append(chain, s)
 			parent = s.ID
 		}
+		return chain
 	}
 
 	request, login := testBrowser(t, site)
+	// A legacy record can fit the bucket until the count update adds
+	// concurrency headers. Only the consumer should report that failure.
+	js, err := jetstream.New(site.nc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv, err := js.KeyValue(t.Context(), "url_short")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := urlShort.ShortUrlRepoValue{ShortUrl: links.ShortUrl{
+		ID: "legacy", ShortCode: "legacy", TargetURL: "https://private.example/", IsActive: true,
+	}}
+	legacy.TargetURL += strings.Repeat("x", urlShort.MaxRecordBytes-24-len(legacy.Bytes()))
+	if _, err := kv.Put(t.Context(), legacy.ID, legacy.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	// A subsequent committed create waits for the directory to include both links.
+	request("POST", "/api/url", nil, `{"shortCode":"trace","targetUrl":"https://private.example"}`, 201)
+	for code, wantFailure := range map[string]bool{"trace": false, "legacy": true} {
+		chain := check(request("GET", "/u/"+code, nil, "", 302),
+			hop{sdk.Server, "web", "GET /u/{shortCode}"},
+			hop{sdk.Consumer, "shorturl", "svc.shorturl.urls.access"},
+		)
+		if chain[0].Failed || chain[1].Failed != wantFailure {
+			t.Errorf("%s: redirect failed=%v, count failed=%v, want false and %v", code, chain[0].Failed, chain[1].Failed, wantFailure)
+		}
+	}
+
 	srv := httptest.NewServer(site.handler)
 	defer srv.Close()
 	host := guest(t, srv)

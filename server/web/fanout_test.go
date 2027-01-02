@@ -16,6 +16,7 @@ import (
 
 	art "jst_dev/server/articles"
 	"jst_dev/server/jst_log"
+	"jst_dev/server/urlShort"
 )
 
 func siteSocket(t *testing.T, srv *httptest.Server, requests ...clientMsg) *websocket.Conn {
@@ -97,7 +98,12 @@ func TestRealtimeSubscriptionsSharedWithGame(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(store.Close)
-	web, err := New(ctx, nc, dashboardTestSecret, jst_log.NewLogger("web", jst_log.DefaultSubjects()), store, false, 0, "8080", nil, testGameManagement(t, nc))
+	urls, err := urlShort.New(ctx, &urlShort.Conf{NatsConn: nc, Store: "kv"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(urls.Close)
+	web, err := New(ctx, nc, dashboardTestSecret, jst_log.NewLogger("web", jst_log.DefaultSubjects()), store, urls, false, 0, "8080", nil, testGameManagement(t, nc))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -6,6 +6,9 @@ import (
 	"jst_dev/server/projection"
 )
 
+// MaxDestinationBytes limits the UTF-8 size of the submitted destination URL.
+const MaxDestinationBytes = 8000
+
 // Directory provides the gateway with committed links and deletion markers.
 type Directory interface {
 	Resolve(code string) (ShortUrl, error)

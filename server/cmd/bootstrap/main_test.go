@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,13 +23,14 @@ import (
 )
 
 func sample() seed {
+	const prefix = "https://example.test/a?x="
 	return seed{Username: "tester", Password: "sample+1",
 		Articles: []articles.Article{
 			{Id: uuid.New(), Slug: "public", Title: "Public", PublishedAt: 12345, Content: "Hello", Rev: 12, Owner: "old"},
 			{Id: uuid.New(), Slug: "draft", Title: "Draft", Content: "Private", CreatedBy: "old"},
 		},
 		Links: []links.ShortUrl{
-			{ShortCode: "Example", TargetURL: "https://example.test/a?x=3", IsActive: true, AccessCount: 75, CreatedBy: "old"},
+			{ShortCode: "Example", TargetURL: prefix + strings.Repeat("x", 8000-len(prefix)), IsActive: true, AccessCount: 75, CreatedBy: "old"},
 			{ShortCode: "off", TargetURL: "https://example.test/disabled"},
 			{ShortCode: "held", TargetURL: "https://example.test/held", IsActive: true, Suspended: true},
 		},
@@ -126,6 +128,7 @@ func TestBootstrapValidatesBeforeWriting(t *testing.T) {
 		"duplicate slug":    func(s *seed) { s.Articles[1].Slug = s.Articles[0].Slug },
 		"duplicate code":    func(s *seed) { s.Links[1].ShortCode = " example " },
 		"invalid URL":       func(s *seed) { s.Links[1].TargetURL = "file:///tmp/test" },
+		"oversized URL":     func(s *seed) { s.Links[0].TargetURL += "x" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := sample()

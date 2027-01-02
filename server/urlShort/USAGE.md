@@ -5,8 +5,11 @@ The short URL service is now integrated into the web server and provides RESTful
 ## RESTful Endpoints
 
 ### Create Short URL
+
+Destinations may contain up to 8,000 UTF-8 bytes. The same limit applies to edits.
+
 ```http
-POST /api/shorturls
+POST /api/url
 Content-Type: application/json
 
 {
@@ -30,8 +33,11 @@ Content-Type: application/json
 ```
 
 ### List Short URLs
+
+Long links may reduce the number of records that fit in a NATS reply. Advance by the returned `limit` until the offset reaches `total`.
+
 ```http
-GET /api/shorturls?limit=10&offset=0&createdBy=user-id
+GET /api/url?limit=10&offset=0&createdBy=user-id
 ```
 
 **Response:**
@@ -46,12 +52,12 @@ GET /api/shorturls?limit=10&offset=0&createdBy=user-id
 
 ### Get Short URL
 ```http
-GET /api/shorturls/{id}
+GET /api/url/{id}
 ```
 
 ### Update Short URL
 ```http
-PUT /api/shorturls/{id}
+PUT /api/url/{id}
 Content-Type: application/json
 
 {
@@ -63,25 +69,27 @@ Content-Type: application/json
 
 ### Delete Short URL
 ```http
-DELETE /api/shorturls/{id}
+DELETE /api/url/{id}
 ```
 
 ### Redirect (Public)
 ```http
-GET /s/{shortCode}
+GET /u/{shortCode}
+GET https://u.jst.dev/{shortCode}
+GET https://url.jst.dev/{shortCode}
 ```
 
-This will redirect to the target URL and increment the access count.
+The server sends a 302 to the destination, then logs the visit and queues the access count update.
 
 ## Authentication
 
-All endpoints except the redirect endpoint (`/s/{shortCode}`) require authentication. The service uses JWT tokens from cookies set by the auth service.
+Redirects are public. Anonymous callers can create guest links. Reading or modifying links requires a signed-in account with the appropriate permissions.
 
 ## Examples
 
 ### Create a short URL
 ```bash
-curl -X POST http://localhost:8080/api/shorturls \
+curl -X POST http://localhost:8080/api/url \
   -H "Content-Type: application/json" \
   -H "Cookie: jst_dev_who=your-jwt-token" \
   -d '{
@@ -92,12 +100,12 @@ curl -X POST http://localhost:8080/api/shorturls \
 
 ### Access a short URL
 ```bash
-curl -L http://localhost:8080/s/docs
+curl -L http://localhost:8080/u/docs
 ```
 
 ### List your short URLs
 ```bash
-curl http://localhost:8080/api/shorturls \
+curl http://localhost:8080/api/url \
   -H "Cookie: jst_dev_who=your-jwt-token"
 ```
 
@@ -123,5 +131,7 @@ The service returns appropriate HTTP status codes:
 - `401` - Unauthorized
 - `404` - Not Found
 - `409` - Conflict (short code already exists)
-- `410` - Gone (inactive short URL)
-- `500` - Internal Server Error 
+- `410` - Gone (inactive or suspended short URL)
+- `413` - Destination exceeds 8,000 bytes or the complete record exceeds the storage limit
+- `500` - Internal Server Error
+- `503` - Short URL directory unavailable

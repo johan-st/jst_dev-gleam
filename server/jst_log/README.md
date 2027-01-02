@@ -44,4 +44,8 @@ From v92, `access_canceled` counts interrupted checks, such as a receipt check d
 
 ## Privacy
 
-Treat logs as sensitive. The verified account ID is the deliberate identity field. Never attach usernames, guest identities, IP addresses, tokens, cookies, headers, raw URLs, query strings, room IDs, form values, request or response bodies, messages or exception text. Use fixed operation names and reviewed domain codes. Pass errors directly to the legacy logger or use `jst_log.ErrorCode` for structured events. Formatting an error into a string first bypasses classification.
+Treat logs as sensitive. The verified account ID is the usual identity field. Only a successfully flushed short URL redirect adds `client_ip` and `user_agent` (up to 512 bytes) to its local `http_request` event. On Fly, the server uses a valid `Fly-Client-IP` value. Otherwise it uses the peer address without the port. These fields stay out of Phos, NATS messages and stored links.
+
+The same event includes `short_url_id`, `lookup_ns` for the local lookup and `redirect_ns` from request logging start through the 302 flush. The usual `duration_ms` also covers posting the visit for counting.
+
+Keep IP addresses and headers out of all other logs. Never attach usernames, guest identities, tokens, cookies, raw URLs, query strings, room IDs, form values, request or response bodies, messages or exception text. Use fixed operation names and reviewed domain codes. Pass errors directly to the legacy logger or use `jst_log.ErrorCode` for structured events. Formatting an error into a string first bypasses classification.
