@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"math/rand/v2"
 	"os"
 	"reflect"
 	"slices"
@@ -302,42 +303,120 @@ func TestBotAndReplay(t *testing.T) {
 // The observation window only bounds tests. Unfinished games are not draws.
 const observationLimit = 12 * 60 * 1000 / StepMillis
 
-type result struct{ tick, first, winner, orders int }
+type result struct {
+	tick, first, winner, orders int
+	leader                      int
+	unanswered                  bool
+}
 
-func duel(seed int) result {
-	s := New()
-	first, orders := 0, 0
-	// Play each pair on both sides. Teal issues its command first.
-	aSeed, bSeed := seed/2, (seed/2*31+17)%131
-	if seed%2 == 1 {
-		aSeed, bSeed = bSeed, aSeed
+// Draw means both sides reached five on the same simulation tick.
+// Never break a tie according to the order of the nodes in the slice.
+func (r *result) observe(s *State) {
+	if r.first == 0 && len(s.Shots) > 0 {
+		r.first = s.Tick
 	}
-	for s.Winner == Playing && s.Tick < observationLimit {
-		a, goA := s.Bot(0, aSeed)
-		b, goB := s.Bot(1, bSeed)
+	if r.leader != Playing {
+		return
+	}
+	a, b := s.node(1).Damage, s.node(0).Damage
+	switch {
+	case a >= 5 && b >= 5:
+		r.leader = Draw
+	case a >= 5:
+		r.leader, r.unanswered = 0, b == 0
+	case b >= 5:
+		r.leader, r.unanswered = 1, a == 0
+	}
+}
+
+// Sample the same two base32 characters as the room owner. Use distinct
+// matchups even for the old bot (whose choices repeated every 105 seeds).
+func duelSeeds() [1000][2]int {
+	r := rand.New(rand.NewPCG(123, 456))
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+	seed := func() int { return int(alphabet[r.IntN(32)])*31 + int(alphabet[r.IntN(32)]) }
+	var pairs [1000][2]int
+	var seen [105][105]bool
+	for i := 0; i < len(pairs); {
+		a, b := seed(), seed()
+		lo, hi := min(a%105, b%105), max(a%105, b%105)
+		if lo == hi || seen[lo][hi] {
+			continue
+		}
+		seen[lo][hi] = true
+		pairs[i], pairs[i+1] = [2]int{a, b}, [2]int{b, a}
+		i += 2
+	}
+	return pairs
+}
+
+func duel(seeds [2]int) result {
+	s := New()
+	r := result{leader: Playing}
+	// Give slow games a second window to resolve. Both bots see the
+	// same board and Teal wins a simultaneous claim on the same spot.
+	for s.Winner == Playing && s.Tick < 2*observationLimit {
+		a, goA := s.Bot(0, seeds[0])
+		b, goB := s.Bot(1, seeds[1])
 		if goA && s.Apply(0, a) == nil {
-			orders++
+			r.orders++
 		}
 		if goB && s.Apply(1, b) == nil {
-			orders++
+			r.orders++
 		}
 		s.Step()
-		if first == 0 && len(s.Shots) > 0 {
-			first = s.Tick
-		}
+		r.observe(&s)
 	}
-	return result{s.Tick, first, s.Winner, orders}
+	r.tick, r.winner = s.Tick, s.Winner
+	return r
+}
+
+type outcomes struct{ wins, losses, draws int }
+
+func (o *outcomes) record(winner, leader int) {
+	switch winner {
+	case leader:
+		o.wins++
+	case Draw:
+		o.draws++
+	default:
+		o.losses++
+	}
+}
+
+func TestFirstFive(t *testing.T) {
+	s := New()
+	r := result{leader: Playing}
+	s.node(0).Damage = 6
+	r.observe(&s)
+	s.node(1).Damage = 7
+	r.observe(&s)
+	if r.leader != 1 || !r.unanswered {
+		t.Fatal("lost Pink's opening lead")
+	}
+	r = result{leader: Playing}
+	r.observe(&s)
+	if r.leader != Draw || r.unanswered {
+		t.Fatal("simultaneous threshold crossings need a separate count")
+	}
+	s.node(0).Damage = 3
+	r = result{leader: Playing}
+	r.observe(&s)
+	if r.leader != 0 || r.unanswered {
+		t.Fatal("Teal reached five first after taking damage")
+	}
 }
 
 func TestDuelBalance(t *testing.T) {
 	if os.Getenv("GRID_DUELS") == "" {
 		t.Skip("set GRID_DUELS to run the balance sample")
 	}
-	const samples = 1000
+	pairs := duelSeeds()
+	samples := len(pairs)
 	out := make(chan result, samples)
-	jobs := make(chan int, samples)
-	for seed := range samples {
-		jobs <- seed
+	jobs := make(chan [2]int, samples)
+	for _, seeds := range pairs {
+		jobs <- seeds
 	}
 	close(jobs)
 	for range 5 {
@@ -348,15 +427,31 @@ func TestDuelBalance(t *testing.T) {
 		}()
 	}
 	var count [3]int
+	var leaders, unanswered outcomes
+	var simultaneous, beforeFive, slow int
 	var durations, first []int
 	var ticks, orders int
 	for range samples {
 		r := <-out
 		ticks += r.tick
 		orders += r.orders
+		if r.tick > observationLimit {
+			slow++
+		}
 		if r.winner != Playing {
 			count[r.winner]++
 			durations = append(durations, r.tick)
+			switch r.leader {
+			case Playing:
+				beforeFive++
+			case Draw:
+				simultaneous++
+			default:
+				leaders.record(r.winner, r.leader)
+				if r.unanswered {
+					unanswered.record(r.winner, r.leader)
+				}
+			}
 		}
 		if r.first > 0 {
 			first = append(first, r.first)
@@ -369,12 +464,16 @@ func TestDuelBalance(t *testing.T) {
 		slices.Sort(values)
 		return float64(values[(len(values)-1)/2]+values[len(values)/2]) * StepMillis / 2000
 	}
+	t.Logf("First to deal five core damage, completed games: %d wins, %d losses, %d draws. Simultaneous %d, ended before five %d.", leaders.wins, leaders.losses, leaders.draws, simultaneous, beforeFive)
+	t.Logf("Five unanswered: %d wins, %d losses, %d draws.", unanswered.wins, unanswered.losses, unanswered.draws)
 	t.Logf("Accepted orders per player per minute %.2f", float64(orders)*60000/float64(2*ticks*StepMillis))
-	t.Logf("%d mirrored duels: Teal %d, Pink %d, draws %d, unfinished after 12 min %d, median duration %.1fs, median first shot %.1fs, no combat %d", samples, count[0], count[1], count[2], samples-len(durations), median(durations), median(first), samples-len(first))
+	t.Logf("%d mirrored duels: Teal %d, Pink %d, draws %d, unfinished after 12 min %d, unfinished after 24 min %d, median duration %.1fs, median first shot %.1fs, no combat %d", samples, count[0], count[1], count[2], slow, samples-len(durations), median(durations), median(first), samples-len(first))
 }
 
 func BenchmarkMatch(b *testing.B) {
+	pairs := duelSeeds()
+	b.ResetTimer()
 	for i := range b.N {
-		duel(i)
+		duel(pairs[i%len(pairs)])
 	}
 }

@@ -102,6 +102,10 @@ Upgrade speed depends on delivered power. There is no timer or level cap.
 - **Menu** includes rules, the host's spectator link, resignation and
   navigation. Live matches continue while you browse.
 
+The computer may open with a forward gun or defend its core first. It
+looks for safe firing positions, can extend its range to flank a defender
+and can reconnect a cut supply line through an idle defensive gun.
+
 The [Go owner](../server/games/grid/service.go) advances each live room
 in 160 ms ticks. It publishes snapshots over NATS after each simulation
 step and accepted player order. [The gateway](../server/web/grid.go) authenticates
@@ -116,7 +120,10 @@ worker recovery tests. Set `GRID_DUELS=1` and run
 `go test -count=1 -v ./games/grid/rules -run TestDuelBalance` for 1,000
 seeded bot matches in mirrored pairs. The harness reports time to first shot,
 match duration, accepted orders per player per minute, seat results and games
-still running after 12 minutes. One order can involve several taps.
+still running after 12 and 24 minutes. For completed games it also reports how
+often the first side to deal five core damage won, lost or drew, and how
+often those five points went unanswered. Same-tick ties are counted
+separately. One order can involve several taps.
 
 ### Local turns
 

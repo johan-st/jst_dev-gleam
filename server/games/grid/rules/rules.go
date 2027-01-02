@@ -21,6 +21,11 @@ const (
 	Draw       = 2
 )
 
+const (
+	fieldInset  = 52
+	nodeSpacing = 108
+)
+
 // Node is a core (IDs 0 and 1) or a junction. Removing a node never renumbers its neighbors.
 type Node struct {
 	ID, Side, X, Y, Charge int
@@ -265,12 +270,12 @@ func (s *State) Apply(side int, c Command) error {
 		if len(s.Lines) >= MaxLines || id < 0 {
 			return errors.New("The field is full.")
 		}
-		if c.X < 52 || c.Y < 52 || c.X > Width-52 || c.Y > Height-52 {
+		if c.X < fieldInset || c.Y < fieldInset || c.X > Width-fieldInset || c.Y > Height-fieldInset {
 			return errors.New("Drop inside the field.")
 		}
 		n := Node{ID: id, Side: side, X: c.X, Y: c.Y}
 		for _, other := range s.Nodes {
-			if dist2(n, other) < 108*108 {
+			if dist2(n, other) < nodeSpacing*nodeSpacing {
 				return errors.New("Leave more space between nodes.")
 			}
 		}
