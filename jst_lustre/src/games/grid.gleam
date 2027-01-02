@@ -29,10 +29,22 @@ pub fn dots(energy: Int) -> Int {
 /// Base storage of an accumulator, in hundredths of an energy unit.
 pub const storage_limit = 200
 
-/// The core invests its own power with diminishing returns.
+// Match the simulation's continuous pricing. Work stays on the site across
+// conversions. Evaluate total investment once so partial payments survive.
+fn log2(x: Float) -> Float {
+  let assert Ok(n) = float.logarithm(x)
+  let assert Ok(d) = float.logarithm(2.0)
+  n /. d
+}
+
+/// The first four units cost six energy. Each equal gain doubles the bill.
+pub fn gain(invest: Int) -> Int {
+  float.round(400.0 *. log2(1.0 +. int.to_float(invest) /. 600.0))
+}
+
+/// Only cores produce power, starting at four energy each cycle.
 pub fn production(invest: Int) -> Int {
-  let assert Ok(power) = float.square_root(int.to_float(160_000 + 800 * invest))
-  float.truncate(power)
+  400 + gain(invest)
 }
 
 pub const spacing = 108
@@ -86,14 +98,14 @@ pub const wall_span = 100
 
 pub const interception = 3
 
-/// A dot adds one map unit to the firing radius.
+/// Upgrading a shooter extends its firing radius.
 pub fn reach(n: Node) -> Int {
-  shooter_range + n.invest / dot_energy
+  shooter_range + gain(n.invest) / dot_energy
 }
 
-/// A dot extends the shield by one unit on each side.
+/// A shield extends on both sides of the emitter.
 pub fn span(n: Node) -> Int {
-  wall_span + n.invest / dot_energy
+  wall_span + gain(n.invest) / dot_energy
 }
 
 /// Distance towards the opponent is positive in either seat.
@@ -131,7 +143,7 @@ pub const junction_hp = 5
 pub fn max_hp(n: Node) -> Int {
   case core(n.id) {
     True -> core_hp
-    False -> junction_hp + { n.invest / 2 + 99 } / 100
+    False -> junction_hp + { gain(n.invest) / 2 + 99 } / 100
   }
 }
 
@@ -197,13 +209,38 @@ pub fn upgrading(b: Board, a: Int, z: Int) -> Bool {
 
 /// Capacity includes the fractional speed gain between whole dot slots.
 pub fn width_of(b: Board, l: Link) -> Int {
-  let fraction = result.unwrap(dict.get(b.tech.fractions, key(l.a, l.b)), 0)
-  let cost = line_price(b, l)
-  l.rating * unit + int.min(99, { fraction * unit + cost / 2 } / cost)
+  let paid = result.unwrap(dict.get(b.tech.fractions, key(l.a, l.b)), 0)
+  case paid {
+    0 -> l.rating * unit
+    _ -> {
+      let cost = slot_price(line_price(b, l), l.rating)
+      let assert Ok(ratio) = float.square_root(2.0)
+      let fraction =
+        2.0
+        *. log2(
+          1.0 +. { ratio -. 1.0 } *. int.to_float(paid) /. int.to_float(cost),
+        )
+      l.rating * unit + int.min(99, float.round(100.0 *. fraction))
+    }
+  }
 }
 
 fn line_price(b: Board, l: Link) -> Int {
   price(node(b, l.a).at, node(b, l.b).at, False)
+}
+
+// An extra slot costs twice as much for each two slots already added.
+fn slot_price(base: Int, rating: Int) -> Int {
+  let assert Ok(multiplier) = float.power(2.0, int.to_float(rating - 1) /. 2.0)
+  float.round(int.to_float(base) *. multiplier)
+}
+
+fn widen(base: Int, rating: Int, paid: Int) -> #(Int, Int) {
+  let cost = slot_price(base, rating)
+  case paid >= cost {
+    True -> widen(base, rating + 1, paid - cost)
+    False -> #(rating, paid)
+  }
 }
 
 /// Opposite supply lines meet away from their endpoints. A live crossing
@@ -269,6 +306,7 @@ pub type Telemetry {
     absorbed: Dict(Int, Int),
     cycle_seconds: Int,
     boosts: Dict(#(Int, Int), Int),
+    boost_prices: Dict(#(Int, Int), Int),
     locked: Bool,
   )
 }
@@ -346,7 +384,7 @@ pub fn core(id: Int) -> Bool {
   id == 0 || id == 1
 }
 
-/// Look up an endpoint on a board. IDs are stable even after capture.
+/// Look up an endpoint. Removing another node preserves its ID.
 pub fn node(board: Board, id: Int) -> Node {
   let assert Ok(n) = dict.get(board.nodes, id)
   n
@@ -599,7 +637,7 @@ pub fn storage_size(board: Board, id: Int) -> Int {
     dict.get(board.devices, id) == Ok(Accumulator)
     && { project(board, id, id) == Error(Nil) || upgrading(board, id, id) }
   {
-    True -> storage_limit + node(board, id).invest
+    True -> storage_limit + gain(node(board, id).invest)
     False -> 0
   }
 }
@@ -1157,7 +1195,7 @@ pub fn progress(p: Project) -> Int {
 }
 
 fn next_id(board: Board) -> Int {
-  // Capturing a construction source can leave a gap in node IDs.
+  // Removing a site can leave a gap in node IDs.
   dict.fold(board.nodes, 0, fn(next, id, _) { int.max(next, id + 1) })
 }
 
@@ -1640,11 +1678,8 @@ fn activate(plan: Plan, side: Side) -> Board {
         Ok(p), True -> {
           let spent =
             result.unwrap(dict.get(fractions, pair), 0) + p.total - p.left
-          let price = line_price(board, l)
-          #(
-            dict.insert(fractions, pair, spent % price),
-            Link(..l, rating: l.rating + spent / price),
-          )
+          let #(rating, rest) = widen(line_price(board, l), l.rating, spent)
+          #(dict.insert(fractions, pair, rest), Link(..l, rating:))
         }
         Ok(p), False if p.left == 0 -> #(fractions, Link(..l, rating: 1))
         _, _ -> #(fractions, l)
@@ -1773,8 +1808,7 @@ fn clear_device(t: Tech, id: Int) -> Tech {
   )
 }
 
-fn capture(board: Board, id: Int, side: Side) -> Board {
-  let reset = Node(..node(board, id), owner: side, invest: 0)
+fn remove_node(board: Board, id: Int) -> Board {
   let t = clear_device(board.tech, id)
   let keep = fn(pair: #(Int, Int)) { pair.0 != id && pair.1 != id }
   let tech =
@@ -1784,6 +1818,7 @@ fn capture(board: Board, id: Int, side: Side) -> Board {
       fractions: dict.filter(t.fractions, fn(pair, _) { keep(pair) }),
       priority: dict.filter(t.priority, fn(_, to) { to != id }),
       aim: dict.filter(t.aim, fn(_, to) { to != id }),
+      work: dict.filter(t.work, fn(gun, _) { dict.get(t.aim, gun) != Ok(id) }),
     )
   let nodes =
     list.fold(board.projects, board.nodes, fn(ns, p) {
@@ -1794,7 +1829,7 @@ fn capture(board: Board, id: Int, side: Side) -> Board {
     })
   Board(
     ..board,
-    nodes: dict.insert(nodes, id, reset),
+    nodes: dict.delete(nodes, id),
     links: list.filter(board.links, fn(l) { l.a != id && l.b != id }),
     projects: list.filter(board.projects, fn(p) { p.from != id && p.to != id }),
     paused: set.filter(board.paused, fn(pair) { pair.0 != id && pair.1 != id }),
@@ -1816,8 +1851,7 @@ fn destroy(model: Model, id: Int) -> Model {
   {
     False -> model
     True -> {
-      let b = capture(b, id, active(model))
-      let b = Board(..b, nodes: dict.delete(b.nodes, id))
+      let b = remove_node(b, id)
       commit(model, fresh(b, active(model)), Idle, "")
     }
   }
@@ -1919,7 +1953,7 @@ fn combat(board: Board, side: Side) -> Board {
     })
   dict.fold(resolved.damage, resolved, fn(b, id, _) {
     case !core(id) && health(b, id) == 0 {
-      True -> capture(b, id, side)
+      True -> remove_node(b, id)
       False -> b
     }
   })

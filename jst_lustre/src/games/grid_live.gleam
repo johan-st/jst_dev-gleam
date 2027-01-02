@@ -208,6 +208,7 @@ fn line_decoder() {
   use invest <- decode.field("Invest", decode.int)
   use mode <- decode.field("Mode", decode.bool)
   use boost <- decode.field("Boost", decode.int)
+  use quote <- decode.optional_field("BoostCost", 0, decode.int)
   use rating <- decode.field("Rating", decode.int)
   use flow <- decode.field("Flow", decode.int)
   use stopped <- decode.field("Stopped", decode.int)
@@ -231,6 +232,7 @@ fn line_decoder() {
     invest,
     mode,
     boost,
+    quote,
   ))
 }
 
@@ -373,6 +375,11 @@ fn decoder(role: Int) {
         |> list.map(fn(w) { #(grid.key({ w.0 }.a, { w.0 }.b), w.8) }),
     )
     |> dict.from_list
+  let boost_prices =
+    wires
+    |> list.filter(fn(w) { w.9 > 0 })
+    |> list.map(fn(w) { #(grid.key({ w.0 }.a, { w.0 }.b), w.9) })
+    |> dict.from_list
   let data =
     grid.Telemetry(
       values,
@@ -382,6 +389,7 @@ fn decoder(role: Int) {
       absorbed,
       ms * ticks / 1000,
       boosts,
+      boost_prices,
       locked,
     )
   let frame =

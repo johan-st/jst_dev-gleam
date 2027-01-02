@@ -163,9 +163,9 @@ pub fn continuous_work_is_shared_with_construction_and_preserved_test() {
   let active = ready |> update(Pick(2)) |> update(CheckUpgrade(False))
   grid.online(active, 2) |> should.be_true
   let gun = active |> update(Install(Shooter)) |> next
-  grid.reach(grid.node(gun.start, 2)) |> should.equal(220)
+  grid.reach(grid.node(gun.start, 2)) |> should.equal(216)
   let changed = gun |> update(Pick(2)) |> update(Install(Shield)) |> next
-  grid.span(grid.node(changed.start, 2)) |> should.equal(120)
+  grid.span(grid.node(changed.start, 2)) |> should.equal(116)
   let removed =
     changed
     |> update(Pick(2))
@@ -176,15 +176,26 @@ pub fn continuous_work_is_shared_with_construction_and_preserved_test() {
   update(removed, Undo).plan |> should.equal(changed.plan)
 }
 
+pub fn equal_upgrade_gains_double_the_bill_test() {
+  list.map([0, 600, 1800, 4200], grid.production)
+  |> should.equal([400, 800, 1200, 1600])
+  let n = Node(2, Teal, Point(314, 360), 1800)
+  grid.max_hp(n) |> should.equal(9)
+  grid.reach(n) |> should.equal(280)
+  grid.span(n) |> should.equal(180)
+  let m = network([n], [Link(0, 2, 1)]) |> batteries([2])
+  grid.storage_size(m.start, 2) |> should.equal(1000)
+}
+
 pub fn every_dot_extends_stats_test() {
   let n = Node(2, Teal, Point(314, 360), 10)
   grid.span(n) |> should.equal(101)
   grid.reach(n) |> should.equal(201)
-  grid.production(10) |> should.equal(409)
+  grid.production(10) |> should.equal(410)
   let m = network([n], [Link(0, 2, 1)]) |> batteries([2])
   grid.storage_size(m.start, 2) |> should.equal(210)
   let t = grid.Tech(..grid.tech(), fractions: dict.from_list([#(#(0, 2), 10)]))
-  grid.width_of(Board(..m.start, tech: t), Link(0, 2, 1)) |> should.equal(105)
+  grid.width_of(Board(..m.start, tech: t), Link(0, 2, 1)) |> should.equal(106)
 }
 
 pub fn pulling_uses_the_grabbed_source_and_spends_only_reachable_power_test() {
@@ -203,9 +214,9 @@ pub fn pulling_uses_the_grabbed_source_and_spends_only_reachable_power_test() {
   grid.capacity(redrawn, Link(0, 3, 1)) |> should.equal(0)
   remaining(redrawn) |> should.equal(0)
   let later = next(next(redrawn))
-  grid.line(later.start, 0, 3) |> should.equal(Ok(Link(0, 3, 5)))
+  grid.line(later.start, 0, 3) |> should.equal(Ok(Link(0, 3, 3)))
   let active = later |> update(grid.PickLink(0, 3)) |> update(grid.Upgrade)
-  grid.capacity(active, Link(0, 3, 5)) |> should.equal(500)
+  grid.capacity(active, Link(0, 3, 3)) |> should.equal(382)
 }
 
 pub fn only_accumulators_fill_after_commissioning_test() {
@@ -576,8 +587,10 @@ pub fn a_wall_blocks_one_shot_before_the_next_hits_its_target_test() {
   dict.get(after.start.debt, 5) |> should.equal(Ok(375))
   grid.health(after.start, 4) |> should.equal(1)
   let lost = next(after)
-  grid.node(lost.start, 4).owner |> should.equal(Teal)
-  grid.stored(lost, 4) |> should.equal(0)
+  dict.has_key(lost.start.nodes, 4) |> should.be_false
+  dict.has_key(lost.start.charge, 4) |> should.be_false
+  dict.has_key(lost.start.tech.priority, 2) |> should.be_false
+  dict.has_key(lost.start.tech.aim, 3) |> should.be_false
   grid.line(lost.start, 1, 4) |> should.equal(Error(Nil))
   dict.has_key(lost.start.devices, 4) |> should.be_false
 }

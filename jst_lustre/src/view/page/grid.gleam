@@ -1078,9 +1078,9 @@ fn stat(b: grid.Board, n: grid.Node) -> #(String, String) {
     _, Ok(grid.Shield) -> #("Width", num(2 * grid.span(n)))
     _, Ok(grid.Accumulator) -> #(
       "Storage",
-      energy(grid.storage_limit + n.invest),
+      energy(grid.storage_limit + grid.gain(n.invest)),
     )
-    _, _ -> #("HP", energy(grid.junction_hp * 100 + n.invest / 2))
+    _, _ -> #("HP", energy(grid.junction_hp * 100 + grid.gain(n.invest) / 2))
   }
 }
 
@@ -1498,7 +1498,7 @@ fn describe(m: Model, id: Int) -> String {
       <> case own {
         True ->
           case m.live {
-            Some(_) -> " · Boost stops at +4"
+            Some(_) -> " · Boost +4 costs " <> energy(600 + n.invest)
             None -> " · Upgrade pauses supply"
           }
         False -> ""
@@ -1594,16 +1594,27 @@ pub fn hint(m: Model) -> String {
         Ok(l), _, _ -> {
           let flow = int.absolute_value(grid.current(m, l))
           let cut = grid.stopped(m, l)
+          let price = case m.live {
+            Some(data) ->
+              case dict.get(data.boost_prices, grid.key(a, z)) {
+                Ok(cost) -> "\nBoost ×2 costs " <> energy(cost) <> " energy"
+                Error(_) -> ""
+              }
+            None -> ""
+          }
           case cut, m.live, grid.paused(b, l) {
             _, _, True ->
-              "Switched off · " <> energy(grid.width_of(b, l)) <> " slots"
+              "Switched off · "
+              <> energy(grid.width_of(b, l))
+              <> " slots"
+              <> price
             0, Some(_), _ ->
               slot_label(m, l)
               <> " dots · "
               <> energy(flow)
               <> " delivered"
               <> cycle_label(m)
-              <> "\nBoost stops at double capacity"
+              <> price
             0, None, _ ->
               "Flow " <> slot_label(m, l) <> " · Upgrade pauses flow"
             _, _, _ ->
@@ -1611,9 +1622,10 @@ pub fn hint(m: Model) -> String {
               <> energy(flow + cut)
               <> " · Shield stopped "
               <> energy(cut)
-              <> "\nDelivered "
-              <> energy(flow)
-              <> cycle_label(m)
+              <> case price {
+                "" -> "\nDelivered " <> energy(flow) <> cycle_label(m)
+                _ -> " · Delivered " <> energy(flow) <> price
+              }
           }
         }
         _, _, _ -> ""

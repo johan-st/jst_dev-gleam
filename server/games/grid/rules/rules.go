@@ -21,7 +21,7 @@ const (
 	Draw       = 2
 )
 
-// Node is a core (IDs 0 and 1) or a junction. IDs survive captures.
+// Node is a core (IDs 0 and 1) or a junction. Removing a node never renumbers its neighbors.
 type Node struct {
 	ID, Side, X, Y, Charge        int
 	Device                        string
@@ -36,6 +36,7 @@ type Node struct {
 	Debt         int
 	Mode         bool
 	Invest, Goal int
+	Boost        int `json:",omitempty"` // unpaid core work for the quoted +4
 	Powered      bool
 	// Actual power absorbed by this shield, per cycle like line flow.
 	Absorbed int
@@ -50,6 +51,7 @@ type Line struct {
 	Mode            bool
 	Invest, Phase   int
 	Boost           int // remaining automatic work in hundredths of an energy
+	BoostCost       int `json:",omitempty"` // quoted by Snapshot for an idle line
 	Delivered, Lost [10]int
 	// Signed power stopped at enemy barriers, in the same units as Flow.
 	Stopped, StopX   int
@@ -200,6 +202,8 @@ func (s *State) Apply(side int, c Command) error {
 				return err
 			}
 			from.Goal = from.output() + 400
+			// Doubling 1 + Invest/600 adds exactly four output.
+			from.Boost = from.Invest + 600
 			return nil
 		}
 		return s.setLineMode(s.line(c.From, c.To), from.ID, true, true)
@@ -313,15 +317,4 @@ func (s *State) Step() {
 	case wins[1]:
 		s.Winner = 1
 	}
-}
-
-func (s *State) capture(id, side int) {
-	n := s.node(id)
-	if n == nil {
-		return
-	}
-	x, y := n.X, n.Y
-	s.remove(id)
-	s.Nodes = append(s.Nodes, Node{ID: id, Side: side, X: x, Y: y})
-	slices.SortFunc(s.Nodes, func(a, b Node) int { return a.ID - b.ID })
 }

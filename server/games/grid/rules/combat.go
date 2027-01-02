@@ -132,8 +132,8 @@ func (s *State) combat() {
 		target := s.node(id)
 		target.Damage += hits
 		target.HitAt = s.Tick
-		if id >= 2 && target.Damage*100 >= JunctionHP*100+target.Invest/2 {
-			s.capture(id, 1-target.Side)
+		if id >= 2 && target.Damage*100 >= JunctionHP*100+target.gain()/2 {
+			s.remove(id)
 		}
 	}
 }

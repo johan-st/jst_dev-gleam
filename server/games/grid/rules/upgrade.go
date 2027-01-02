@@ -16,17 +16,23 @@ const (
 	service    = -3
 )
 
-// Investment is work already performed, never spendable energy.
-// Diminishing returns keep self-funded generation from growing exponentially.
-func (v *Node) output() int { return int(math.Sqrt(float64(160000 + 800*v.Invest))) }
-func (v *Node) reach() int  { return ShooterRange + v.Invest/DotEnergy }
-func (v *Node) span() int   { return ShieldRange + v.Invest/DotEnergy }
+// Work stays on the site across conversions. The first +4 output costs
+// 6 energy. Each equal gain doubles that bill. Inverting the price curve
+// lets us apply every payment without accumulating rounding errors.
+func (v *Node) gain() int {
+	return int(math.Round(400 * math.Log2(1+float64(v.Invest)/600)))
+}
+
+func (v *Node) output() int { return 400 + v.gain() }
+func (v *Node) reach() int  { return ShooterRange + v.gain()/DotEnergy }
+func (v *Node) span() int   { return ShieldRange + v.gain()/DotEnergy }
 func (v *Node) capacity() int {
 	if v.Device == Accumulator && v.Build == 0 {
-		return Storage + v.Invest
+		return Storage + v.gain()
 	}
 	return 0
 }
+
 func (v *Node) active() bool { return !v.Mode && v.Build == 0 }
 
 func (s *State) setMode(n *Node, enabled bool) error {
@@ -34,7 +40,7 @@ func (s *State) setMode(n *Node, enabled bool) error {
 		return errors.New("Choose a completed node and a new mode.")
 	}
 	n.Mode = enabled
-	n.Goal = 0
+	n.Goal, n.Boost = 0, 0
 	if enabled {
 		n.Work = 0
 		for i := range s.Dots {
@@ -56,7 +62,7 @@ func (s *State) setLineMode(l *Line, from int, on, boost bool) error {
 	if on {
 		if boost {
 			// Double the actual capacity, including any fractional gain.
-			l.Boost = l.Rating*price(*s.node(l.A), *s.node(l.B), 1) + l.Invest
+			l.Boost = s.boostCost(l)
 		}
 		l.From = from
 		s.closeLine(l)
@@ -64,17 +70,70 @@ func (s *State) setLineMode(l *Line, from int, on, boost bool) error {
 	return nil
 }
 
+// Stop on the quoted bill, even if several dots arrive together or the
+// rounded output reaches the displayed goal a little early.
+func (v *Node) investCore(amount int) {
+	if v.Boost > 0 {
+		amount = min(v.Boost, amount)
+		v.Boost -= amount
+	}
+	v.Invest += amount
+	if v.Goal > 0 && v.Boost == 0 && v.output() >= v.Goal {
+		v.Mode, v.Goal = false, 0
+	}
+}
+
 // Fractional width speeds up each trip. The integral part controls
 // simultaneous occupancy, so even a short upgrade improves throughput.
 func (s *State) investLine(l *Line, amount int) {
-	cost := price(*s.node(l.A), *s.node(l.B), 1)
+	base := price(*s.node(l.A), *s.node(l.B), 1)
 	l.Invest += amount
-	l.Rating += l.Invest / cost
-	l.Invest %= cost
+	for cost := slotPrice(base, l.Rating); l.Invest >= cost; cost = slotPrice(base, l.Rating) {
+		l.Invest -= cost
+		l.Rating++
+	}
 	if l.Boost > 0 {
 		l.Boost = max(0, l.Boost-amount)
 		l.Mode = l.Boost > 0
 	}
+}
+
+// The first extra slot costs the original length bill. Marginal cost
+// doubles every two slots. Only the unfinished slot's payments stay in Invest.
+func slotPrice(base, rating int) int {
+	// Old linear-price checkpoints can contain far wider lines than a
+	// new game can afford. Never wrap a positive price into a credit.
+	cost := math.Round(float64(base) * math.Exp2(float64(rating-1)/2))
+	if cost >= float64(unlimited) {
+		return unlimited
+	}
+	return int(cost)
+}
+
+func slotProgress(paid, cost int) float64 {
+	return 2 * math.Log2(1+(math.Sqrt2-1)*float64(paid)/float64(cost))
+}
+
+// Quote the remaining work to double the exact width. Round only the
+// final partial slot up to a payment the grid can deliver.
+func (s *State) boostCost(l *Line) int {
+	base := price(*s.node(l.A), *s.node(l.B), 1)
+	target := 2 * (float64(l.Rating) + slotProgress(l.Invest, slotPrice(base, l.Rating)))
+	whole := int(target)
+	bill := -l.Invest
+	for r := l.Rating; r < whole; r++ {
+		cost := slotPrice(base, r)
+		if bill > unlimited-cost {
+			return unlimited
+		}
+		bill += cost
+	}
+	part := (math.Exp2((target-float64(whole))/2) - 1) / (math.Sqrt2 - 1)
+	last := math.Round(part * float64(slotPrice(base, whole)))
+	if last >= float64(unlimited-bill-DotEnergy) {
+		return unlimited
+	}
+	return (bill + int(last) + DotEnergy - 1) / DotEnergy * DotEnergy
 }
 
 // lineWidth returns effective capacity in hundredths of a slot.
@@ -82,8 +141,9 @@ func (s *State) lineWidth(l *Line) int {
 	if l.Invest == 0 {
 		return 100 * l.Rating
 	}
-	cost := price(*s.node(l.A), *s.node(l.B), 1)
-	return 100*l.Rating + min(99, (100*l.Invest+cost/2)/cost)
+	base := price(*s.node(l.A), *s.node(l.B), 1)
+	fraction := slotProgress(l.Invest, slotPrice(base, l.Rating))
+	return 100*l.Rating + min(99, int(math.Round(100*fraction)))
 }
 
 func (s *State) install(n *Node, kind string) error {
@@ -127,6 +187,7 @@ func (s *State) remove(id int) {
 		return true
 	})
 	s.Nodes = slices.DeleteFunc(s.Nodes, func(n Node) bool { return gone[n.ID] })
+	s.Shots = slices.DeleteFunc(s.Shots, func(p Shot) bool { return gone[p.From] || gone[p.To] })
 	s.Dots = slices.DeleteFunc(s.Dots, func(d Dot) bool {
 		if d.Job >= 0 && gone[d.Job] || d.Job < service && gone[service-d.Job-1] {
 			return true

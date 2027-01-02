@@ -197,6 +197,12 @@ type Snapshot struct {
 // Snapshot returns the board and the amounts visible to both players.
 func (s *State) Snapshot() Snapshot {
 	out := Snapshot{State: s.Clone()}
+	for i := range out.Lines {
+		l := &out.Lines[i]
+		if l.Rating > 0 && !l.Mode {
+			l.BoostCost = s.boostCost(l)
+		}
+	}
 	for _, d := range out.Dots {
 		out.line(d.Path[0], d.Path[1]).Used++
 	}

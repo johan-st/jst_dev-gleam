@@ -197,7 +197,7 @@ func TestNoMatchDeadline(t *testing.T) {
 	}
 }
 
-func TestSimultaneousShotsAndCapture(t *testing.T) {
+func TestSimultaneousShotsAndDestruction(t *testing.T) {
 	s := combat()
 	for i := range 2 {
 		n := &s.Nodes[i+2]
@@ -224,9 +224,31 @@ func TestSimultaneousShotsAndCapture(t *testing.T) {
 	s.aim(&s.Nodes[2])
 	s.Nodes[2].Work = ShotCost
 	s.Step()
-	n := s.node(3)
-	if n.Side != 0 || n.Charge != 0 || n.Device != "" || n.Damage != 0 || len(s.Lines) != 1 {
+	if s.node(3) != nil || len(s.Lines) != 1 || s.node(2).Aim != 0 || len(s.Shots) != 0 {
 		t.Fatal(s)
+	}
+}
+
+func TestBothShootersDisappearOnMutualKill(t *testing.T) {
+	s := combat()
+	for i := range 2 {
+		n := &s.Nodes[i+2]
+		n.X, n.Y = 400+160*i, 360
+		n.Device = Shooter
+		n.Damage = JunctionHP - 1
+		n.Priority = 4 - i
+	}
+	for i := range 2 {
+		s.aim(&s.Nodes[i+2])
+		s.Nodes[i+2].Work = ShotCost
+	}
+	s.Step()
+	if len(s.Nodes) != 2 || len(s.Lines) != 0 || len(s.Dots) != 0 || s.Winner != Playing {
+		t.Fatal("lethal shots must land simultaneously and clear both sites", s)
+	}
+	apply(t, &s, 1, Command{Action: "build", From: 1, To: -1, X: 400, Y: 360})
+	if s.node(4) == nil || !s.pending(4) {
+		t.Fatal("a cleared site must be buildable for either side", s)
 	}
 }
 
