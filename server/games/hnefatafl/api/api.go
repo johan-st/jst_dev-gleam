@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"jst_dev/server/games/hnefatafl/ai"
 	"jst_dev/server/games/hnefatafl/rules"
 	"jst_dev/server/internal/roomspace"
 	tracing "jst_dev/server/phos/api"
@@ -29,6 +30,8 @@ const (
 	Decline     = "decline"
 	Move        = "move"
 	Rematch     = "rematch"
+	Configure   = "computer"
+	Branch      = "branch"
 	Get         = "get"
 )
 
@@ -48,6 +51,7 @@ type Update struct {
 	Previous  uint64       `json:"previous,omitempty"`
 	Sequence  uint64       `json:"sequence,omitempty"`
 	Frame     *rules.Frame `json:"frame,omitempty"`
+	Report    *ai.Report   `json:"report,omitempty"`
 	Delivered bool         `json:"delivered,omitempty"`
 }
 
@@ -71,23 +75,28 @@ type Invitation struct {
 // Request carries the authenticated principal plus the original browser hash
 // for games started as a guest. Both come exclusively from the gateway.
 type Request struct {
-	GuestHost     bool
-	Challenge     bool
-	ID            string
-	Principal     string
-	Browser       string
-	Legacy        string `json:",omitempty"`
-	Name          string
-	Invitation    *Invitation `json:",omitempty"`
-	InviteVersion int
-	UserID        string `json:",omitempty"`
-	Side          rules.Side
-	Computer      bool `json:",omitempty"`
-	InviteHash    string
-	WatchHash     string
-	RoleOnly      bool
-	CommandID     string
-	ExpectedMove  *int
+	GuestHost       bool
+	Challenge       bool
+	ID              string
+	Principal       string
+	Browser         string
+	Legacy          string `json:",omitempty"`
+	Name            string
+	Invitation      *Invitation `json:",omitempty"`
+	InviteVersion   int
+	UserID          string `json:",omitempty"`
+	Side            rules.Side
+	Computer        bool         `json:",omitempty"`
+	Settings        *ai.Settings `json:",omitempty"`
+	SettingsVersion int          `json:",omitempty"`
+	SourceRound     int          `json:",omitempty"`
+	// Only the local worker may supply a report.
+	Report       *ai.Report `json:"-"`
+	InviteHash   string
+	WatchHash    string
+	RoleOnly     bool
+	CommandID    string
+	ExpectedMove *int
 	// Get uses zero for the live game. Commands address one specific round.
 	Round          int
 	Action         string
@@ -97,25 +106,40 @@ type Request struct {
 	rules.Move
 }
 
+// Line describes one entry in the computer room picker. Its one-based
+// index is the immutable round ID used for commands. Only rematches
+// increment Number. Branches retain their parent's seats.
+type Line struct {
+	Number  int  `json:"number"`
+	Branch  int  `json:"branch"`
+	Parent  int  `json:"parent"`
+	Ply     int  `json:"ply"`
+	Swapped bool `json:"swapped"`
+}
+
 // View is the authorized projection of the event log.
 type View struct {
-	Challenge      bool          `json:"challenge,omitempty"`
-	Round          int           `json:"round"`
-	CurrentRound   int           `json:"current_round"`
-	Rematch        string        `json:"rematch"`
-	RematchVersion int           `json:"rematch_version"`
-	Role           string        `json:"role"`
-	LinksRevoked   bool          `json:"links_revoked,omitempty"`
-	LegacyHost     bool          `json:"legacy_host,omitempty"`
-	MemberHost     bool          `json:"member_host,omitempty"`
-	Invited        string        `json:"invited,omitempty"`
-	InviteVersion  int           `json:"invite_version,omitempty"`
-	Opponent       string        `json:"opponent,omitempty"`
-	Computer       bool          `json:"computer,omitempty"`
-	Host           bool          `json:"host"`
-	Ready          bool          `json:"ready"`
-	History        []rules.Frame `json:"history"`
-	Legal          []rules.Move  `json:"legal"`
+	Challenge       bool          `json:"challenge,omitempty"`
+	Round           int           `json:"round"`
+	CurrentRound    int           `json:"current_round"`
+	Rematch         string        `json:"rematch"`
+	RematchVersion  int           `json:"rematch_version"`
+	Role            string        `json:"role"`
+	LinksRevoked    bool          `json:"links_revoked,omitempty"`
+	LegacyHost      bool          `json:"legacy_host,omitempty"`
+	MemberHost      bool          `json:"member_host,omitempty"`
+	Invited         string        `json:"invited,omitempty"`
+	InviteVersion   int           `json:"invite_version,omitempty"`
+	Opponent        string        `json:"opponent,omitempty"`
+	Computer        bool          `json:"computer,omitempty"`
+	Settings        *ai.Settings  `json:"settings,omitempty"`
+	SettingsVersion int           `json:"settings_version,omitempty"`
+	Reports         []ai.Report   `json:"reports,omitempty"`
+	Lines           []Line        `json:"lines,omitempty"`
+	Host            bool          `json:"host"`
+	Ready           bool          `json:"ready"`
+	History         []rules.Frame `json:"history"`
+	Legal           []rules.Move  `json:"legal"`
 }
 
 // Response acknowledges commands or supplies a read-only projection.
@@ -128,6 +152,10 @@ type Response struct {
 // Call sends one bounded request to an available game service instance.
 func Call(ctx context.Context, nc *nats.Conn, op string, req Request) (Response, error) {
 	var result Response
+	// Computer commands share the move grant and queue subscription.
+	if op == Configure || op == Branch {
+		req.Action, op = op, Move
+	}
 	data, err := json.Marshal(req)
 	if err != nil {
 		return result, err

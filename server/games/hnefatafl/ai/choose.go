@@ -13,54 +13,141 @@ import (
 )
 
 const (
-	thinkTime = 400 * time.Millisecond
-	maxDepth  = 16
-	win       = 100_000
+	maxDepth = 16
+	win      = 100_000
 )
 
-// Choose returns the best move from the last completed search depth. Expiry
-// of the internal budget permits a legal fallback. Caller cancellation does not.
+// Choose uses the default opponent for callers that don't need a report.
 func Choose(ctx context.Context, game rules.Game) (rules.Move, error) {
-	return choose(ctx, game, thinkTime)
+	move, _, err := Search(ctx, game, Default())
+	return move, err
 }
 
-func choose(ctx context.Context, game rules.Game, budget time.Duration) (rules.Move, error) {
-	if err := ctx.Err(); err != nil {
-		return rules.Move{}, err
+// Search chooses among the highest ranked legal moves at the last completed
+// depth. An internal cutoff allows a fallback, caller cancellation does not.
+func Search(ctx context.Context, game rules.Game, settings Settings) (rules.Move, Report, error) {
+	if !settings.Valid() {
+		return rules.Move{}, Report{}, errors.New("invalid computer settings")
 	}
-	searchCtx, cancel := context.WithTimeout(ctx, budget)
-	defer cancel()
+	ms := settings.TimeMS
+	if ms == 0 {
+		ms = MaxTimeMS
+	}
+	return searchMoves(ctx, game, settings, time.Duration(ms)*time.Millisecond)
+}
+
+func searchMoves(ctx context.Context, game rules.Game, settings Settings, budget time.Duration) (rules.Move, Report, error) {
+	if err := ctx.Err(); err != nil {
+		return rules.Move{}, Report{}, err
+	}
+	start := time.Now()
 	moves := game.LegalMoves()
 	if len(moves) == 0 {
-		return rules.Move{}, errors.New("no legal moves")
+		return rules.Move{}, Report{}, errors.New("no legal moves")
 	}
-	best := moves[0]
-	s := search{ctx: searchCtx}
+	report := Report{Settings: settings, Stop: "depth"}
+	s := search{ctx: ctx, deadline: start.Add(budget), limit: settings.Steps, top: min(settings.Top, len(moves))}
 	s.moves[0] = moves
-	for depth := 1; depth <= maxDepth && len(moves) > 1; depth++ {
+	ranked := []candidate{{move: moves[0]}}
+	if len(moves) == 1 {
+		report.Stop = "only"
+	}
+	for depth := 1; depth <= settings.Depth && len(moves) > 1; depth++ {
+		s.ranked = s.ranked[:0]
 		score, err := s.negamax(game, depth, 0, -win, win)
 		if err != nil {
-			if searchCtx.Err() != nil {
-				break
+			if err != errBudget {
+				return rules.Move{}, Report{}, err
 			}
-			return rules.Move{}, err
+			// Tiny budgets may not cover even the opening pass. Only compare
+			// candidates already scored at that same depth.
+			if report.Depth == 0 && len(s.ranked) > 0 {
+				ranked = s.ranked
+			}
+			report.Stop = s.stop
+			break
 		}
-		best = s.preferred[0]
-		if score >= win-depth-1 || score <= -win+depth+1 {
-			break // A forced result. Escape threats can see one ply past the horizon.
+		ranked = slices.Clone(s.ranked)
+		report.Depth = depth
+		if score >= win-depth-1 {
+			report.Stop = "win_found"
+			break
+		}
+		if score <= -win+depth+1 {
+			report.Stop = "loss"
+			break
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return rules.Move{}, err
+		return rules.Move{}, Report{}, err
 	}
-	return best, nil
+	index := settings.pick(game.Position, len(ranked))
+	// Finding a forced win ends the search, but a top-K draw can pass it up.
+	if report.Stop == "win_found" && ranked[index].score >= win-report.Depth-1 {
+		report.Stop = "win"
+	}
+	report.Rank, report.Candidates = index+1, len(ranked)
+	report.Steps = s.nodes
+	elapsed := time.Since(start)
+	report.ElapsedUS = elapsed.Microseconds()
+	if elapsed >= MaxTimeMS*time.Millisecond {
+		report.Stop = "cap"
+	}
+	return ranked[index].move, report, nil
 }
 
+type candidate struct {
+	move  rules.Move
+	score int
+}
+
+var errBudget = errors.New("search budget exhausted")
+
 type search struct {
-	ctx       context.Context
-	nodes     int
-	moves     [maxDepth][]rules.Move
-	preferred [maxDepth]rules.Move
+	ctx          context.Context
+	deadline     time.Time
+	limit, nodes int
+	stop         string
+	top          int
+	ranked       []candidate
+	moves        [maxDepth][]rules.Move
+	preferred    [maxDepth]rules.Move
+}
+
+func (s *search) step() error {
+	if err := s.ctx.Err(); err != nil {
+		return err
+	}
+	if !s.deadline.IsZero() && !time.Now().Before(s.deadline) {
+		s.stop = "time"
+		return errBudget
+	}
+	if s.limit > 0 && s.nodes >= s.limit {
+		s.stop = "steps"
+		return errBudget
+	}
+	s.nodes++
+	return nil
+}
+
+// At the root, prune against the Kth score, not the best score. A reply
+// cut off at that bound cannot beat the shortlist, even on a tie. Until
+// the list fills, every candidate needs a full window.
+func (s *search) rank(move rules.Move, score int) int {
+	i := len(s.ranked)
+	for i > 0 && s.ranked[i-1].score < score {
+		i--
+	}
+	if i < s.top {
+		s.ranked = slices.Insert(s.ranked, i, candidate{move, score})
+		if len(s.ranked) > s.top {
+			s.ranked = s.ranked[:s.top]
+		}
+	}
+	if len(s.ranked) < s.top {
+		return -win
+	}
+	return s.ranked[s.top-1].score
 }
 
 // negamax scores a position for the side to move. A previous best reply is
@@ -75,11 +162,10 @@ func (s *search) negamax(g rules.Game, depth, ply, alpha, beta int) (int, error)
 	for _, move := range moves {
 		// On a single CPU, give pending room commands and live updates a
 		// chance to run between small batches of simulated moves.
-		s.nodes++
-		if s.nodes%256 == 0 {
+		if s.nodes > 0 && s.nodes%256 == 0 {
 			runtime.Gosched()
 		}
-		if err := s.ctx.Err(); err != nil {
+		if err := s.step(); err != nil {
 			return 0, err
 		}
 		next, err := g.Apply(move)
@@ -109,8 +195,12 @@ func (s *search) negamax(g rules.Game, depth, ply, alpha, beta int) (int, error)
 		if score > best {
 			best, s.preferred[ply] = score, move
 		}
-		alpha = max(alpha, best)
-		if alpha >= beta || best == win-ply-1 {
+		if ply == 0 && s.top > 0 {
+			alpha = s.rank(move, score)
+		} else {
+			alpha = max(alpha, best)
+		}
+		if alpha >= beta || alpha == win-ply-1 {
 			break
 		}
 	}

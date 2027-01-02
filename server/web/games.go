@@ -26,6 +26,7 @@ import (
 	"jst_dev/server/access"
 	rights "jst_dev/server/access/api"
 	"jst_dev/server/games/hnefatafl"
+	"jst_dev/server/games/hnefatafl/ai"
 	"jst_dev/server/games/hnefatafl/api"
 	"jst_dev/server/games/hnefatafl/rules"
 )
@@ -48,18 +49,21 @@ func digest(value string) string {
 }
 
 type gameCommand struct {
-	Mode           string     `json:"mode"`
-	MemberKey      string     `json:"member_key"`
-	Username       string     `json:"username"`
-	InviteVersion  int        `json:"invite_version"`
-	Side           rules.Side `json:"side"`
-	Computer       bool       `json:"computer,omitempty"`
-	Token          string     `json:"token"`
-	CommandID      string     `json:"command_id"`
-	ExpectedMove   *int       `json:"expected_move"`
-	Round          int        `json:"round"`
-	Action         string     `json:"action"`
-	RematchVersion int        `json:"rematch_version"`
+	Mode            string       `json:"mode"`
+	MemberKey       string       `json:"member_key"`
+	Username        string       `json:"username"`
+	InviteVersion   int          `json:"invite_version"`
+	Side            rules.Side   `json:"side"`
+	Computer        bool         `json:"computer,omitempty"`
+	Settings        *ai.Settings `json:"settings,omitempty"`
+	SettingsVersion int          `json:"settings_version,omitempty"`
+	SourceRound     int          `json:"source_round,omitempty"`
+	Token           string       `json:"token"`
+	CommandID       string       `json:"command_id"`
+	ExpectedMove    *int         `json:"expected_move"`
+	Round           int          `json:"round"`
+	Action          string       `json:"action"`
+	RematchVersion  int          `json:"rematch_version"`
 	rules.Move
 }
 
@@ -177,7 +181,7 @@ func (b gameBoundary) routes(ctx context.Context, mux *http.ServeMux, updates *g
 	}))
 	mux.HandleFunc("POST "+gamePath+"session", b.post("session"))
 	mux.HandleFunc("POST "+gamePath+"create", b.post(api.Create))
-	for _, op := range []string{api.Close, api.Report, api.RevokeLinks, api.Join, api.Watch, api.Move, api.Rematch,
+	for _, op := range []string{api.Close, api.Report, api.RevokeLinks, api.Join, api.Watch, api.Move, api.Rematch, api.Configure, api.Branch,
 		api.Invite, api.Withdraw, api.Accept, api.Decline} {
 		mux.HandleFunc("POST "+gamePath+"{id}/"+op, b.post(op))
 	}
@@ -361,7 +365,7 @@ func (b gameBoundary) post(op string) http.HandlerFunc {
 				status = http.StatusForbidden
 			case "service unavailable":
 				status = http.StatusServiceUnavailable
-			case "invalid request", "invalid setup", "invalid move request":
+			case "invalid request", "invalid setup", "invalid move request", "invalid computer settings", "invalid branch":
 				status = http.StatusBadRequest
 			}
 			w.WriteHeader(status)
@@ -400,6 +404,9 @@ func (b gameBoundary) call(r *http.Request, op string, req *api.Request, input g
 	}
 	if input.Computer && (op != api.Create || input.Mode != "" || username != "" || input.MemberKey != "" || input.Token != "") {
 		return api.Response{Error: "invalid setup"}, nil
+	}
+	if input.Settings != nil && op != api.Configure && !(op == api.Create && input.Computer) {
+		return api.Response{Error: "invalid request"}, nil
 	}
 	req.InviteVersion = input.InviteVersion
 	if req.UserID != "" && (op == api.Create || op == api.Join || op == api.Accept || op == api.Invite) {
@@ -460,6 +467,7 @@ func (b gameBoundary) call(r *http.Request, op string, req *api.Request, input g
 	case api.Create:
 		req.Side = input.Side
 		req.Computer = input.Computer
+		req.Settings = input.Settings
 		req.Challenge = input.Mode == "challenge"
 		if input.Mode != "" && (input.Mode != "link" && !req.Challenge || username != "" || input.MemberKey != "") {
 			return api.Response{Error: "invalid setup"}, nil
@@ -499,6 +507,10 @@ func (b gameBoundary) call(r *http.Request, op string, req *api.Request, input g
 		op, req.Action = api.Join, api.Watch
 		req.WatchHash = digest(input.Token)
 		return dispatch(rights.GameWatch)
+	case api.Configure, api.Branch:
+		req.Round, req.SettingsVersion = input.Round, input.SettingsVersion
+		req.Settings, req.SourceRound, req.ExpectedMove = input.Settings, input.SourceRound, input.ExpectedMove
+		return dispatch(rights.GameMove)
 	case api.Move:
 		req.Round = input.Round
 		req.CommandID, req.ExpectedMove, req.Move = input.CommandID, input.ExpectedMove, input.Move
@@ -524,6 +536,9 @@ func (s gameSnapshot) advance(update api.Update, known uint64) bool {
 		return false
 	}
 	s.History = append(s.History, *update.Frame)
+	if update.Report != nil {
+		s.Reports = append(s.Reports, *update.Report)
+	}
 	s.Legal = []rules.Move{}
 	if s.Role == string(update.Frame.Turn) {
 		s.Legal = update.Frame.LegalMoves()

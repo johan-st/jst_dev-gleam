@@ -14,6 +14,7 @@ pub type Game {
     status: String,
     other: String,
     round: Int,
+    branch: Int,
     version: Int,
   )
 }
@@ -131,7 +132,8 @@ fn row() -> decode.Decoder(Game) {
   use other <- decode.field("other", decode.string)
   use round <- decode.field("round", decode.int)
   use version <- decode.field("invite_version", decode.int)
-  decode.success(Game(id, role, status, other, round, version))
+  use branch <- decode.optional_field("branch", 0, decode.int)
+  decode.success(Game(id, role, status, other, round, branch, version))
 }
 
 fn receive(model: Model, data: String) -> Model {

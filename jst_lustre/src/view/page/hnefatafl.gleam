@@ -1,8 +1,10 @@
 //// Private game lobby, live board, and read-only timeline.
 
 import games/board
+import games/computer as bot
 import games/hnefatafl as game
 import games/lobby
+import gleam/dict
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -15,6 +17,7 @@ import lustre/element/svg
 import lustre/event
 import routes
 import session
+import view/page/computer
 import view/ui
 
 fn text(value: String) -> Element(msg) {
@@ -63,8 +66,11 @@ fn game_row(
       }
     _ ->
       string.capitalise(row.role)
-      <> " · Game "
-      <> int.to_string(row.round)
+      <> " · "
+      <> case row.branch {
+        0 -> "Game " <> int.to_string(row.round)
+        _ -> bot.label(row.round, row.branch)
+      }
       <> " · Room "
       <> row.id
   }
@@ -343,6 +349,10 @@ fn create_game(model: game.Model) -> Element(game.Msg) {
   ui.action_form(game.Create, [
     h.div([a.class("grid gap-3")], [
       opponent_field(model),
+      case model.opponent {
+        game.Computer -> computer.setup(model)
+        _ -> element.none()
+      },
       ui.submit(
         case model.pending, model.opponent {
           True, _ -> "Creating…"
@@ -352,9 +362,10 @@ fn create_game(model: game.Model) -> Element(game.Msg) {
           False, game.InviteMember(_) -> "Create and invite"
         },
         ui.ColorTeal,
-        case model.pending {
-          True -> ui.ButtonStatePending
-          False -> ui.ButtonStateNormal
+        case model.pending, model.opponent, bot.encode(model.draft) {
+          True, _, _ -> ui.ButtonStatePending
+          _, game.Computer, Error(_) -> ui.ButtonStateDisabled
+          _, _, _ -> ui.ButtonStateNormal
         },
       ),
       ui.help_text(case model.opponent, model.auth {
@@ -714,21 +725,29 @@ fn status(
         ],
         [text(description)],
       )
-    _, _, _ if switching ->
-      ui.loading(
-        "Loading game "
-          <> int.to_string(game.selected_round(model, room))
-          <> "…",
-        ui.ColorNeutral,
-      )
+    _, _, _ if switching -> {
+      let number = game.selected_round(model, room)
+      let label = case room.computer {
+        True -> {
+          let line = game.line(room, number)
+          bot.label(line.number, line.branch)
+        }
+        False -> "game " <> int.to_string(number)
+      }
+      ui.loading("Loading " <> label <> "…", ui.ColorNeutral)
+    }
     _, True, _ | _, _, Some(_) ->
       ui.quiet_action(
         case game.archived(room) {
           True ->
-            "Replay "
-            <> int.to_string(room.round)
-            <> " · Back to "
-            <> int.to_string(room.current_round)
+            case room.computer {
+              True -> "Replay · Back to current"
+              False ->
+                "Replay "
+                <> int.to_string(room.round)
+                <> " · Back to "
+                <> int.to_string(room.current_round)
+            }
           False -> "Reviewing · Go to latest"
         },
         case game.archived(room) {
@@ -882,7 +901,46 @@ fn receipt(delivery: game.Delivery) -> Element(msg) {
   ])
 }
 
+fn search_result(report: bot.Report, current: Bool) -> Element(msg) {
+  h.span(
+    [
+      a.class(
+        "col-start-2 col-end-4 grid gap-0.5 pt-1 text-xs tabular-nums text-zinc-400",
+      ),
+    ],
+    [
+      text(bot.summary(report)),
+      case current || report.stop == "cap" {
+        True ->
+          h.span(
+            [
+              a.class(case report.stop {
+                "cap" -> "text-orange-300"
+                _ -> "text-zinc-400"
+              }),
+            ],
+            [text(bot.detail(report))],
+          )
+        False -> element.none()
+      },
+      case current {
+        True ->
+          h.span([], [
+            text(
+              "Seed "
+              <> report.settings.seed
+              <> " · "
+              <> bot.difficulty(report.settings),
+            ),
+          ])
+        False -> element.none()
+      },
+    ],
+  )
+}
+
 fn entry(
+  room: game.Room,
   frame: game.Frame,
   i: Int,
   cursor: Int,
@@ -923,6 +981,10 @@ fn entry(
             _, _ -> h.span([a.class("block")], [text(outcome(frame))])
           },
         ]),
+        case dict.get(room.reports, i) {
+          Ok(report) -> search_result(report, i == cursor)
+          Error(_) -> element.none()
+        },
       ],
     ),
   ])
@@ -930,6 +992,31 @@ fn entry(
 
 fn round_picker(model: game.Model, room: game.Room) -> Element(game.Msg) {
   case room.current_round {
+    _ if room.computer -> {
+      let options =
+        room.lines
+        |> list.index_map(fn(line, i) {
+          let suffix = case i + 1 == room.current_round {
+            True -> " · Current"
+            False -> ""
+          }
+          #(int.to_string(i + 1), bot.label(line.number, line.branch) <> suffix)
+        })
+        |> list.reverse
+      ui.compact_form_select(
+        "Round in this room",
+        options,
+        int.to_string(game.selected_round(model, room)),
+        fn(v) {
+          game.ChooseRound(int.parse(v) |> result.unwrap(room.current_round))
+        },
+        [
+          a.disabled(
+            model.changing != None || model.pending || room.current_round == 1,
+          ),
+        ],
+      )
+    }
     1 -> element.none()
     _ -> {
       let options =
@@ -954,6 +1041,69 @@ fn round_picker(model: game.Model, room: game.Room) -> Element(game.Msg) {
   }
 }
 
+fn computer_round(
+  model: game.Model,
+  room: game.Room,
+  index: Int,
+) -> Element(game.Msg) {
+  let line = game.line(room, room.round)
+  let open = game.frame_at(room, index).end == ""
+  let enabled = game.controls(model, room)
+  let dirty = bot.changed(model.draft, room.settings)
+  let state = case model.changing {
+    Some(game.Fork) -> ui.ButtonStatePending
+    Some(_) -> ui.ButtonStateDisabled
+    _ if !open || !model.online || model.pending || dirty ->
+      ui.ButtonStateDisabled
+    _ -> ui.ButtonStateNormal
+  }
+  h.div([a.class("grid gap-1 shrink-0")], [
+    h.div(
+      [
+        a.class(
+          "flex gap-2 items-center max-[360px]:grid max-[360px]:grid-cols-1",
+        ),
+      ],
+      [
+        round_picker(model, room),
+        case enabled && open {
+          True ->
+            h.div([a.class("grid shrink-0")], [
+              ui.compact_action(
+                "Branch from here",
+                "Branch from here",
+                ui.ColorTeal,
+                state,
+                game.SubmitComputer(game.Fork),
+              ),
+            ])
+          False -> element.none()
+        },
+      ],
+    ),
+    case line.parent {
+      0 -> element.none()
+      id -> {
+        let parent = game.line(room, id)
+        h.p([a.class("text-xs text-teal-300")], [
+          text(
+            "From "
+            <> bot.label(parent.number, parent.branch)
+            <> " · Move "
+            <> int.to_string(line.ply),
+          ),
+        ])
+      }
+    },
+    case enabled, open, dirty {
+      True, False, _ -> ui.help_text("Review an earlier move to branch.")
+      True, True, True ->
+        ui.help_text("Apply or discard your Computer changes before branching.")
+      _, _, _ -> element.none()
+    },
+  ])
+}
+
 fn timeline(model: game.Model, room: game.Room) -> Element(game.Msg) {
   let cursor = game.position(model, room)
   let latest = game.latest(room)
@@ -962,24 +1112,42 @@ fn timeline(model: game.Model, room: game.Room) -> Element(game.Msg) {
     False -> waiting(model, room)
     True ->
       h.section([a.class("flex flex-col gap-2 min-h-0 flex-1")], [
-        h.div([a.class("grid grid-cols-2 gap-1 items-center h-9 shrink-0")], [
-          h.span([a.class("truncate text-sm font-semibold tabular-nums")], [
-            text(case latest {
-              0 -> "Starting position"
-              _ ->
-                "Move "
-                <> int.to_string(cursor)
-                <> " of "
-                <> int.to_string(latest)
+        case room.computer {
+          True -> computer_round(model, room, cursor)
+          False -> element.none()
+        },
+        h.div(
+          [
+            a.class(case room.computer {
+              True -> "flex justify-between gap-1 items-center shrink-0"
+              False -> "grid grid-cols-2 gap-1 items-center h-9 shrink-0"
             }),
-          ]),
-          round_picker(model, room),
-        ]),
+          ],
+          [
+            h.span([a.class("truncate text-sm font-semibold tabular-nums")], [
+              text(case latest {
+                0 -> "Starting position"
+                _ ->
+                  "Move "
+                  <> int.to_string(cursor)
+                  <> " of "
+                  <> int.to_string(latest)
+              }),
+            ]),
+            case room.computer {
+              True -> element.none()
+              False -> round_picker(model, room)
+            },
+          ],
+        ),
         h.fieldset(
           [
             a.class("contents"),
             a.attribute("aria-label", "Replay moves"),
-            a.disabled(!game.replay_ready(model, room)),
+            a.disabled(
+              !game.replay_ready(model, room)
+              || model.changing == Some(game.Fork),
+            ),
           ],
           case latest {
             0 -> [
@@ -1039,7 +1207,7 @@ fn timeline(model: game.Model, room: game.Room) -> Element(game.Msg) {
                       True -> model.delivery
                       False -> game.NoDelivery
                     }
-                    entry(f, i, cursor, delivery)
+                    entry(room, f, i, cursor, delivery)
                   })
                   |> list.reverse(),
               ),
@@ -1113,7 +1281,9 @@ fn panel(
     routes.RoomChat(_) -> tab
     _ -> routes.RoomChat(None)
   }
+  let controls = game.controls(model, room)
   let selected = case tab, chat {
+    routes.Computer, _ if !controls -> routes.GameLog
     routes.RoomChat(_), None -> routes.GameLog
     _, _ -> tab
   }
@@ -1122,10 +1292,40 @@ fn panel(
     None -> [rules]
     Some(thread) -> [ui.Tab(route(chat_tab), "Chat", unread, thread), rules]
   }
+  let rest = case controls {
+    True -> [
+      ui.Tab(
+        route(routes.Computer),
+        "Computer",
+        0,
+        element.map(computer.panel(model, room), map),
+      ),
+      ..rest
+    ]
+    False -> rest
+  }
   ui.tabbed_panel(
     "game",
     "Game panels",
-    element.map(status(model, room, frame), map),
+    element.map(
+      h.div([a.class("w-full min-w-0")], [
+        status(model, room, frame),
+        case dict.get(room.reports, game.position(model, room)) {
+          Ok(report) if report.stop == "cap" ->
+            h.p([a.role("alert"), a.class("text-xs text-orange-300 pb-1")], [
+              text(case report.depth {
+                0 -> "5 s limit reached before a full search pass."
+                depth ->
+                  "5 s limit reached. Used depth "
+                  <> int.to_string(depth)
+                  <> "."
+              }),
+            ])
+          _ -> element.none()
+        },
+      ]),
+      map,
+    ),
     [
       ui.Tab(
         route(routes.GameLog),

@@ -3,17 +3,18 @@ package hnefatafl
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
-
-	"jst_dev/server/jst_log"
 
 	"github.com/nats-io/nats.go/jetstream"
 
 	"jst_dev/server/games/hnefatafl/ai"
 	"jst_dev/server/games/hnefatafl/api"
 	"jst_dev/server/games/hnefatafl/rules"
+	"jst_dev/server/jst_log"
+	"jst_dev/server/projection"
 )
 
 // Each instance pulls one turn at a time from the same durable consumer.
@@ -40,7 +41,7 @@ func (s *Service) consumeTurns(ctx context.Context, js jetstream.JetStream) erro
 	consumer, err := js.CreateOrUpdateConsumer(ctx, stream, jetstream.ConsumerConfig{
 		Durable: "HNEFATAFL_COMPUTER", FilterSubject: subject + "*",
 		DeliverPolicy: jetstream.DeliverLastPerSubjectPolicy,
-		AckPolicy:     jetstream.AckExplicitPolicy, AckWait: 6 * time.Second,
+		AckPolicy:     jetstream.AckExplicitPolicy, AckWait: 12 * time.Second,
 	})
 	if err != nil {
 		return err
@@ -59,7 +60,7 @@ func (s *Service) consumeTurns(ctx context.Context, js jetstream.JetStream) erro
 		if err != nil {
 			return err
 		}
-		turn, cancel := context.WithTimeout(ctx, 4*time.Second)
+		turn, cancel := context.WithTimeout(ctx, 9*time.Second)
 		err = s.computerTurn(turn, msg, meta.Sequence.Stream)
 		cancel()
 		if err != nil {
@@ -89,6 +90,14 @@ func (s *Service) computerTurn(ctx context.Context, msg jetstream.Msg, sequence 
 		return nil
 	}
 	id := strings.TrimPrefix(msg.Subject(), subject)
+	// Subscribe before reading the head so a fork cannot slip between the
+	// snapshot and the search. This uses the existing local projection feed.
+	searchCtx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	changes, err := s.rooms.Changes(searchCtx)
+	if err != nil {
+		return err
+	}
 	item, err := s.rooms.Current(ctx, id)
 	if err != nil {
 		return err
@@ -111,10 +120,21 @@ func (s *Service) computerTurn(ctx context.Context, msg jetstream.Msg, sequence 
 		// normal command path checks round, ply, role and legality again.
 		req.ExpectedMove = &ply
 		req.CommandID = fmt.Sprintf("%s/%d/%d", computer, req.Round, ply)
-		req.Move, err = ai.Choose(ctx, rules.Restore(r.History))
+		var report ai.Report
+		go s.watchTurn(searchCtx, changes, item, stop)
+		req.Move, report, err = ai.Search(searchCtx, rules.Restore(r.History), r.TurnSettings)
 		if err != nil {
+			if errors.Is(context.Cause(searchCtx), errSuperseded) {
+				return nil // The replacement turn has its own durable event.
+			}
+			if cause := context.Cause(searchCtx); cause != nil {
+				return cause
+			}
 			return err
 		}
+		stop(nil)
+		report.Ply = ply + 1
+		req.Report = &report
 	}
 	result, err := s.write(ctx, op, req)
 	if err != nil {
@@ -131,4 +151,36 @@ func (s *Service) computerTurn(ctx context.Context, msg jetstream.Msg, sequence 
 		}
 	}
 	return nil
+}
+
+var errSuperseded = errors.New("computer turn superseded")
+
+// A newer position makes the running search obsolete, even if another
+// instance accepted the branch. Settings edits and spectators leave the
+// turn intact. Commit-time validation still handles a racing final move.
+func (s *Service) watchTurn(ctx context.Context, changes <-chan projection.Change, initial projection.Item[room], stop context.CancelCauseFunc) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case change, ok := <-changes:
+			if !ok {
+				stop(projection.ErrUnavailable)
+				return
+			}
+			if change.Key != initial.Key || change.Version <= initial.Version {
+				continue
+			}
+			head, err := s.rooms.Read(ctx, initial.Key)
+			if err != nil {
+				stop(err)
+				return
+			}
+			r := head.State
+			if r.Terminated || r.round() != initial.State.round() || len(r.History) != len(initial.State.History) {
+				stop(errSuperseded)
+				return
+			}
+		}
+	}
 }

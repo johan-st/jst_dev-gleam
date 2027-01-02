@@ -1,10 +1,13 @@
 //// Hnefatafl room model. Only server snapshots advance the game.
 
+import games/computer as bot
+import gleam/dict.{type Dict}
 import gleam/dynamic/decode
 import gleam/int
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import gleam/string
 import lustre/effect.{type Effect}
 import routes.{type Replay, Replay}
@@ -40,6 +43,10 @@ pub type Room {
     challenge: Bool,
     opponent: String,
     computer: Bool,
+    settings: bot.Settings,
+    settings_version: Int,
+    reports: Dict(Int, bot.Report),
+    lines: List(bot.Line),
     watch: String,
     round: Int,
     current_round: Int,
@@ -83,6 +90,11 @@ pub type Picker {
   Available(List(Member))
 }
 
+pub type Change {
+  Save
+  Fork
+}
+
 pub type Model {
   Model(
     auth: session.Session,
@@ -111,6 +123,10 @@ pub type Model {
     inviting: Bool,
     rules_open: Bool,
     links_open: Bool,
+    draft: bot.Settings,
+    settings_conflict: Bool,
+    changing: Option(Change),
+    tuning_open: Bool,
   )
 }
 
@@ -140,6 +156,13 @@ pub type Msg {
   ShowLinks(Bool)
   Rematch(String)
   ChooseRound(Int)
+  Edit(bot.Field, String)
+  ResetDraft
+  KeepDraft
+  LoadSearch
+  ToggleTuning
+  SubmitComputer(Change)
+  ComputerResult(Change, String)
 }
 
 @external(javascript, "./sound.ffi.mjs", "sound_enabled")
@@ -201,6 +224,14 @@ fn rematch(
   version: Int,
   action: String,
   failed: fn(String) -> Nil,
+) -> Nil
+
+@external(javascript, "./hnefatafl.ffi.mjs", "computer_command")
+fn computer_command(
+  id: String,
+  kind: String,
+  body: json.Json,
+  done: fn(String) -> Nil,
 ) -> Nil
 
 @external(javascript, "./hnefatafl.ffi.mjs", "copy_link")
@@ -269,6 +300,10 @@ pub fn init_at(id: String, fragment: Option(String), replay: Replay) -> Model {
     inviting: False,
     rules_open: False,
     links_open: False,
+    draft: bot.normal,
+    settings_conflict: False,
+    changing: None,
+    tuning_open: False,
   )
 }
 
@@ -371,7 +406,16 @@ pub fn create_body(model: Model) -> json.Json {
   let fields = case model.opponent {
     PlayerLink -> [#("mode", json.string("link"))]
     Challenge -> [#("mode", json.string("challenge"))]
-    Computer -> [#("computer", json.bool(True))]
+    Computer -> {
+      let fields = [#("computer", json.bool(True))]
+      case bot.encode(model.draft) {
+        Ok(settings) if model.draft != bot.normal -> [
+          #("settings", settings),
+          ..fields
+        ]
+        _ -> fields
+      }
+    }
     InviteMember(_) -> {
       let name = selected_member(model)
       [
@@ -462,6 +506,26 @@ fn room_decoder() -> decode.Decoder(Room) {
   use challenge <- decode.optional_field("challenge", False, decode.bool)
   use opponent <- decode.optional_field("opponent", "", decode.string)
   use computer <- decode.optional_field("computer", False, decode.bool)
+  use settings <- decode.optional_field(
+    "settings",
+    bot.normal,
+    bot.settings_decoder(),
+  )
+  use settings_version <- decode.optional_field(
+    "settings_version",
+    0,
+    decode.int,
+  )
+  use reports <- decode.optional_field(
+    "reports",
+    [],
+    decode.list(bot.report_decoder()),
+  )
+  use lines <- decode.optional_field(
+    "lines",
+    [],
+    decode.list(bot.line_decoder()),
+  )
   use watch <- decode.field("watch", decode.string)
   use round <- decode.field("round", decode.int)
   use current_round <- decode.field("current_round", decode.int)
@@ -478,12 +542,39 @@ fn room_decoder() -> decode.Decoder(Room) {
     challenge,
     opponent,
     computer,
+    settings,
+    settings_version,
+    dict.from_list(reports),
+    lines,
     watch,
     round,
     current_round,
     rematch,
     version,
   ))
+}
+
+/// The displayed round and branch are separate from the server's command ID.
+pub fn line(room: Room, round: Int) -> bot.Line {
+  room.lines
+  |> list.drop(round - 1)
+  |> list.first
+  |> result.unwrap(bot.Line(round, 0, 0, 0))
+}
+
+/// While reviewing a computer move or the position immediately before it,
+/// offer its recorded search for a repeatable branch.
+pub fn search_at(model: Model, room: Room) -> Result(bot.Report, Nil) {
+  let ply = position(model, room)
+  dict.get(room.reports, ply) |> result.or(dict.get(room.reports, ply + 1))
+}
+
+/// Only the seated human can change the opponent or create a branch.
+pub fn controls(model: Model, room: Room) -> Bool {
+  room.computer
+  && room.role != "spectator"
+  && model.auth != session.Unauthenticated
+  && allowed(model, "move")
 }
 
 /// Prior rounds are permanently read-only, even at their last position.
@@ -542,6 +633,7 @@ fn subscribe(model: Model) -> #(Model, Effect(Msg)) {
         Model(
           ..model,
           socket_round: model.replay.round,
+          changing: None,
           selected: "",
           motion: Still,
           online: False,
@@ -641,6 +733,7 @@ pub fn can_play(model: Model, room: Room) -> Bool {
   allowed(model, "move")
   && model.online
   && !model.pending
+  && model.changing == None
   && !archived(room)
   && model.cursor == None
   && room.legal != []
@@ -706,9 +799,144 @@ fn send_invitation(
   )
 }
 
+// A remote save can arrive while a different draft is being edited.
+fn sync_draft(model: Model, room: Room) -> #(bot.Settings, Bool) {
+  case model.room {
+    None -> #(room.settings, False)
+    Some(old) if room.settings_version == old.settings_version -> #(
+      model.draft,
+      model.settings_conflict,
+    )
+    Some(old) ->
+      case
+        bot.changed(model.draft, old.settings)
+        && bot.changed(model.draft, room.settings)
+      {
+        True -> #(model.draft, True)
+        False -> #(room.settings, False)
+      }
+  }
+}
+
+fn edit_draft(model: Model, draft: bot.Settings) -> Model {
+  let conflict = case model.room {
+    Some(room) if model.settings_conflict -> bot.changed(draft, room.settings)
+    _ -> False
+  }
+  Model(..model, draft:, settings_conflict: conflict, notice: "")
+}
+
+fn submit_computer(
+  model: Model,
+  room: Room,
+  change: Change,
+) -> #(Model, Effect(Msg)) {
+  let index = position(model, room)
+  let frame = frame_at(room, index)
+  let ready =
+    controls(model, room)
+    && model.online
+    && replay_ready(model, room)
+    && !model.settings_conflict
+    && !model.pending
+    && model.changing == None
+  let changed = bot.changed(model.draft, room.settings)
+  let command = case change, bot.encode(model.draft) {
+    Save, Ok(settings) if changed ->
+      Some(#("computer", [#("settings", settings)]))
+    Fork, _ if frame.end == "" && !changed ->
+      Some(
+        #("branch", [
+          #("source_round", json.int(room.round)),
+          #("expected_move", json.int(index)),
+        ]),
+      )
+    _, _ -> None
+  }
+  case ready, command {
+    True, Some(#(action, fields)) -> {
+      let body =
+        json.object([
+          #("round", json.int(room.current_round)),
+          #("settings_version", json.int(room.settings_version)),
+          ..fields
+        ])
+      #(
+        Model(..model, changing: Some(change), notice: ""),
+        effect.from(fn(dispatch) {
+          computer_command(model.id, action, body, fn(error) {
+            dispatch(ComputerResult(change, error))
+          })
+        }),
+      )
+    }
+    _, _ -> #(model, effect.none())
+  }
+}
+
 /// Apply user actions and authenticated snapshots without changing past frames.
 pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
   case msg {
+    Edit(field, value) -> {
+      let editable = case model.room {
+        None -> model.opponent == Computer && can_choose(model, Computer)
+        Some(room) -> controls(model, room)
+      }
+      case editable && model.changing == None && !model.pending {
+        True -> #(
+          edit_draft(model, bot.edit(model.draft, field, value)),
+          effect.none(),
+        )
+        False -> #(model, effect.none())
+      }
+    }
+    ToggleTuning -> #(
+      Model(..model, tuning_open: !model.tuning_open),
+      effect.none(),
+    )
+    LoadSearch ->
+      case model.room {
+        Some(room) if model.changing == None && !model.pending ->
+          case controls(model, room), search_at(model, room) {
+            True, Ok(report) -> #(
+              edit_draft(model, bot.repeat(report)),
+              effect.none(),
+            )
+            _, _ -> #(model, effect.none())
+          }
+        _ -> #(model, effect.none())
+      }
+    KeepDraft if model.changing == None -> #(
+      Model(..model, settings_conflict: False, notice: ""),
+      effect.none(),
+    )
+    KeepDraft -> #(model, effect.none())
+    ResetDraft ->
+      case model.room {
+        Some(room) if model.changing == None -> #(
+          edit_draft(model, room.settings),
+          effect.none(),
+        )
+        _ -> #(model, effect.none())
+      }
+    SubmitComputer(change) ->
+      case model.room {
+        Some(room) -> submit_computer(model, room, change)
+        None -> #(model, effect.none())
+      }
+    ComputerResult(change, error) -> {
+      let next = Model(..model, changing: None, notice: error)
+      case model.changing, model.room, change, error {
+        None, _, _, _ -> #(model, effect.none())
+        Some(Fork), Some(_), Fork, "" -> restore(next, routes.latest)
+        _, _, _, _ -> #(next, effect.none())
+      }
+    }
+    Seek(_) if model.changing == Some(Fork) -> #(model, effect.none())
+    ChooseRound(_) | Live | Rematch(_) if model.changing != None -> #(
+      model,
+      effect.none(),
+    )
     ChooseRound(number) ->
       case model.room {
         Some(room) if number > 0 && number < room.current_round ->
@@ -807,7 +1035,12 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     )
     Create ->
       case
-        model.pending || model.id != "" || !can_choose(model, model.opponent)
+        model.pending
+        || model.id != ""
+        || !can_choose(model, model.opponent)
+        || {
+          model.opponent == Computer && result.is_error(bot.encode(model.draft))
+        }
       {
         True -> #(model, effect.none())
         False -> #(
@@ -965,8 +1198,15 @@ fn received(model: Model, room: Room) -> #(Model, Effect(Msg)) {
       && old.round == old.current_round
       && old.round < room.round
       && model.replay != routes.latest
+      && model.changing != Some(Fork)
     -> {
-      let pinned = Room(..old, current_round: room.current_round, legal: [])
+      let pinned =
+        Room(
+          ..old,
+          current_round: room.current_round,
+          lines: room.lines,
+          legal: [],
+        )
       subscribe(
         Model(
           ..model,
@@ -984,7 +1224,11 @@ fn received(model: Model, room: Room) -> #(Model, Effect(Msg)) {
           || old.rematch_version != room.rematch_version
         None -> True
       }
-      let replay = resolve(model.replay, room)
+      // The live socket can deliver our branch before the POST returns.
+      let replay = case model.changing, model.room {
+        Some(Fork), Some(old) if room.round > old.current_round -> routes.latest
+        _, _ -> resolve(model.replay, room)
+      }
       let selected = case changed {
         True -> ""
         False -> model.selected
@@ -998,10 +1242,13 @@ fn received(model: Model, room: Room) -> #(Model, Effect(Msg)) {
           }
         _ -> NoDelivery
       }
+      let #(draft, settings_conflict) = sync_draft(model, room)
       #(
         Model(
           ..model,
           room: Some(room),
+          draft:,
+          settings_conflict:,
           replay:,
           links_open: case model.room {
             Some(old) if room.watch != "" && room.watch == old.watch ->

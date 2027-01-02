@@ -1,4 +1,5 @@
 import games/board
+import games/computer as bot
 import games/hnefatafl as game
 import gleam/int
 import gleam/json
@@ -852,4 +853,181 @@ pub fn replay_points_to_the_current_game_even_when_finished_test() {
     |> send(round_snapshot(history, 1, 2, "", 0))
   string.contains(render_room(replay), "Back to current game") |> should.be_true
   string.contains(render_room(replay), "Offer rematch") |> should.be_false
+}
+
+fn computer_player() -> game.Model {
+  let assert Ok(auth) =
+    json.parse(
+      "{\"subject\":\"player\",\"expiresAt\":1900000000,\"permissions\":[\"hnefatafl.live\",\"hnefatafl.move\",\"hnefatafl.create\"]}",
+      session.session_decoder(),
+    )
+  game.Model(..game.init("ABCD2345", None), auth:)
+  |> send(against_computer(snapshot(start)))
+}
+
+pub fn computer_settings_scope_test() {
+  let player = computer_player()
+  let assert Some(room) = player.room
+  let spectator =
+    game.Model(..player, room: Some(game.Room(..room, role: "spectator")))
+  let human = send(player, snapshot(start))
+  let readonly = game.Model(..player, auth: creator())
+  list.each([spectator, human, readonly], fn(model) {
+    string.contains(render_room(model), "?tab=computer") |> should.be_false
+    string.contains(render_room(model), "Branch from here") |> should.be_false
+    send(model, game.Edit(bot.Time, "900")) |> should.equal(model)
+    send(model, game.SubmitComputer(game.Fork)) |> should.equal(model)
+  })
+  string.contains(render_room(player), "?tab=computer") |> should.be_true
+  let pending = send(player, game.SubmitComputer(game.Fork))
+  pending.changing |> should.equal(Some(game.Fork))
+  send(pending, game.SubmitComputer(game.Fork)) |> should.equal(pending)
+  let branch = send(pending, game.ComputerResult(game.Fork, ""))
+  branch.replay |> should.equal(routes.latest)
+  branch.cursor |> should.equal(None)
+}
+
+pub fn computer_draft_and_budget_test() {
+  let player = computer_player()
+  let setup = game.Model(..player, id: "", room: None, opponent: game.Computer)
+  let invalid =
+    setup |> send(game.Edit(bot.Time, "0")) |> send(game.Edit(bot.Steps, ""))
+  send(invalid, game.Create).pending |> should.be_false
+  let changed =
+    invalid
+    |> send(game.Edit(bot.Steps, "300"))
+    |> send(game.Edit(bot.Seed, "91"))
+  send(changed, game.Create).pending |> should.be_true
+  let body = game.create_body(changed) |> json.to_string
+  string.contains(body, "\"seed\":91") |> should.be_true
+  string.contains(body, "\"steps\":300") |> should.be_true
+  let draft =
+    player
+    |> send(game.Edit(bot.Difficulty, "Easy"))
+    |> send(game.Edit(bot.Seed, "42"))
+  let live =
+    draft
+    |> send(against_computer(snapshot(start <> "," <> moved)))
+    |> send(game.ToggleSound)
+  live.draft |> should.equal(draft.draft)
+  send(live, game.SubmitComputer(game.Fork)).changing |> should.equal(None)
+  send(live, game.Edit(bot.Time, "5001"))
+  |> send(game.SubmitComputer(game.Save))
+  |> fn(m) { m.changing }
+  |> should.equal(None)
+  send(live, game.SubmitComputer(game.Save)).changing
+  |> should.equal(Some(game.Save))
+  send(live, game.ResetDraft).draft |> should.equal(bot.normal)
+  game.clear_session(live).draft |> should.equal(bot.normal)
+  send(draft, game.Edit(bot.Difficulty, "Hard")).draft.seed
+  |> should.equal("42")
+}
+
+pub fn computer_report_replay_test() {
+  let player = computer_player()
+  let assert game.Snapshot(raw) =
+    against_computer(round_snapshot(start <> "," <> moved, 2, 2, "", 0))
+  let report =
+    "{\"ply\":1,\"elapsed_us\":5000123,\"steps\":1265000,\"depth\":4,\"rank\":2,\"candidates\":4,\"stop\":\"cap\",\"settings\":{\"time_ms\":5000,\"steps\":0,\"depth\":12,\"top\":4,\"odds\":\"log\",\"coefficient\":2.5,\"seed\":7}}"
+  let lines =
+    "[{\"number\":16,\"branch\":0,\"parent\":0,\"ply\":0},{\"number\":16,\"branch\":1,\"parent\":1,\"ply\":0}]"
+  let data =
+    string.replace(
+      raw,
+      "\"computer\":true",
+      "\"computer\":true,\"reports\":[" <> report <> "],\"lines\":" <> lines,
+    )
+  let model = send(player, game.Snapshot(data))
+  let html = render_room(model)
+  list.each(
+    [
+      "↳ Round 16.1", "From Round 16 · Move 0",
+      "5 s limit reached. Used depth 4.", "1,265,000 steps", "Pick 2 of 4",
+      "Seed 7",
+    ],
+    fn(part) { string.contains(html, part) |> should.be_true },
+  )
+  let draft = model |> send(game.Seek(0)) |> send(game.LoadSearch)
+  draft.draft
+  |> should.equal(bot.Settings("0", "1265000", "12", "4", "log", "2.5", "7"))
+  bot.changed(bot.Settings(..draft.draft, coefficient: "2.50"), draft.draft)
+  |> should.be_false
+  bot.label(16, 10) |> should.equal("↳ Round 16.10")
+}
+
+pub fn fork_returns_to_live_for_either_confirmation_order_test() {
+  let reviewing =
+    computer_player()
+    |> send(against_computer(snapshot(start <> "," <> moved)))
+    |> send(game.Seek(0))
+  let pending = send(reviewing, game.SubmitComputer(game.Fork))
+  let new_board = against_computer(round_snapshot(start, 2, 2, "", 0))
+  let confirmed = game.ComputerResult(game.Fork, "")
+  list.each(
+    [
+      pending |> send(new_board) |> send(confirmed),
+      pending |> send(confirmed) |> send(new_board),
+    ],
+    fn(model) {
+      displayed(model) |> should.equal(#(2, 0))
+      model.replay |> should.equal(routes.latest)
+      model.changing |> should.equal(None)
+    },
+  )
+  // Another tab's fork leaves the reviewer's position intact.
+  let pinned = send(reviewing, new_board)
+  displayed(pinned) |> should.equal(#(1, 0))
+  pinned.replay |> should.equal(routes.Replay(Some(1), Some(0)))
+  pinned.socket_round |> should.equal(Some(1))
+}
+
+pub fn changing_top_count_keeps_hidden_odds_test() {
+  let original =
+    bot.normal
+    |> bot.edit(bot.Difficulty, "Easy")
+    |> bot.edit(bot.Odds, "log")
+    |> bot.edit(bot.Coefficient, "2.5")
+  let one = bot.edit(original, bot.Top, "1")
+  let twelve = bot.edit(one, bot.Top, "12")
+  twelve.odds |> should.equal("log")
+  twelve.coefficient |> should.equal("2.5")
+  let unfinished = bot.edit(one, bot.Coefficient, "")
+  let assert Ok(_) = bot.encode(unfinished)
+  let assert Error(_) = bot.encode(bot.edit(unfinished, bot.Top, "12"))
+  let assert Ok(_) = bot.encode(bot.edit(unfinished, bot.Odds, "equal"))
+}
+
+pub fn settings_conflicts_require_a_choice_test() {
+  let player = computer_player()
+  let draft = send(player, game.Edit(bot.Steps, "4321"))
+  let assert game.Snapshot(raw) = against_computer(snapshot(start))
+  let settings = bot.Settings(..bot.normal, seed: "997")
+  let assert Ok(encoded) = bot.encode(settings)
+  let remote =
+    game.Snapshot(string.replace(
+      raw,
+      "\"computer\":true",
+      "\"computer\":true,\"settings_version\":1,\"settings\":"
+        <> json.to_string(encoded),
+    ))
+  let conflict = send(draft, remote) |> send(remote)
+  conflict.settings_conflict |> should.be_true
+  conflict.draft |> should.equal(draft.draft)
+  send(conflict, game.SubmitComputer(game.Save)).changing |> should.equal(None)
+  send(conflict, game.SubmitComputer(game.Fork)).changing |> should.equal(None)
+  let kept = send(conflict, game.KeepDraft)
+  kept.draft |> should.equal(draft.draft)
+  kept.settings_conflict |> should.be_false
+  send(kept, game.SubmitComputer(game.Save)).changing
+  |> should.equal(Some(game.Save))
+  let reset = send(conflict, game.ResetDraft)
+  reset.draft |> should.equal(settings)
+  reset.settings_conflict |> should.be_false
+  send(player, remote).draft |> should.equal(settings)
+  let own =
+    player
+    |> send(game.Edit(bot.Seed, "997"))
+    |> send(game.SubmitComputer(game.Save))
+  send(own, remote).settings_conflict |> should.be_false
+  game.clear_session(conflict).settings_conflict |> should.be_false
 }

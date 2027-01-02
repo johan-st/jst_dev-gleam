@@ -38,7 +38,7 @@ func New(ctx context.Context, nc *nats.Conn) (*Service, error) {
 // updates and notifications when preview shares a production account.
 func NewWithStorage(ctx context.Context, nc, storage *nats.Conn) (*Service, error) {
 	rooms, err := projection.Open(ctx, storage, projection.Model[room, event]{
-		Stream: stream, Prefix: subject, Schema: 3,
+		Stream: stream, Prefix: subject, Schema: 4,
 		JournalBytes: 128 << 20, CacheBytes: 8 << 20, CheckpointEvery: 12,
 		Size: roomBytes, Apply: apply,
 	})
@@ -90,8 +90,12 @@ func (r seats) role(player string, round int) rules.Side {
 	if player == "" || (player != r.Creation.Player && player != r.Opponent) {
 		return ""
 	}
-	// The host plays the original side in odd rounds and swaps in even ones.
-	if (player == r.Creation.Player) == (round%2 == 1) {
+	// Multiplayer rounds alternate sides. A computer branch keeps its source sides.
+	swapped := round%2 == 0
+	if round >= 1 && round <= len(r.Lines) {
+		swapped = r.Lines[round-1].Swapped
+	}
+	if (player == r.Creation.Player) != swapped {
 		return r.Creation.Side
 	}
 	if r.Creation.Side == rules.Defenders {
@@ -136,6 +140,7 @@ func (r room) view(req api.Request) api.Response {
 		Ready:        r.Opponent != "",
 		Computer:     r.Creation.Computer,
 		History:      r.History,
+		Lines:        r.Lines,
 		Legal:        []rules.Move{},
 	}
 	if role == "" {
@@ -153,11 +158,16 @@ func (r room) view(req api.Request) api.Response {
 			}
 		}
 	}
+	if view.Computer && view.Host {
+		view.Settings = &r.Settings
+		view.SettingsVersion = r.SettingsVersion
+	}
 	// Only send the selected game's history, even after many rematches.
 	if round != r.round() {
 		view.History = nil // Loaded after authorization.
 		return api.Response{View: view}
 	}
+	view.Reports = r.Reports
 	if role != "" {
 		view.RematchVersion = r.RematchVersion
 		switch {
@@ -268,6 +278,9 @@ func (r room) seat(req api.Request) (event, string) {
 }
 
 func (r room) decide(op string, req api.Request) (event, string) {
+	if req.Settings != nil && (op != api.Configure && !(op == api.Create && req.Computer) || !req.Settings.Valid()) {
+		return event{}, "invalid computer settings"
+	}
 	if op == api.Create {
 		guest := req.UserID == "" && req.GuestHost && len(req.Principal) == 43 && req.Invitation == nil && !req.Computer
 		account := req.UserID != "" && !req.GuestHost && req.Principal == api.Member(req.UserID)
@@ -297,6 +310,7 @@ func (r room) decide(op string, req api.Request) (event, string) {
 			GuestHost:  req.GuestHost,
 			Challenge:  req.Challenge,
 			Computer:   req.Computer,
+			Settings:   req.Settings,
 			Name:       req.Name,
 			Invitation: req.Invitation,
 			Player:     req.Principal,
@@ -315,6 +329,29 @@ func (r room) decide(op string, req api.Request) (event, string) {
 		return event{}, "room closed"
 	}
 	switch op {
+	case api.Configure, api.Branch:
+		if !r.Creation.Computer || req.UserID == "" || req.Principal != r.Creation.Player || req.Principal != api.Member(req.UserID) {
+			return event{}, "private game"
+		}
+		if req.Round != r.round() {
+			return event{}, "stale round"
+		}
+		if req.SettingsVersion != r.SettingsVersion {
+			return event{}, "stale settings"
+		}
+		if op == api.Branch {
+			if req.SourceRound < 1 || req.SourceRound > r.round() || req.ExpectedMove == nil || *req.ExpectedMove < 0 {
+				return event{}, "invalid branch"
+			}
+			return event{Kind: branched, Player: req.Principal}, ""
+		}
+		if req.Settings == nil {
+			return event{}, "invalid computer settings"
+		}
+		if r.Settings == *req.Settings {
+			return event{}, ""
+		}
+		return event{Kind: configured, Player: req.Principal, Settings: req.Settings}, ""
 	case api.Join:
 		return r.seat(req)
 	case api.Report:
@@ -367,7 +404,7 @@ func (r room) decide(op string, req api.Request) (event, string) {
 	if err != nil {
 		return event{}, err.Error()
 	}
-	return event{Kind: moved, Player: req.Principal, Frame: &next.Frame, CommandID: req.CommandID}, ""
+	return event{Kind: moved, Player: req.Principal, Frame: &next.Frame, CommandID: req.CommandID, Report: req.Report}, ""
 }
 
 func (s *Service) get(ctx context.Context, req api.Request) (api.Response, error) {
@@ -402,6 +439,13 @@ func (s *Service) get(ctx context.Context, req api.Request) (api.Response, error
 			after = item.State.Finished[i-1]
 		}
 		err = s.rooms.Visit(ctx, req.ID, after, item.State.Finished[i], func(_ uint64, e event) error {
+			if e.Fork != nil {
+				response.View.History = e.Fork.History
+				response.View.Reports = e.Fork.Reports
+			}
+			if e.Report != nil {
+				response.View.Reports = append(response.View.Reports, *e.Report)
+			}
 			if e.Frame != nil {
 				response.View.History = append(response.View.History, *e.Frame)
 			}
@@ -413,10 +457,13 @@ func (s *Service) get(ctx context.Context, req api.Request) (api.Response, error
 
 func (s *Service) execute(ctx context.Context, op string, req api.Request) (api.Response, error) {
 	// Only the local worker may act for the computer or reserve its command IDs.
-	if !api.ValidID(req.ID) || req.Principal == "" || req.Principal == computer ||
+	if !api.ValidID(req.ID) || req.Principal == "" || req.Principal == computer || req.Report != nil ||
 		req.Browser == computer || req.Legacy == computer || req.Computer && op != api.Create ||
 		strings.HasPrefix(req.CommandID, computer+"/") {
 		return api.Response{Error: "invalid request"}, nil
+	}
+	if op == api.Move && (req.Action == api.Configure || req.Action == api.Branch) {
+		op = req.Action
 	}
 	if op == api.Get {
 		return s.get(ctx, req)
@@ -424,7 +471,48 @@ func (s *Service) execute(ctx context.Context, op string, req api.Request) (api.
 	return s.write(ctx, op, req)
 }
 
+// Resolve a branch through the authorized replay path, outside the write
+// lock. Round IDs and committed prefixes are immutable. Recheck the live
+// round, settings revision and seat under the lock before switching lines.
+func (s *Service) branch(ctx context.Context, req api.Request) (*fork, string, error) {
+	if req.SourceRound < 1 || req.ExpectedMove == nil || *req.ExpectedMove < 0 {
+		return nil, "invalid branch", nil
+	}
+	res, err := s.get(ctx, api.Request{ID: req.ID, Principal: req.Principal, UserID: req.UserID, Round: req.SourceRound})
+	if err != nil {
+		return nil, "", err
+	}
+	if res.View == nil {
+		return nil, res.Error, nil
+	}
+	v := res.View
+	if !v.Computer || !v.Host {
+		return nil, "private game", nil
+	}
+	if v.CurrentRound != req.Round {
+		return nil, "stale round", nil
+	}
+	ply := *req.ExpectedMove
+	if ply >= len(v.History) || v.History[ply].End != "" {
+		return nil, "invalid branch", nil
+	}
+	reports := v.Reports
+	for len(reports) > 0 && reports[len(reports)-1].Ply > ply {
+		reports = reports[:len(reports)-1]
+	}
+	return &fork{Source: req.SourceRound, History: v.History[:ply+1], Reports: reports}, "", nil
+}
+
 func (s *Service) write(ctx context.Context, op string, req api.Request) (api.Response, error) {
+	var source *fork
+	if op == api.Branch {
+		var reason string
+		var err error
+		source, reason, err = s.branch(ctx, req)
+		if err != nil || reason != "" {
+			return api.Response{Error: reason}, err
+		}
+	}
 	for attempt := 0; attempt < 2; attempt++ {
 		var e event
 		var reason string
@@ -441,6 +529,7 @@ func (s *Service) write(ctx context.Context, op string, req api.Request) (api.Re
 			if e.Kind == "" {
 				return nil, nil
 			}
+			e.Fork = source
 			// Every computer room event can be the latest event when the
 			// worker recovers, including a spectator admission.
 			if current.State.Creation.Computer {
@@ -481,7 +570,7 @@ func (s *Service) write(ctx context.Context, op string, req api.Request) (api.Re
 		var update []byte
 		if e.Kind == moved {
 			update, err = json.Marshal(api.Update{
-				Round: item.State.round(), Ply: len(item.State.History) - 1, Frame: e.Frame,
+				Round: item.State.round(), Ply: len(item.State.History) - 1, Frame: e.Frame, Report: e.Report,
 				Previous: e.Previous, Sequence: item.Version,
 			})
 			if err != nil {

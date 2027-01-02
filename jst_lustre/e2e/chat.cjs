@@ -79,6 +79,11 @@ async function run(browser) {
     p.on("pageerror", e => console.error(e));
     await p.goto("/ui-components");
     await visible(p,"Tabs and compact chat");
+    const budget = p.getByLabel("Time (ms)", {exact:true});
+    await budget.press("ArrowUp");
+    assert.equal(await budget.inputValue(), "401");
+    assert.ok(await p.getByLabel("Disabled limit").isDisabled());
+    await p.getByLabel("Selected role").selectOption("User");
     await selectPhoto(p,true);
     const sample = p.getByAltText("Selected image",{exact:true});
     await sample.waitFor();

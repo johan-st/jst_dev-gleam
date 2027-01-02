@@ -25,6 +25,7 @@ Paths are relative to `/api/games/hnefatafl/`. Permission names below omit the `
 | POST `{id}/watch` | `watch` and a valid spectator link. |
 | GET `{id}/live` including replay | `live` and a player seat, or `live` and `watch` with spectator admission. |
 | POST `{id}/move`, `{id}/rematch`, `{id}/report` | Player seat and respectively `move`, `rematch` or `live`. |
+| POST `{id}/computer`, `{id}/branch` | Signed-in human seat in a computer game with `move`. |
 | POST `{id}/close`, `{id}/revoke_links` | Account with `close` or `revoke_links` respectively. Closing requires a report. |
 
 Game chat checks the same room access as the live board, plus `chat.read` and, for posting, `chat.send`.
@@ -36,6 +37,30 @@ Sign in, choose your side, select **Computer** under **Opponent** and press **Pl
 The room stays in Games and supports spectator links, chat and replay. There is no player link, browser delivery receipt or turn notification. The computer accepts rematches automatically and swaps sides with you.
 
 Send `{"side":"attackers","computer":true}` or `{"side":"defenders","computer":true}` to `create`. Omit `mode`, member and link credentials. The authorized snapshot includes `computer: true` for these rooms. Omitting the flag on creation keeps the existing multiplayer behavior.
+
+### Tune the opponent
+
+Choose a preset before starting or open **Computer** on the board. **Apply settings** saves your changes for the next computer turn, including branches and rematches. A turn already underway uses its original settings. Changing presets keeps your seed. If another tab saves settings while you edit, **Keep draft** lets you continue editing before applying your version. **Use saved** loads the other tab's settings.
+
+| Difficulty | Time | Steps | Max depth | Move choice |
+| --- | ---: | ---: | ---: | --- |
+| Easy | 200 ms | 1,000 | 2 | Equal odds among the top 8 |
+| Normal | 400 ms | Off | 16 | Best move |
+| Hard | 2,000 ms | Off | 16 | Best move |
+
+One step applies one legal move during the search. Repeated visits count. Depth measures how many turns ahead the search completed. The first limit reached ends the search. Set either time or steps to zero to disable that limit. At least one must be positive. The server always enforces the five-second ceiling.
+
+**Top moves** sets the size of the ranked shortlist. The computer uses the last completed depth. If a small budget interrupts the first pass, it chooses among the moves it scored, falling back to the first legal move if it scored none. With logarithmic odds the weight at rank `r` is `1 / (1 + coefficient × ln(r))`. The draw uses the seed and the board position, independent of the room and branch.
+
+**Game log** shows elapsed search time and steps per computer move. Select one to see completed depth, stop reason, seed and the selected rank when there was a choice. The log distinguishes a winning line the search found from one the computer actually chose. On reaching five seconds, the game shows a warning and plays from the available results. Older moves have no invented measurements. Search time excludes queueing, storage and delivery.
+
+### Try a different continuation
+
+In **Game log**, pick a round and use the slider or move list to review any playable position, including move zero. **Branch from here** makes a new live line and keeps the original available for replay. A branch keeps the sides, moves, reports and repetition history through the chosen state. Starting a branch cancels the previous line's search. If the computer has the turn on the new line, it starts a fresh search. For a finished position, step back before branching.
+
+The first branch of Round 16 is **↳ Round 16.1**. The next is **↳ Round 16.2**, even when branching from 16.1. The log names the parent and move. Only a rematch advances the whole round number and swaps sides. A replay link saves the line ID and move, including while the Computer tab is open. The live board keeps the short link.
+
+To reproduce a move, review the position just before it. In **Computer**, use the recorded settings and step count, apply any changes, then return to **Game log** and branch. The same position, history, settings and step count give the same result with the same engine. A time limit can interrupt a different depth on a busy server. The five-second ceiling still applies to step-only searches.
 
 ## Invite a player
 
@@ -117,11 +142,19 @@ The existing config loader expects the NATS variables even in local mode. The lo
 
 Each game service runs one worker on the durable JetStream consumer `HNEFATAFL_COMPUTER` shared by all instances serving the same game journal. Allow one additional pull subscription per instance on the room storage connection. In preview this uses the local `PREVIEW_GAMES_HNEFATAFL` stream. Commands and live updates still use the application bus.
 
-The worker checks the latest committed room before acting. A fresh consumer starts at the last event per room, including spectator admissions. Interrupted work is redelivered. No browser connection is needed.
+The worker subscribes to the local projection before checking the latest committed room. A branch, a closed room or a newer move cancels an obsolete search, including when another instance accepted the change. Spectators and settings updates leave the current search running. A fresh consumer starts at the last event per room, including spectator admissions. Interrupted work is redelivered. No browser connection is needed.
 
-The Go engine restores the current round and searches legal moves with iterative deepening and alpha-beta pruning. It has a 400 ms search budget per turn. Queueing and storage can add latency. The search runs outside the room lock. The service rechecks the move against the round, move number, turn and rules before saving it. Replays use saved moves.
+The Go engine searches outside the room lock using iterative deepening and alpha-beta pruning. The root cutoff is the lowest score on a full shortlist. Before committing a move and its report together, the service rechecks the round ID, move number, turn and rules. Replay reads the stored move and report.
 
-Upgrade all game service instances and gateways together before creating computer rooms. Older readers cannot reconstruct the reserved seat. Existing multiplayer games need no migration.
+The optional `settings` object on computer creation and the `{id}/computer` command use these fields.
+
+```json
+{"time_ms":0,"steps":1200,"depth":16,"top":8,"odds":"log","coefficient":2.5,"seed":914}
+```
+
+Bounds are 0–5,000 ms, 0–10,000,000 steps, depth 1–16, top 1–100, odds `equal` or `log`, coefficient 0.1–10 and seed 0–2,147,483,647. A settings command also carries the live `round` and `settings_version`. The branch command takes those same counters plus `source_round` and `expected_move`. Both commands share the move subscription. The server copies the authorized prefix into one branch event so each replay only reads its own journal range. The room snapshot lists the display numbers and parents in `lines`. The one-based index in this array is the round ID used by commands and the live socket.
+
+Upgrade all game service instances and gateways before enabling settings or branch writes. Older readers cannot apply the new events. The projection rebuilds from the existing journal, and older computer games start with Normal settings.
 
 ## Shared sessions and replay
 

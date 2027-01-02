@@ -313,6 +313,24 @@ export function move(id, round, from, to, expected_move, failed) {
   }).catch(resync);
 }
 
+export async function computer_command(id, kind, body, done) {
+  const room = current;
+  if (room?.id !== id) return;
+  try {
+    await post(id + "/" + kind, body, room.attempt);
+    if (room === current) done("");
+  } catch (error) {
+    if (room !== current) return;
+    done({
+      "invalid computer settings": "Check the computer limits and try again.",
+      "invalid branch": "Choose a position before the game ended.",
+      "stale settings": "Settings changed in another tab. Check them and try again.",
+      "stale round": "The live round changed. Check the game log and try again.",
+      "private game": "Only the player can change the computer game.",
+    }[error.message] ?? "Couldn’t confirm the change. Check the game and try again.");
+  }
+}
+
 export function rematch(id, round, rematch_version, action, failed) {
   command(id + "/rematch", { round, rematch_version, action },
     failed, "Rematch changed. Checking the latest game…");

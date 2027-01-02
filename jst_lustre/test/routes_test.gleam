@@ -36,6 +36,15 @@ pub fn every_route_and_tab_has_a_shareable_url_test() {
     #(board(routes.RoomChat(None)), room <> "?tab=chat"),
     #(board(routes.RoomChat(Some("77"))), room <> "?tab=chat&message=77"),
     #(board(routes.Rules), room <> "?tab=rules"),
+    #(board(routes.Computer), room <> "?tab=computer"),
+    #(
+      routes.GameRoom(
+        "ABCD2345",
+        routes.Computer,
+        routes.Replay(Some(2), Some(1)),
+      ),
+      room <> "?tab=computer&round=2&move=1",
+    ),
     #(
       routes.GameRoom("ABCD2345", routes.GameLog, routes.Replay(Some(2), None)),
       room <> "?round=2",
