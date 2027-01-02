@@ -1516,6 +1516,7 @@ fn cycle_label(m: Model) {
 fn describe(m: Model, id: Int) -> String {
   let b = m.plan.board
   let n = grid.node(b, id)
+  let own = n.owner == grid.active(m)
   let hp = num(grid.health(b, id)) <> " HP"
   let local = energy(grid.available(m, id)) <> " available"
   let kind = case grid.core(id) {
@@ -1554,18 +1555,27 @@ fn describe(m: Model, id: Int) -> String {
       title
       <> "\n"
       <> local
-      <> case m.live, n.owner == grid.active(m) {
+      <> case m.live, own {
         Some(_), True -> " · Boost +4 costs " <> energy(600 + n.invest)
         _, _ -> " · " <> energy(grid.production(n.invest)) <> cycle_label(m)
       }
-    _, _, _, Ok(d), Ok(job) ->
-      device_name(d)
-      <> " · "
-      <> num(grid.dots(job.left))
-      <> " dots left\n"
-      <> stats
+    _, _, _, Ok(d), Ok(job) -> {
+      let work =
+        device_name(d) <> " · " <> num(grid.dots(job.left)) <> " dots left"
+      case own {
+        True -> work <> "\n" <> stats
+        False -> title <> "\n" <> work
+      }
+    }
     _, _, _, _, _ ->
       case list.find(b.projects, fn(p) { p.junction && p.to == id }) {
+        Ok(job) if !own -> {
+          let queued = case dict.get(b.tech.funding, id) {
+            Ok(d) -> " · " <> device_name(d) <> " queued"
+            Error(_) -> ""
+          }
+          title <> "\nBuilding " <> num(grid.progress(job)) <> "%" <> queued
+        }
         Ok(job) ->
           "Building · "
           <> progress_label(m, job)
