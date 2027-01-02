@@ -51,23 +51,6 @@ func (s *State) setMode(n *Node, enabled bool) error {
 	return nil
 }
 
-func (s *State) setLineMode(l *Line, from int, on, boost bool) error {
-	if l == nil || l.Rating == 0 || l.Mode == on {
-		return errors.New("Choose a completed conduit and a new mode.")
-	}
-	l.Mode = on
-	l.Boost, l.HoldUntil = 0, 0
-	if on {
-		if boost {
-			// Double the actual capacity, including any fractional gain.
-			l.Boost = s.boostCost(l)
-		}
-		l.From = from
-		s.closeLine(l)
-	}
-	return nil
-}
-
 // Stop on the quoted bill, even if several dots arrive together or the
 // rounded output reaches the displayed goal a little early.
 func (v *Node) investCore(amount int) {
@@ -90,10 +73,6 @@ func (s *State) investLine(l *Line, amount int) {
 		l.Invest -= cost
 		l.Rating++
 	}
-	if l.Boost > 0 {
-		l.Boost = max(0, l.Boost-amount)
-		l.Mode = l.Boost > 0
-	}
 }
 
 // The first extra slot costs the original length bill. Marginal cost
@@ -110,28 +89,6 @@ func slotPrice(base, rating int) int {
 
 func slotProgress(paid, cost int) float64 {
 	return 2 * math.Log2(1+(math.Sqrt2-1)*float64(paid)/float64(cost))
-}
-
-// Quote the remaining work to double the exact width. Round only the
-// final partial slot up to a payment the grid can deliver.
-func (s *State) boostCost(l *Line) int {
-	base := price(*s.node(l.A), *s.node(l.B), 1)
-	target := 2 * (float64(l.Rating) + slotProgress(l.Invest, slotPrice(base, l.Rating)))
-	whole := int(target)
-	bill := -l.Invest
-	for r := l.Rating; r < whole; r++ {
-		cost := slotPrice(base, r)
-		if bill > unlimited-cost {
-			return unlimited
-		}
-		bill += cost
-	}
-	part := (math.Exp2((target-float64(whole))/2) - 1) / (math.Sqrt2 - 1)
-	last := math.Round(part * float64(slotPrice(base, whole)))
-	if last >= float64(unlimited-bill-DotEnergy) {
-		return unlimited
-	}
-	return (bill + int(last) + DotEnergy - 1) / DotEnergy * DotEnergy
 }
 
 // lineWidth returns effective capacity in hundredths of a slot.

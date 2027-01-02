@@ -229,16 +229,62 @@ pub fn pulling_uses_the_grabbed_source_and_spends_only_reachable_power_test() {
   let ready = next(built)
   grid.line(ready.start, 0, 3) |> should.equal(Ok(Link(0, 3, 1)))
   let redrawn = update(ready, Release(3, Point(114, 360)))
-  // A reverse pull can draw from the core bank while the entire line is closed.
-  redrawn.plan.board.projects
-  |> should.equal([grid.Project(0, 3, 400, 0, False)])
-  grid.current(redrawn, Link(0, 3, 1)) |> should.equal(0)
-  grid.capacity(redrawn, Link(0, 3, 1)) |> should.equal(0)
-  remaining(redrawn) |> should.equal(0)
-  let later = next(next(redrawn))
-  grid.line(later.start, 0, 3) |> should.equal(Ok(Link(0, 3, 3)))
-  let active = later |> update(grid.PickLink(0, 3)) |> update(grid.Upgrade)
-  grid.capacity(active, Link(0, 3, 3)) |> should.equal(382)
+  redrawn.plan |> should.equal(ready.plan)
+  remaining(redrawn) |> should.equal(400)
+  grid.capacity(redrawn, Link(0, 3, 1)) |> should.equal(100)
+  let later = next(redrawn)
+  dict.get(later.start.tech.fractions, #(0, 3)) |> should.equal(Ok(10))
+}
+
+pub fn push_splits_equally_even_when_only_one_branch_draws_power_test() {
+  let m =
+    network(
+      [Node(2, Teal, Point(314, 360), 0), Node(3, Teal, Point(114, 560), 0)],
+      [Link(0, 2, 1), Link(3, 0, 1)],
+    )
+  let busy = m |> update(Pick(2)) |> update(Install(Shooter))
+  busy.plan.pushes |> should.equal(m.plan.pushes)
+  dict.get(busy.plan.pushes, #(0, 2)) |> should.equal(Ok(grid.Push(200, 100)))
+  dict.get(busy.plan.pushes, #(0, 3)) |> should.equal(Ok(grid.Push(200, 100)))
+  remaining(busy) |> should.equal(300)
+  let after = next(busy)
+  after.start.tech.fractions
+  |> should.equal(dict.from_list([#(#(0, 2), 10), #(#(0, 3), 10)]))
+  let one = update(m, grid.ToggleLine(0, 2))
+  dict.get(one.plan.pushes, #(0, 3)) |> should.equal(Ok(grid.Push(400, 300)))
+  dict.has_key(one.plan.pushes, #(0, 2)) |> should.be_false
+  update(one, Undo).plan |> should.equal(m.plan)
+}
+
+pub fn only_transmitted_push_splits_again_at_a_relay_test() {
+  let m =
+    network(
+      [
+        Node(2, Teal, Point(314, 360), 0),
+        Node(3, Teal, Point(514, 360), 0),
+        Node(4, Teal, Point(314, 560), 0),
+      ],
+      [Link(3, 2, 1), Link(2, 0, 3), Link(2, 4, 1), Link(3, 4, 1)],
+    )
+  dict.get(m.plan.pushes, #(0, 2)) |> should.equal(Ok(grid.Push(400, 100)))
+  dict.get(m.plan.pushes, #(2, 3)) |> should.equal(Ok(grid.Push(150, 50)))
+  dict.get(m.plan.pushes, #(2, 4)) |> should.equal(Ok(grid.Push(150, 50)))
+  dict.get(m.plan.pushes, #(3, 4)) |> should.equal(Ok(grid.Push(0, 0)))
+  let offline = upgrade(m, 0)
+  dict.size(offline.plan.pushes) |> should.equal(0)
+  let after = next(m)
+  dict.get(after.start.tech.fractions, #(2, 3)) |> should.equal(Ok(5))
+}
+
+pub fn the_turn_estimate_includes_automatic_widening_test() {
+  let m = network([Node(2, Teal, Point(314, 360), 0)], [Link(0, 2, 1)])
+  // A 5.5-energy build would take six turns at the initial throughput.
+  let at = Point(684, 610)
+  let assert Ok(q) = grid.preview(m, Some(2), at)
+  grid.turns(m, q) |> should.equal(5)
+  let built = update(m, Release(2, at)) |> next |> next |> next |> next
+  grid.online(built, 3) |> should.be_false
+  grid.online(next(built), 3) |> should.be_true
 }
 
 pub fn only_accumulators_fill_after_commissioning_test() {
@@ -247,13 +293,16 @@ pub fn only_accumulators_fill_after_commissioning_test() {
   let m =
     m |> update(Pick(2)) |> update(Install(grid.Accumulator)) |> next |> next
   grid.stored(m, 2) |> should.equal(0)
-  grid.next_charge(m) |> should.equal(dict.from_list([#(2, 100)]))
+  let feed = Link(0, 2, 1)
+  let capacity = grid.capacity(m, feed)
+  capacity |> should.equal(142)
+  grid.next_charge(m) |> should.equal(dict.from_list([#(2, capacity)]))
   let one = next(m)
-  grid.stored(one, 2) |> should.equal(100)
-  grid.available(one, 2) |> should.equal(200)
+  grid.stored(one, 2) |> should.equal(capacity)
+  grid.available(one, 2) |> should.equal(capacity + grid.capacity(one, feed))
   let full = next(one)
   grid.stored(full, 2) |> should.equal(200)
-  grid.available(full, 2) |> should.equal(300)
+  grid.available(full, 2) |> should.equal(200 + grid.capacity(full, feed))
   grid.stored(next(full), 2) |> should.equal(200)
   grid.stored(full, 0) |> should.equal(0)
   grid.output(full, Teal) |> should.equal(400)
@@ -274,7 +323,8 @@ pub fn spare_energy_shares_equally_and_redistributes_at_capacity_test() {
   grid.stored(first, 2) |> should.equal(100)
   grid.stored(first, 3) |> should.equal(150)
   grid.stored(first, 4) |> should.equal(150)
-  grid.available(first, 2) |> should.equal(200)
+  grid.available(first, 2)
+  |> should.equal(100 + grid.capacity(first, Link(0, 2, 1)))
   let teal = update(first, EndTurn)
   grid.next_charge(teal)
   |> should.equal(dict.from_list([#(2, 200), #(3, 200), #(4, 200)]))
@@ -323,21 +373,24 @@ pub fn using_the_core_first_preserves_stored_energy_and_undo_restores_it_test() 
   let assert Ok(q) = grid.preview(m, Some(2), Point(738, 360))
   grid.turns(m, q) |> should.equal(2)
   let order = update(m, Release(2, Point(738, 360)))
-  remaining(order) |> should.equal(200)
+  let capacity = grid.capacity(m, Link(0, 2, 2))
+  capacity |> should.equal(209)
+  remaining(order) |> should.equal(400 - capacity)
   grid.stored(order, 2) |> should.equal(0)
-  grid.current(order, Link(0, 2, 2)) |> should.equal(200)
+  grid.current(order, Link(0, 2, 2)) |> should.equal(capacity)
   let assert [job] = order.plan.board.projects
-  job.left |> should.equal(140)
+  job.left |> should.equal(540 - capacity - 200)
   let pair = update(order, Release(2, Point(300, 610)))
   list.map(pair.plan.board.projects, grid.assigned(pair, _))
-  |> should.equal([200, 200])
+  |> should.equal([209, 200])
   grid.stored(pair, 2) |> should.equal(0)
   update(pair, Undo).plan |> should.equal(order.plan)
   update(order, Undo).plan |> should.equal(m.plan)
   let second = next(order)
   grid.stored(second, 2) |> should.equal(0)
-  remaining(second) |> should.equal(260)
-  grid.next_charge(second) |> should.equal(dict.from_list([#(2, 60)]))
+  remaining(second) |> should.equal(400 - job.left)
+  let spare = grid.capacity(second, Link(0, 2, 2)) - job.left
+  grid.next_charge(second) |> should.equal(dict.from_list([#(2, spare)]))
 }
 
 pub fn installation_is_a_load_until_the_junction_reopens_test() {
@@ -351,7 +404,8 @@ pub fn installation_is_a_load_until_the_junction_reopens_test() {
   grid.dots(bill.total) |> should.equal(20)
   grid.current(work, Link(2, 3, 1)) |> should.equal(0)
   grid.available(work, 3) |> should.equal(0)
-  grid.available(next(work), 3) |> should.equal(100)
+  // A paused relay cannot serve work. Its pressure is independent of that load.
+  grid.available(next(work), 3) |> should.equal(117)
 }
 
 pub fn installations_share_energy_and_respect_undo_test() {
@@ -454,11 +508,11 @@ pub fn shared_bottlenecks_split_fairly_and_excess_power_reaches_other_sites_test
   update(three, Undo).plan |> should.equal(two.plan)
   let later = next(three)
   list.map(later.plan.board.projects, grid.assigned(later, _))
-  |> should.equal([50, 50, 60])
-  remaining(later) |> should.equal(240)
+  |> should.equal([63, 60, 60])
+  remaining(later) |> should.equal(217)
   let added = update(later, Release(3, Point(530, 130)))
   list.map(added.plan.board.projects, grid.assigned(added, _))
-  |> should.equal([40, 30, 60, 30])
+  |> should.equal([43, 40, 60, 40])
   update(added, Undo).plan |> should.equal(later.plan)
 }
 
@@ -494,7 +548,7 @@ pub fn connecting_distant_endpoints_and_preventing_duplicate_orders_test() {
   distant.plan |> should.equal(m.plan)
   let third = m |> update(Drop(Point(175, 466))) |> next
   let linked = third |> update(Pick(2)) |> update(BeginLink) |> update(Pick(3))
-  remaining(linked) |> should.equal(300)
+  remaining(linked) |> should.equal(400 - grid.capacity(third, Link(0, 2, 1)))
   update(linked, Release(2, Point(175, 466))).plan |> should.equal(linked.plan)
   grid.line(next(next(linked)).start, 3, 2) |> should.equal(Ok(Link(2, 3, 1)))
 }
@@ -731,7 +785,8 @@ pub fn opposing_currents_cancel_and_switches_are_reversible_test() {
   let resumed = next(open)
   grid.paused(resumed.start, t) |> should.be_true
   let on = update(resumed, grid.ToggleLine(0, 2))
-  on.plan.supply |> should.equal(m.plan.supply)
+  on.plan.supply.crossings |> should.equal(m.plan.supply.crossings)
+  grid.capacity(on, p) |> should.equal(grid.width_of(resumed.start, p) - 100)
   on.plan.net |> should.equal(m.plan.net)
   grid.stored(on, 2) |> should.equal(0)
   grid.stored(on, 3) |> should.equal(200)

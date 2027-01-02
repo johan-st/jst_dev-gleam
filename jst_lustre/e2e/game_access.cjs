@@ -1163,7 +1163,7 @@ async function gridGame(browser) {
     await display("4 / 4");
     await end.click();
     await visible(page, "Turn 4");
-    await page.getByRole("button", { name: /^Teal junction 3 · 1 available here · 5 HP/ }).waitFor();
+    await page.getByRole("button", { name: /^Teal junction 3 · 1\.\d+ available here · 5 HP/ }).waitFor();
     await end.click();
     await visible(page, "Turn 5");
     assert.equal(await junction.locator('circle[pathLength="200"]').count(), 0);
@@ -1198,23 +1198,27 @@ async function gridGame(browser) {
     await display("6.95 / 6.95");
     const target = await junction.boundingBox();
     await pull(home, { x: target.x + target.width / 2, y: target.y + target.height / 2 });
-    await page.getByRole("button", { name: /Conduit 1–3 · capacity 1 · upgrading · closed/ }).waitFor();
+    await visible(page, "Already connected. Conduits widen automatically.");
+    const line = page.getByRole("button", { name: /^Conduit 1–3 · capacity/ });
+    const width = async () => Number((await line.getAttribute("aria-label")).match(/capacity ([\d.]+)/)[1]);
+    const initial = await width();
+    await line.click();
+    await visible(page, "Push 6.95");
+    await visible(page, "10% to capacity");
+    await button(page, "Switch off").waitFor();
+    assert.equal(await button(page, "Upgrade Capacity").count(), 0);
     await end.click();
-    const upgraded = page.getByRole("button", { name: /Conduit 1–3 · capacity [34]\.\d+ · upgrading/ });
-    await upgraded.waitFor();
+    await display("Turn 8");
     await end.click();
-    await upgraded.click();
-    await button(page, "Stop upgrade").click();
-    await button(page, "Close selection").click();
+    await display("Turn 9");
+    assert.ok(await width() > initial, "an idle line should grow under push");
     await pull(junction, at(620, 150));
     await visible(page, "assigned this turn.");
     await button(page, "Undo").click();
     await junction.click();
     await button(page, "Store 2 ⚡").click();
-    await end.click();
-    await end.click();
-    await end.click();
-    await end.click();
+    // The automatic feed pays for storage before it can fill it.
+    for (let n=0; n<8; n++) await end.click();
     const bank = page.getByRole("button", { name: /^Teal junction 3 .*2 of 2 stored/ });
     await bank.waitFor();
     assert.equal(await bank.locator('circle[pathLength="200"]').count(), 1);
@@ -1235,7 +1239,7 @@ async function gridGame(browser) {
     await visible(page, "Turn 1");
     await page.close();
   }
-  console.log("PASS Grid universal capabilities, destruction, shared builds, unrestricted range, crossings, blackout, core upgrade, attack funding, flow, retrace, touch, mouse, keyboard, history, sign-in and restart");
+  console.log("PASS Grid universal capabilities, destruction, shared builds, unrestricted range, crossings, blackout, core upgrade, attack funding, flow, automatic widening, touch, mouse, keyboard, history, sign-in and restart");
 }
 
 async function gridLive(browser) {
@@ -1310,6 +1314,14 @@ async function gridLive(browser) {
     await zone("shield").waitFor({state:"detached"});
     const guard=page.getByRole("button",{name:/^Teal junction [0-9]+ · [0-9.]+ available.*Range [1-9].*Shield [1-9].*of 0\./});
     await guard.waitFor();
+    const feed = page.getByRole("button", { name: /^Conduit 1–\d+ · capacity 1\.\d+ .*push 4 · overflow [1-9]/ });
+    await feed.tap();
+    await visible(page, "Push 4");
+    await visible(page, "10% to capacity");
+    const lineActions = page.getByRole("group", { name: "Grid actions" });
+    assert.equal(await lineActions.getByRole("button").count(), 1);
+    await button(lineActions, "Switch off").tap();
+    await button(lineActions, "Switch on").tap();
     await pink.tap();
     await visible(page,"Pink node");
     assert.equal(await page.locator(".ui-radial").count(),0);

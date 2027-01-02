@@ -208,9 +208,8 @@ fn line_decoder() {
   use a <- decode.field("A", decode.int)
   use b <- decode.field("B", decode.int)
   use invest <- decode.field("Invest", decode.int)
-  use mode <- decode.field("Mode", decode.bool)
-  use boost <- decode.field("Boost", decode.int)
-  use quote <- decode.optional_field("BoostCost", 0, decode.int)
+  use push <- decode.optional_field("Push", 0, decode.int)
+  use overflow <- decode.optional_field("Overflow", 0, decode.int)
   use rating <- decode.field("Rating", decode.int)
   use flow <- decode.field("Flow", decode.int)
   use stopped <- decode.field("Stopped", decode.int)
@@ -232,9 +231,7 @@ fn line_decoder() {
     stopped,
     used,
     invest,
-    mode,
-    boost,
-    quote,
+    grid.Push(push, overflow),
   ))
 }
 
@@ -318,12 +315,7 @@ fn decoder(role: Int) {
     |> list.map(fn(d) { d.node.owner })
     |> set.from_list
   let modes =
-    list.append(
-      list.map(nodes_in_mode, fn(d) { #(d.node.id, d.node.id) }),
-      wires
-        |> list.filter(fn(w) { w.7 })
-        |> list.map(fn(w) { grid.key({ w.0 }.a, { w.0 }.b) }),
-    )
+    list.map(nodes_in_mode, fn(d) { #(d.node.id, d.node.id) })
     |> set.from_list
   let fractions =
     list.map(wires, fn(w) { #(grid.key({ w.0 }.a, { w.0 }.b), w.6) })
@@ -373,19 +365,12 @@ fn decoder(role: Int) {
   let slots =
     list.map(wires, fn(w) { #(#({ w.0 }.a, { w.0 }.b), w.5) }) |> dict.from_list
   let boosts =
-    list.append(
-      devices
-        |> list.filter(fn(d) { d.goal > 0 })
-        |> list.map(fn(d) { #(grid.key(d.node.id, d.node.id), d.goal) }),
-      wires
-        |> list.filter(fn(w) { w.8 > 0 })
-        |> list.map(fn(w) { #(grid.key({ w.0 }.a, { w.0 }.b), w.8) }),
-    )
+    devices
+    |> list.filter(fn(d) { d.goal > 0 })
+    |> list.map(fn(d) { #(grid.key(d.node.id, d.node.id), d.goal) })
     |> dict.from_list
-  let boost_prices =
-    wires
-    |> list.filter(fn(w) { w.9 > 0 })
-    |> list.map(fn(w) { #(grid.key({ w.0 }.a, { w.0 }.b), w.9) })
+  let pushes =
+    list.map(wires, fn(w) { #(grid.key({ w.0 }.a, { w.0 }.b), w.7) })
     |> dict.from_list
   let data =
     grid.Telemetry(
@@ -396,7 +381,7 @@ fn decoder(role: Int) {
       absorbed,
       ms * ticks / 1000,
       boosts,
-      boost_prices,
+      pushes,
       locked,
     )
   let frame =
@@ -520,15 +505,6 @@ fn act(m: Model, msg: grid.Msg) {
         0,
         0,
       )
-    grid.Boost, grid.Wire(a, b) ->
-      request(
-        Model(..m, game: grid.update(g, grid.Cancel)),
-        "boost",
-        a,
-        b,
-        0,
-        0,
-      )
     grid.CheckUpgrade(on), grid.Focus(id) ->
       request(
         Model(..m, game: grid.update(g, grid.Show(grid.Default))),
@@ -565,22 +541,7 @@ fn act(m: Model, msg: grid.Msg) {
         0,
         0,
       )
-    grid.Upgrade, grid.Wire(a, b) ->
-      request(
-        m,
-        case grid.upgrading(g.plan.board, a, b) {
-          True -> "reopen"
-          False -> "widen"
-        },
-        a,
-        b,
-        0,
-        0,
-      )
-    grid.EndTurn, _ | grid.Undo, _ | grid.Restart, _ | grid.Upgrade, _ -> #(
-      m,
-      effect.none(),
-    )
+    grid.EndTurn, _ | grid.Undo, _ | grid.Restart, _ -> #(m, effect.none())
     _, _ -> #(Model(..m, game: grid.update(g, msg)), effect.none())
   }
 }
@@ -609,7 +570,7 @@ fn direct(m: Model, p: grid.Press, command: String) -> #(Model, Effect(Msg)) {
         "" -> "release"
         _ -> command
       }
-      request(m, action, p.a, p.b, 0, 0)
+      request(m, action, p.site, p.site, 0, 0)
     }
     _, _ -> #(m, effect.none())
   }
@@ -617,33 +578,23 @@ fn direct(m: Model, p: grid.Press, command: String) -> #(Model, Effect(Msg)) {
 
 fn start_hold(m: Model, p: grid.Press) {
   let g = m.game
-  let b = g.plan.board
-  let own = grid.node(b, p.a).owner == grid.active(g)
-  let free = case p.a == p.b {
-    True -> grid.online(g, p.a)
-    False ->
-      case grid.line(b, p.a, p.b) {
-        Ok(l) -> l.rating > 0 && !grid.upgrading(b, p.a, p.b)
-        Error(_) -> False
-      }
-  }
   case
-    own
-    && free
+    grid.online(g, p.site)
     && !g.menu_open
     && { m.phase == Local || m.online && m.role != 2 }
   {
     False -> #(m, effect.none())
     True -> {
-      let selected = case p.a == p.b {
-        True -> grid.Focus(p.a)
-        False -> grid.Wire(p.a, p.b)
-      }
-      let game = grid.Model(..g, selected:, panel: grid.Default, feedback: "")
-      let cmd = case p.a == p.b, grid.core(p.a) {
-        False, _ -> "hold_line"
-        True, True -> "hold_core"
-        _, _ -> ""
+      let game =
+        grid.Model(
+          ..g,
+          selected: grid.Focus(p.site),
+          panel: grid.Default,
+          feedback: "",
+        )
+      let cmd = case grid.core(p.site) {
+        True -> "hold_core"
+        False -> ""
       }
       direct(
         Model(..m, game:, notice: "", drop: None),
@@ -657,22 +608,21 @@ fn start_hold(m: Model, p: grid.Press) {
 fn finish_press(m: Model, p: grid.Press, cancelled: Bool, at: grid.Point) {
   let m = with_press(m, None)
   case p.held, p.dragging, cancelled, m.phase {
-    True, _, _, Live if p.command != "" -> request(m, "release", p.a, p.b, 0, 0)
+    True, _, _, Live if p.command != "" ->
+      request(m, "release", p.site, p.site, 0, 0)
     True, _, False, Local ->
       case p.command {
         "hold_attack" -> issue(m, grid.Install(grid.Shooter))
         "hold_shield" -> issue(m, grid.Install(grid.Shield))
         "hold_storage" -> issue(m, grid.Install(grid.Accumulator))
         "hold_core" -> issue(m, grid.CheckUpgrade(True))
-        "hold_line" -> issue(m, grid.Upgrade)
         _ -> #(m, effect.none())
       }
     True, _, _, _ -> #(m, effect.none())
     _, _, True, _ -> issue(m, grid.Cancel)
     _, True, _, _ if at.x == -1 && at.y == -1 -> issue(m, grid.Cancel)
-    _, True, _, _ -> issue(m, grid.Release(p.a, at))
-    _, _, _, _ if p.a == p.b -> issue(m, grid.Pick(p.a))
-    _, _, _, _ -> issue(m, grid.PickLink(p.a, p.b))
+    _, True, _, _ -> issue(m, grid.Release(p.site, at))
+    _, _, _, _ -> issue(m, grid.Pick(p.site))
   }
 }
 
@@ -687,26 +637,24 @@ fn gesture(m: Model, msg: grid.Msg) -> #(Model, Effect(Msg)) {
     grid.Dwell(token), Some(p) if p.token == token && !p.dragging ->
       start_hold(m, p)
     grid.Motion(id, _, _, _, zone), Some(p)
-      if id == p.id && p.held && p.a == p.b && p.a >= 2
+      if id == p.id && p.held && p.site >= 2
     -> {
       case zone == p.command {
         True -> #(m, effect.none())
         False -> direct(m, p, zone)
       }
     }
-    grid.Motion(id, x, y, at, _), Some(p)
-      if id == p.id && !p.held && p.a == p.b
-    -> {
+    grid.Motion(id, x, y, at, _), Some(p) if id == p.id && !p.held -> {
       let moved =
         p.dragging
         || int.absolute_value(x - p.x) > 9
         || int.absolute_value(y - p.y) > 9
-      case moved && grid.online(m.game, p.a) {
+      case moved && grid.online(m.game, p.site) {
         True -> {
           let m = with_press(m, Some(grid.Press(..p, dragging: True)))
           case at.x == -1 && at.y == -1 {
             True -> issue(m, grid.Cancel)
-            False -> issue(m, grid.Stretch(p.a, at))
+            False -> issue(m, grid.Stretch(p.site, at))
           }
         }
         False -> #(m, effect.none())
@@ -732,7 +680,7 @@ fn renew(m: Model) -> #(Model, Effect(Msg)) {
   case m.game.press {
     Some(p) if p.held && p.command != "" && m.frame.tick - p.renewed >= 4 -> {
       let m = with_press(m, Some(grid.Press(..p, renewed: m.frame.tick)))
-      request(m, p.command, p.a, p.b, 0, 0)
+      request(m, p.command, p.site, p.site, 0, 0)
     }
     _ -> #(m, effect.none())
   }

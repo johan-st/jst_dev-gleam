@@ -12,20 +12,14 @@ func (s *State) Bot(side, seed int) (Command, bool) {
 	if home.Mode {
 		return Command{}, false
 	}
-	for _, l := range s.Lines {
-		if l.Mode && s.node(l.A).Side == side {
-			return Command{}, false
-		}
-	}
 	if (s.Tick-15)%(83+seed%35) != 0 {
 		return Command{}, false
 	}
 	dir := 1 - 2*side
-	nets := s.networks(100)
 	guard := false
 	guns := 0
 	pending := false
-	var defense, base, front, reinforce *Node
+	var base, front *Node
 	for i := range s.Nodes {
 		n := &s.Nodes[i]
 		if n.Side != side || n.ID < 2 {
@@ -35,29 +29,16 @@ func (s *State) Bot(side, seed int) (Command, bool) {
 		if path == nil {
 			continue
 		}
-		if path.Rating > 0 && path.Left == 0 && path.Rating < 8 {
-			// Widen a crossed or starved feed before ordering more equipment.
-			check := nets[side]
-			if path.Stopped != 0 && path.Flow == 0 || check.draw(n.ID, 100) == 0 && nets[side].source[side] > 0 {
-				return Command{Action: "boost", From: side, To: n.ID}, true
-			}
-		}
 		if path.Left > 0 || n.Build > 0 {
 			pending = true
 			continue
 		}
 		if n.Barrier > 0 && n.Attack == 0 {
 			guard = true
-			if path.Rating < 2 {
-				defense = n
-			}
 			continue
 		}
 		if n.Attack > 0 {
 			guns++
-			if path.Rating < 4 {
-				reinforce = n
-			}
 		} else if dist2(*n, *enemy) > ShooterRange*ShooterRange {
 			base = n
 		} else {
@@ -76,13 +57,6 @@ func (s *State) Bot(side, seed int) (Command, bool) {
 	}
 	if home.output() < 800 && guard {
 		return Command{Action: "boost", From: side, To: side}, true
-	}
-	// Match the first firing line with enough supply for the home shield.
-	if guns > 0 && defense != nil {
-		return Command{Action: "boost", From: side, To: defense.ID}, true
-	}
-	if reinforce != nil {
-		return Command{Action: "boost", From: side, To: reinforce.ID}, true
 	}
 	if home.output() < 1200 && guns >= 2 && s.Snapshot().Connected[side] >= 2 {
 		return Command{Action: "boost", From: side, To: side}, true

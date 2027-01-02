@@ -102,7 +102,9 @@ func TestShotShrinksShieldAndNeedsExplicitRefill(t *testing.T) {
 	guard.X, guard.Y = 765, 438
 	s.Lines[1].Rating = 1
 	apply(t, &s, 1, Command{Action: Shield, From: 3})
-	advance(&s, 2*Cycle+2)
+	for guard.Build > 0 && s.Tick < 2*Cycle+2 {
+		s.Step()
+	}
 	if guard.Build != 0 || guard.Charge != 0 {
 		t.Fatal("installation cost")
 	}

@@ -42,7 +42,7 @@ func (s *State) networks(unit int) [2]network {
 		}
 	}
 	for _, l := range s.Lines {
-		if l.Rating == 0 || l.Mode || l.Off || l.Cost > 0 {
+		if l.Rating == 0 || l.Off || l.Cost > 0 {
 			continue
 		}
 		a, b := s.node(l.A), s.node(l.B)
@@ -197,12 +197,6 @@ type Snapshot struct {
 // Snapshot returns the board and the amounts visible to both players.
 func (s *State) Snapshot() Snapshot {
 	out := Snapshot{State: s.Clone()}
-	for i := range out.Lines {
-		l := &out.Lines[i]
-		if l.Rating > 0 && !l.Mode {
-			l.BoostCost = s.boostCost(l)
-		}
-	}
 	for _, d := range out.Dots {
 		out.line(d.Path[0], d.Path[1]).Used++
 	}

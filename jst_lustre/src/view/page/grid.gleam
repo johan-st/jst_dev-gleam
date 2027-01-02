@@ -724,7 +724,7 @@ fn terminal(
       badge(grid.Accumulator, size > 0, "-right-1 -bottom-1 text-amber-300"),
     ])
   let drag = case !mini && !locked {
-    True -> gestures(n.id, n.id)
+    True -> gestures(n.id)
     False -> []
   }
   pin(n.at, False, case mini {
@@ -752,7 +752,7 @@ fn terminal(
               ),
               #("ring-2 ring-white", here),
               #("grid-charging", upgrading),
-              #("grid-wait", pressing(model, n.id, n.id)),
+              #("grid-wait", pressing(model, n.id)),
             ]),
           ],
           [token],
@@ -777,25 +777,28 @@ fn slot_label(model: Model, l: grid.Link) {
   }
 }
 
+fn push(model: Model, l: grid.Link) -> grid.Push {
+  case dict.get(model.plan.pushes, grid.key(l.a, l.b)) {
+    Ok(value) -> value
+    Error(_) -> grid.Push(0, 0)
+  }
+}
+
 fn rating(model: Model, trace: Trace, locked: Bool) -> Element(Msg) {
   let l = trace.link
   let board = model.plan.board
   let cap = grid.capacity(model, l)
   let paused = grid.paused(board, l)
-  let upgrading = grid.upgrading(board, l.a, l.b)
+  let pressure = push(model, l)
   let width = energy(grid.width_of(board, l))
   let #(mark, suffix) = case grid.project(board, l.a, l.b) {
-    _ if upgrading -> #("↑" <> width, " · upgrading · closed")
     Ok(p) -> {
       let progress = num(grid.progress(p)) <> "%"
       let mark = case p.left {
         0 -> "✓"
         _ -> progress
       }
-      case l.rating > 0 && p.left > 0 {
-        True -> #("Ⅱ" <> mark, " · building " <> progress <> " · closed")
-        False -> #(mark, " · building " <> progress)
-      }
+      #(mark, " · building " <> progress)
     }
     Error(_) ->
       case paused {
@@ -806,7 +809,7 @@ fn rating(model: Model, trace: Trace, locked: Bool) -> Element(Msg) {
   let flow =
     energy(int.absolute_value(grid.current(model, l))) <> "/" <> energy(cap)
   let value = case grid.project(board, l.a, l.b), paused {
-    _, _ if upgrading -> mark
+    Error(_), False if pressure.overflow > 0 -> slot_label(model, l) <> "↗"
     Error(_), False -> slot_label(model, l)
     _, _ -> mark
   }
@@ -819,6 +822,10 @@ fn rating(model: Model, trace: Trace, locked: Bool) -> Element(Msg) {
     <> " · capacity "
     <> width
     <> suffix
+    <> " · push "
+    <> energy(pressure.amount)
+    <> " · overflow "
+    <> energy(pressure.overflow)
     <> case model.live {
       None -> " · flow " <> flow
       Some(_) ->
@@ -846,7 +853,7 @@ fn rating(model: Model, trace: Trace, locked: Bool) -> Element(Msg) {
     h.span(
       [
         a.class(
-          "absolute left-1/2 -translate-x-1/2 whitespace-nowrap bg-zinc-900 ring-1 ring-zinc-600 px-1 text-[max(11px,1.8cqw)] font-mono leading-tight "
+          "absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap bg-zinc-900 ring-1 ring-zinc-600 px-1 text-[max(11px,1.8cqw)] font-mono leading-tight "
           <> color,
         ),
       ],
@@ -860,18 +867,13 @@ fn rating(model: Model, trace: Trace, locked: Bool) -> Element(Msg) {
       model.selected == grid.Wire(l.a, l.b),
       locked,
       grid.PickLink(l.a, l.b),
-      True,
-      case locked {
-        True -> []
-        False -> gestures(l.a, l.b)
-      },
+      False,
+      [],
       h.span(
         [
           a.classes([
             #("block w-full aspect-square rounded-full", True),
-            #("grid-charging", upgrading),
             #("ring-2 ring-white", model.selected == grid.Wire(l.a, l.b)),
-            #("grid-wait", pressing(model, l.a, l.b)),
           ]),
         ],
         [badge],
@@ -1051,9 +1053,9 @@ fn badge(kind: grid.Device, show: Bool, place: String) {
   }
 }
 
-fn pressing(m: Model, from: Int, to: Int) {
+fn pressing(m: Model, site: Int) {
   case m.press {
-    Some(p) -> p.a == from && p.b == to && !p.held && !p.dragging
+    Some(p) -> p.site == site && !p.held && !p.dragging
     _ -> False
   }
 }
@@ -1064,7 +1066,7 @@ fn begin_press(ev: Dynamic) -> #(Int, Int, Int, Int, Int, Int, Bool)
 @external(javascript, "../../games/grid.ffi.mjs", "pointerSample")
 fn sample(ev: Dynamic, w: Int, h: Int) -> #(Int, Int, Int, Int, Int, String)
 
-fn gestures(from: Int, to: Int) -> List(Attribute(Msg)) {
+fn gestures(site: Int) -> List(Attribute(Msg)) {
   let lost = fn(ev) {
     case decode.run(ev, decode.at(["pointerId"], decode.int)) {
       Ok(id) -> Ok(grid.Lost(id))
@@ -1085,8 +1087,7 @@ fn gestures(from: Int, to: Int) -> List(Attribute(Msg)) {
             grid.Pressed(grid.Press(
               token,
               id,
-              from,
-              to,
+              site,
               x,
               y,
               left,
@@ -1118,25 +1119,25 @@ fn gestures(from: Int, to: Int) -> List(Attribute(Msg)) {
 // Their measured screen bounds also drive hit testing at the board edges.
 fn upgrade_fields(m: Model) {
   case m.press {
-    Some(p) if p.held && p.a == p.b && p.a >= 2 -> {
+    Some(p) if p.held && p.site >= 2 -> {
       let b = m.plan.board
       let targets = [
         #(
           grid.Shooter,
           "hold_attack",
-          num(grid.reach(b, p.a)),
+          num(grid.reach(b, p.site)),
           "text-orange-300",
         ),
         #(
           grid.Shield,
           "hold_shield",
-          num(2 * grid.span(b, p.a)),
+          num(2 * grid.span(b, p.site)),
           "text-teal-300",
         ),
         #(
           grid.Accumulator,
           "hold_storage",
-          energy(grid.storage_size(b, p.a)),
+          energy(grid.storage_size(b, p.site)),
           "text-amber-300",
         ),
       ]
@@ -1412,53 +1413,30 @@ pub fn hint(m: Model) -> String {
     note, _ if note != "" -> note
     _, grid.Focus(id) -> describe(m, id)
     _, grid.Wire(a, z) ->
-      case grid.line(b, a, z), grid.project(b, a, z), grid.upgrading(b, a, z) {
-        Ok(l), _, True ->
-          "Upgrading · Capacity "
-          <> energy(grid.width_of(b, l))
-          <> case grid.boost(m, a, z) {
-            0 -> "\nStop to restore flow"
-            left -> "\nAuto restart · " <> num(grid.dots(left)) <> " dots left"
-          }
-        _, Ok(p), _ -> "Conduit · " <> progress_label(m, p)
-        Ok(l), _, _ -> {
-          let flow = int.absolute_value(grid.current(m, l))
+      case grid.line(b, a, z), grid.project(b, a, z) {
+        _, Ok(p) -> "Conduit · " <> progress_label(m, p)
+        Ok(l), _ -> {
           let cut = grid.stopped(m, l)
-          let price = case m.live {
-            Some(data) ->
-              case dict.get(data.boost_prices, grid.key(a, z)) {
-                Ok(cost) -> "\nBoost ×2 costs " <> energy(cost) <> " energy"
-                Error(_) -> ""
+          let pressure = push(m, l)
+          case grid.paused(b, l) {
+            True -> "Switched off · " <> energy(grid.width_of(b, l)) <> " slots"
+            False ->
+              "Push "
+              <> energy(pressure.amount)
+              <> " · Flow "
+              <> energy(int.absolute_value(grid.current(m, l)))
+              <> case cut {
+                0 -> cycle_label(m)
+                _ -> " · Blocked " <> energy(cut)
               }
-            None -> ""
-          }
-          case cut, m.live, grid.paused(b, l) {
-            _, _, True ->
-              "Switched off · "
-              <> energy(grid.width_of(b, l))
-              <> " slots"
-              <> price
-            0, Some(_), _ ->
-              slot_label(m, l)
-              <> " dots · "
-              <> energy(flow)
-              <> " delivered"
-              <> cycle_label(m)
-              <> price
-            0, None, _ ->
-              "Flow " <> slot_label(m, l) <> " · Upgrade pauses flow"
-            _, _, _ ->
-              "Sent "
-              <> energy(flow + cut)
-              <> " · Shield stopped "
-              <> energy(cut)
-              <> case price {
-                "" -> "\nDelivered " <> energy(flow) <> cycle_label(m)
-                _ -> " · Delivered " <> energy(flow) <> price
+              <> case pressure.overflow {
+                0 ->
+                  "\nNo overflow · " <> energy(grid.width_of(b, l)) <> " slots"
+                extra -> "\nOverflow " <> energy(extra) <> " · 10% to capacity"
               }
           }
         }
-        _, _, _ -> ""
+        _, _ -> ""
       }
     _, grid.Clash(i) ->
       case list.first(list.drop(m.plan.supply.crossings, i)) {
@@ -1467,7 +1445,6 @@ pub fn hint(m: Model) -> String {
       }
     _, grid.Aim(p) | _, grid.Pulling(_, p) ->
       case preview(m, p) {
-        Ok(q) if q.rating > 1 -> "Upgrade conduit · Pauses flow until stopped"
         Ok(q) -> {
           let kind = case q.junction {
             True -> "Junction"
@@ -1489,7 +1466,7 @@ pub fn hint(m: Model) -> String {
         }
         Error(reason) -> reason
       }
-    _, grid.Linking(_) -> "Tap a friendly node to connect or upgrade."
+    _, grid.Linking(_) -> "Tap a friendly node to connect."
     _, grid.Idle -> {
       let active =
         list.filter(b.projects, fn(p) {
@@ -1519,7 +1496,6 @@ pub fn hint(m: Model) -> String {
         }
         [p], _ -> {
           let name = case grid.line(b, p.from, p.to) {
-            Ok(l) if l.rating > 0 -> "Closed for widening"
             Ok(_) if p.junction ->
               case dict.get(b.tech.funding, p.to) {
                 Ok(d) -> "Junction → " <> device_name(d)

@@ -33,19 +33,17 @@ func (s *State) launch(d *Dot) {
 	d.End = s.Tick + ticks
 }
 
-// Widening closes both directions immediately. Dots already inside help
-// fund the new capacity. A switch can return a dot only to an accumulator.
+// Switching a line off can return a dot only to an accumulator.
 func (s *State) closeLine(l *Line) {
 	l.Flow, l.Stopped, l.StopX = 0, 0, 0
+	l.Push, l.Overflow = 0, 0
 	l.Lost, l.Delivered = [10]int{}, [10]int{}
 	s.Dots = slices.DeleteFunc(s.Dots, func(d Dot) bool {
 		a, b := d.Path[0], d.Path[1]
 		if !(l.A == a && l.B == b || l.B == a && l.A == b) {
 			return false
 		}
-		if l.Mode {
-			s.investLine(l, d.Amount)
-		} else if a >= 2 {
+		if a >= 2 {
 			n := s.node(a)
 			n.Charge = min(n.capacity(), n.Charge+d.Amount)
 		}
@@ -59,6 +57,7 @@ func (s *State) receive(id, job, amount int) {
 	case job >= 0 && job != id:
 		if l := s.line(id, job); l != nil {
 			if l.Rating > 0 {
+				// Paid dots from an earlier checkpoint can still arrive.
 				s.investLine(l, amount)
 			} else {
 				l.Left = max(0, l.Left-amount)
@@ -198,15 +197,8 @@ type demand struct{ at, job, need int }
 func (s *State) dispatch(side int, n *network) {
 	var active, idle []demand
 	for _, l := range s.Lines {
-		if (l.Mode || l.Left > 0) && s.node(l.From).Side == side {
-			need := l.Left
-			if l.Mode {
-				need = unlimited
-				if l.Boost > 0 {
-					need = l.Boost
-				}
-			}
-			active = append(active, demand{l.From, l.A + l.B - l.From, need})
+		if l.Left > 0 && s.node(l.From).Side == side {
+			active = append(active, demand{l.From, l.A + l.B - l.From, l.Left})
 		}
 	}
 	for i := range s.Nodes {
@@ -259,11 +251,6 @@ func (s *State) share(n *network, jobs []demand, cursor *int, stored bool) {
 			}
 			at, job := j.at, j.job
 			path := s.route(n, at, stored)
-			if len(path) == 0 && job >= 0 && job != at && s.line(at, job).Rating > 0 {
-				// Widening can be funded from either bank of the cut.
-				at, job = job, at
-				path = s.route(n, at, stored)
-			}
 			if len(path) == 0 {
 				continue
 			}
