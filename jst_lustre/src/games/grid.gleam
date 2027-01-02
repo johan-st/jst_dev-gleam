@@ -75,11 +75,35 @@ pub fn device_cost(device: Device) -> Int {
   }
 }
 
-/// Field distance to a target or a protected node.
-pub fn radius(device: Device) -> Int {
-  case device {
-    Shooter -> 320
-    Shield -> 200
+/// Width and length are world coordinates. The camera rotates both axes.
+pub const shooter_range = 400
+
+pub const half_lane = 96
+
+pub const wall_span = 200
+
+pub const interception = 3
+
+/// Distance towards the opponent is positive in either seat.
+pub fn forward(side: Side) -> Int {
+  case side {
+    Teal -> 1
+    Pink -> -1
+  }
+}
+
+/// One endpoint on a wall counts on its front half only. Compare the
+/// exact intersection before rounding the height for the display.
+pub fn wall_hit(g: Node, a: Point, b: Point) -> Option(Point) {
+  let sign = forward(g.owner)
+  let dx = b.x - a.x
+  let h = { a.y - g.at.y } * dx + { g.at.x - a.x } * { b.y - a.y }
+  case
+    { { a.x - g.at.x } * sign > 0 } != { { b.x - g.at.x } * sign > 0 }
+    && int.absolute_value(h) <= wall_span * int.absolute_value(dx)
+  {
+    True -> Some(Point(g.at.x, g.at.y + h / dx))
+    False -> None
   }
 }
 
@@ -112,6 +136,7 @@ pub type Board {
     damage: Dict(Int, Int),
     // Delivered device energy per 5s cycle (or turn), in hundredths.
     feed: Dict(Int, Int),
+    credit: Dict(Int, Int),
   )
 }
 
@@ -137,6 +162,16 @@ pub type Plan {
     supply: Supply,
     // Work before this turn's allocation. A second pull shares the same supply.
     orders: List(Project),
+    transit: Option(Transit),
+  )
+}
+
+/// Local turn result after hostile walls, kept provisional for undo.
+pub type Transit {
+  Transit(
+    deliveries: power.Deliveries,
+    balances: Dict(Int, Int),
+    credit: Dict(Int, Int),
   )
 }
 
@@ -152,7 +187,13 @@ pub type Selection {
 
 /// Read-only telemetry accompanying an authoritative live snapshot.
 pub type Telemetry {
-  Telemetry(values: Dict(Int, Int), flows: Dict(#(Int, Int), Int), locked: Bool)
+  Telemetry(
+    values: Dict(Int, Int),
+    flows: Dict(#(Int, Int), Int),
+    stopped: Dict(#(Int, Int), Int),
+    absorbed: Dict(Int, Int),
+    locked: Bool,
+  )
 }
 
 pub type Model {
@@ -221,7 +262,7 @@ pub fn line(board: Board, a: Int, b: Int) -> Result(Link, Nil) {
   })
 }
 
-/// The match ends when a core has taken eight hits.
+/// The match ends when a core runs out of health.
 pub fn won(board: Board) -> Bool {
   health(board, 0) == 0 || health(board, 1) == 0
 }
@@ -429,32 +470,84 @@ fn storage(board: Board, id: Int) -> Int {
 
 /// Energy still in this capacitor after the current turn's orders.
 pub fn stored(model: Model, id: Int) -> Int {
-  let board = model.plan.board
-  let side = node(board, id).owner
-  case active(model) == side && !installed(board, id) && model.live == None {
-    True -> dict.get(power.charges(model.plan.net), id) |> result.unwrap(0)
+  case model.live {
+    Some(_) -> storage(model.plan.board, id)
+    None -> reserve(model.plan, active(model), id)
+  }
+}
+
+fn reserve(plan: Plan, side: Side, id: Int) -> Int {
+  let board = plan.board
+  case node(board, id).owner == side && !installed(board, id) {
+    True -> dict.get(power.charges(plan.net), id) |> result.unwrap(0)
     False -> storage(board, id)
   }
 }
 
-/// Signed flow along a line as placed. New lines conduct after handoff.
+/// Signed flow delivered along a line after interceptions.
 pub fn current(model: Model, l: Link) -> Int {
-  case model.live {
-    Some(data) -> dict.get(data.flows, #(l.a, l.b)) |> result.unwrap(0)
-    None -> local_current(model, l)
+  case model.live, model.plan.transit {
+    Some(data), _ -> dict.get(data.flows, #(l.a, l.b)) |> result.unwrap(0)
+    None, Some(t) ->
+      dict.get(t.deliveries.flows, #(l.a, l.b))
+      |> result.lazy_unwrap(fn() { local_current(model.plan, active(model), l) })
+    None, None -> local_current(model.plan, active(model), l)
   }
 }
 
-fn local_current(model: Model, l: Link) -> Int {
+fn intercepted(model: Model, l: Link) -> Int {
+  let key = #(l.a, l.b)
+  case model.live, model.plan.transit {
+    Some(data), _ -> dict.get(data.stopped, key) |> result.unwrap(0)
+    None, Some(t) -> dict.get(t.deliveries.stopped, key) |> result.unwrap(0)
+    _, _ -> 0
+  }
+}
+
+/// Actual energy absorbed by hostile walls on this conduit, in hundredths.
+pub fn stopped(model: Model, l: Link) -> Int {
+  int.absolute_value(intercepted(model, l))
+}
+
+/// Energy stopped on the feeds leading directly to a node.
+pub fn lost_input(model: Model, id: Int) -> Int {
+  list.fold(model.plan.board.links, 0, fn(sum, l) {
+    case l.a == id, l.b == id {
+      True, _ -> sum + int.max(0, 0 - intercepted(model, l))
+      _, True -> sum + int.max(0, intercepted(model, l))
+      _, _ -> sum
+    }
+  })
+}
+
+/// Total hostile power stopped across the entire wall during a cycle.
+pub fn absorbed(model: Model, id: Int) -> Int {
   let board = model.plan.board
-  case owner(board, l) {
+  case model.live, model.plan.transit {
+    Some(data), _ -> dict.get(data.absorbed, id) |> result.unwrap(0)
+    None, Some(t) -> {
+      let start =
+        storage(board, id)
+        * interception
+        + result.unwrap(dict.get(board.credit, id), 0)
+      let finish =
+        result.unwrap(dict.get(t.balances, id), storage(board, id))
+        * interception
+        + result.unwrap(dict.get(t.credit, id), 0)
+      int.max(0, start - finish)
+    }
+    _, _ -> 0
+  }
+}
+
+fn local_current(plan: Plan, active_side: Side, l: Link) -> Int {
+  case owner(plan.board, l) {
     Some(side) -> {
-      // The opponent's only live loads on this turn are crossings.
-      let net = case side == active(model) {
-        True -> model.plan.net
-        False -> team(model.plan.supply, side)
+      let net = case side == active_side {
+        True -> plan.net
+        False -> team(plan.supply, side)
       }
-      capacity(model, l) - power.capacity(net, l.a, l.b)
+      usable(plan.board, l, plan.supply.lost) - power.capacity(net, l.a, l.b)
     }
     None -> 0
   }
@@ -675,7 +768,9 @@ fn allocate(board: Board, side: Side, supply: Supply) -> Plan {
     True -> #(net, board.projects, dict.new())
     False -> share(board, side, net, board.projects)
   }
-  Plan(Board(..board, projects:, feed:), net, supply, board.projects)
+  let plan =
+    Plan(Board(..board, projects:, feed:), net, supply, board.projects, None)
+  apply_walls(plan, side)
 }
 
 fn start_turn(board: Board, turn: Int, rules: Bool) -> Model {
@@ -720,7 +815,8 @@ pub fn observe(
   telemetry: Telemetry,
 ) -> Model {
   let supply = resolve(board)
-  let plan = Plan(board, budget(board, side, supply), supply, board.projects)
+  let plan =
+    Plan(board, budget(board, side, supply), supply, board.projects, None)
   let selected = case model.selected {
     Focus(id) | Pulling(id, _) | Linking(id) ->
       case dict.has_key(board.nodes, id) {
@@ -758,6 +854,7 @@ pub fn init() -> Model {
       [],
       set.new(),
       set.new(),
+      dict.new(),
       dict.new(),
       dict.new(),
       dict.new(),
@@ -1166,16 +1263,17 @@ fn install(model: Model, id: Int, device: Device) -> Model {
 
 // Charging only uses unused core output and idle capacity on friendly
 // lines. A capacitor cannot recharge a second capacitor.
-fn charging_circuit(model: Model) -> Circuit {
-  let side = active(model)
+fn charging_circuit(plan: Plan, side: Side) -> Circuit {
   let core_id = case side {
     Teal -> 0
     Pink -> 1
   }
-  let net = power.generate(dict.new(), core_id, power.unspent(model.plan.net))
-  use net, l <- list.fold(model.plan.board.links, net)
-  let spare = capacity(model, l) - int.absolute_value(current(model, l))
-  case spare > 0 && owner(model.plan.board, l) == Some(side) {
+  let net = power.generate(dict.new(), core_id, power.unspent(plan.net))
+  use net, l <- list.fold(plan.board.links, net)
+  let spare =
+    usable(plan.board, l, plan.supply.lost)
+    - int.absolute_value(local_current(plan, side, l))
+  case spare > 0 && owner(plan.board, l) == Some(side) {
     True -> power.link(net, l.a, l.b, spare, True)
     False -> net
   }
@@ -1186,35 +1284,168 @@ pub fn feed(board: Board, id: Int) -> Int {
   dict.get(board.feed, id) |> result.unwrap(0)
 }
 
-/// Predicted balances at handoff for the active player's completed
-/// junctions. A newly finished junction first charges on its next turn.
+/// Predicted balances at handoff, including any enemy shield expenditure.
 pub fn next_charge(model: Model) -> Dict(Int, Int) {
-  let side = active(model)
+  case model.plan.transit {
+    Some(t) -> t.balances
+    None -> {
+      let side = active(model)
+      charging(model.plan, side, charging_circuit(model.plan, side)).1
+    }
+  }
+}
+
+fn shield_feed(board: Board, id: Int) -> Int {
+  case dict.get(board.devices, id) {
+    Ok(Shield) -> feed(board, id)
+    _ -> 0
+  }
+}
+
+fn charging(plan: Plan, side: Side, net: Circuit) -> #(Circuit, Dict(Int, Int)) {
+  let board = plan.board
   let loads =
-    dict.keys(model.start.nodes)
+    dict.keys(board.nodes)
     |> list.sort(int.compare)
     |> list.filter_map(fn(id) {
-      case
-        !core(id)
-        && node(model.start, id).owner == side
-        && !pending(model.start, id)
-      {
-        True -> {
-          // Incoming shooter power goes straight into this turn's volley.
-          let b = model.plan.board
-          let incoming = case dict.get(b.devices, id) {
-            Ok(Shield) -> feed(b, id)
-            _ -> 0
-          }
-          Ok(Load(id, storage_limit - stored(model, id) - incoming))
-        }
+      case !core(id) && node(board, id).owner == side && !pending(board, id) {
+        True ->
+          Ok(Load(
+            id,
+            storage_limit - reserve(plan, side, id) - shield_feed(board, id),
+          ))
         False -> Error(Nil)
       }
     })
-  let #(_, unpaid) = split_power(charging_circuit(model), loads)
-  list.fold(unpaid, dict.new(), fn(balances, load) {
-    dict.insert(balances, load.from, storage_limit - load.left)
-  })
+  let #(spare, unpaid) = split_power(net, loads)
+  let balances =
+    list.fold(unpaid, dict.new(), fn(out, load) {
+      dict.insert(out, load.from, storage_limit - load.left)
+    })
+  #(spare, balances)
+}
+
+// Payments at a node use the project's destination, or a negative slot
+// for a device and for surplus charge. Stored energy never enters this list.
+const device_load = -1
+
+const capacitor_load = -2
+
+fn deliveries(plan: Plan, side: Side) -> power.Deliveries {
+  let b = plan.board
+  let net = charging_circuit(plan, side)
+  let #(after, charges) = charging(plan, side, net)
+  let loads =
+    list.map2(plan.orders, b.projects, fn(before, p) {
+      #(#(p.from, p.to), before.left - p.left)
+    })
+    |> dict.from_list
+  let loads =
+    dict.fold(b.feed, loads, fn(out, id, value) {
+      dict.insert(out, #(id, device_load), value)
+    })
+  let loads =
+    dict.fold(charges, loads, fn(out, id, value) {
+      dict.insert(
+        out,
+        #(id, capacitor_load),
+        value - reserve(plan, side, id) - shield_feed(b, id),
+      )
+    })
+  let flows =
+    list.fold(b.links, dict.new(), fn(out, l) {
+      case owner(b, l) == Some(side) {
+        True -> {
+          let surplus =
+            power.capacity(net, l.a, l.b) - power.capacity(after, l.a, l.b)
+          dict.insert(out, #(l.a, l.b), local_current(plan, side, l) + surplus)
+        }
+        False -> out
+      }
+    })
+  power.Deliveries(flows, loads, dict.new())
+}
+
+fn apply_walls(plan: Plan, side: Side) -> Plan {
+  let b = plan.board
+  let guards =
+    dict.values(b.nodes)
+    |> list.filter(fn(g) {
+      g.owner != side
+      && dict.get(b.devices, g.id) == Ok(Shield)
+      && installed(b, g.id)
+      && {
+        storage(b, g.id) > 0 || result.unwrap(dict.get(b.credit, g.id), 0) > 0
+      }
+    })
+    |> list.sort(fn(a, c) {
+      case a.at.x == c.at.x {
+        True -> int.compare(a.id, c.id)
+        False -> int.compare(a.at.x * forward(side), c.at.x * forward(side))
+      }
+    })
+  case guards {
+    [] -> plan
+    _ -> {
+      let initial = Transit(deliveries(plan, side), dict.new(), b.credit)
+      let t =
+        list.fold(guards, initial, fn(t, g) {
+          let edges =
+            list.filter_map(b.links, fn(l) {
+              let edge = #(l.a, l.b)
+              case
+                dict.get(t.deliveries.flows, edge),
+                wall_hit(g, node(b, l.a).at, node(b, l.b).at)
+              {
+                Ok(flow), Some(_) if flow != 0 -> Ok(edge)
+                _, _ -> Error(Nil)
+              }
+            })
+          let budget =
+            storage(b, g.id)
+            * interception
+            + result.unwrap(dict.get(b.credit, g.id), 0)
+          let #(paid, left) = power.absorb(t.deliveries, edges, budget)
+          Transit(
+            paid,
+            dict.insert(t.balances, g.id, left / interception),
+            dict.insert(t.credit, g.id, left % interception),
+          )
+        })
+      case dict.size(t.deliveries.stopped) {
+        0 -> plan
+        _ -> settle(plan, side, t)
+      }
+    }
+  }
+}
+
+fn settle(plan: Plan, side: Side, t: Transit) -> Plan {
+  let paid = fn(id, slot) {
+    dict.get(t.deliveries.loads, #(id, slot)) |> result.unwrap(0)
+  }
+  let projects =
+    list.map(plan.orders, fn(p) {
+      Project(..p, left: p.left - paid(p.from, p.to))
+    })
+  let feed =
+    dict.map_values(plan.board.feed, fn(id, _) { paid(id, device_load) })
+  let board = Board(..plan.board, projects:, feed:)
+  let balances =
+    dict.fold(board.nodes, t.balances, fn(out, id, n) {
+      case n.owner == side && !core(id) && !pending(board, id) {
+        True ->
+          dict.insert(
+            out,
+            id,
+            reserve(plan, side, id)
+              + shield_feed(board, id)
+              + paid(id, capacitor_load),
+          )
+        False -> out
+      }
+    })
+  Plan(..plan, board:, transit: Some(Transit(..t, balances:)))
 }
 
 fn activate(plan: Plan) -> Board {
@@ -1233,39 +1464,67 @@ fn activate(plan: Plan) -> Board {
   )
 }
 
-// Resolve all shots from one board, then apply captures.
-fn nearest_in_range(
-  board: Board,
-  at: Point,
-  range: Int,
-  eligible: fn(Node) -> Bool,
-) -> Option(Node) {
+// Pick the closest eligible node, with stable IDs breaking ties.
+fn closest(board: Board, score: fn(Node) -> Option(Int)) -> Option(Node) {
   let best =
-    dict.fold(board.nodes, None, fn(best: Option(Node), _, n) {
-      let d = distance2(n.at, at)
-      case d <= range * range && eligible(n) {
-        False -> best
-        True ->
-          case best {
-            None -> Some(n)
-            Some(b) ->
-              case
-                d < distance2(b.at, at)
-                || { d == distance2(b.at, at) && n.id < b.id }
-              {
-                True -> Some(n)
-                False -> best
-              }
-          }
+    dict.fold(board.nodes, None, fn(best: Option(#(Int, Node)), _, n) {
+      case score(n), best {
+        None, _ -> best
+        Some(d), Some(#(other, v)) if other < d || other == d && v.id < n.id ->
+          best
+        Some(d), _ -> Some(#(d, n))
       }
     })
-  best
+  option.map(best, fn(pair) { pair.1 })
 }
 
-/// The nearest completed enemy node in the shooter's circle.
-pub fn target(board: Board, n: Node) -> Option(Node) {
-  nearest_in_range(board, n.at, radius(Shooter), fn(v) {
-    v.owner != n.owner && !pending(board, v.id)
+/// Shooters face the opposite edge and fire down a rectangular lane.
+pub fn target(board: Board, gun: Node) -> Option(Node) {
+  closest(board, fn(v) {
+    let dx = forward(gun.owner) * { v.at.x - gun.at.x }
+    case
+      v.owner != gun.owner
+      && dx > 0
+      && dx <= shooter_range
+      && int.absolute_value(v.at.y - gun.at.y) <= half_lane
+      && !pending(board, v.id)
+    {
+      True -> Some(distance2(gun.at, v.at))
+      False -> None
+    }
+  })
+}
+
+/// Ordered barriers touching this segment. Their generators can be hit directly.
+pub fn walls(
+  board: Board,
+  side: Side,
+  a: Point,
+  b: Point,
+) -> List(#(Node, Point)) {
+  dict.values(board.nodes)
+  |> list.filter_map(fn(g) {
+    case
+      g.owner != side
+      && dict.get(board.devices, g.id) == Ok(Shield)
+      && installed(board, g.id),
+      wall_hit(g, a, b)
+    {
+      True, Some(p) -> Ok(#(g, p))
+      _, _ -> Error(Nil)
+    }
+  })
+  |> list.sort(fn(x, y) {
+    let #(first, _) = x
+    let #(second, _) = y
+    case first.at.x == second.at.x {
+      True -> int.compare(first.id, second.id)
+      False ->
+        int.compare(
+          int.absolute_value(first.at.x - a.x),
+          int.absolute_value(second.at.x - a.x),
+        )
+    }
   })
 }
 
@@ -1288,21 +1547,24 @@ fn capture(board: Board, id: Int, side: Side) -> Board {
     charge: dict.delete(board.charge, id),
     damage: dict.delete(board.damage, id),
     feed: dict.delete(board.feed, id),
+    credit: dict.delete(board.credit, id),
   )
 }
 
-fn intercept(b: Board, victim: Node) -> Board {
+fn intercept(b: Board, shooter: Node, victim: Node) -> Board {
   let shield =
-    nearest_in_range(b, victim.at, radius(Shield), fn(g) {
-      g.owner == victim.owner && ready(b, g.id, Shield)
+    walls(b, shooter.owner, shooter.at, victim.at)
+    |> list.find(fn(pair) {
+      let #(g, _) = pair
+      g.id != victim.id && ready(b, g.id, Shield)
     })
   case shield {
-    Some(g) ->
+    Ok(#(g, _)) ->
       Board(
         ..b,
         charge: dict.insert(b.charge, g.id, storage(b, g.id) - block_cost),
       )
-    None ->
+    Error(_) ->
       Board(
         ..b,
         damage: dict.insert(
@@ -1332,7 +1594,7 @@ fn combat(board: Board, side: Side) -> Board {
           let b =
             Board(..b, charge: dict.insert(b.charge, id, total % shot_cost))
           list.fold(list.range(1, total / shot_cost), b, fn(b, _) {
-            intercept(b, v)
+            intercept(b, shooter, v)
           })
         }
         _, _ -> b
@@ -1359,8 +1621,16 @@ pub fn ready(board: Board, id: Int, kind: Device) -> Bool {
 
 fn finish(model: Model) -> Model {
   let ready = activate(model.plan)
+  let credit = case model.plan.transit {
+    Some(t) -> t.credit
+    None -> ready.credit
+  }
   let board =
-    Board(..ready, charge: dict.merge(ready.charge, next_charge(model)))
+    Board(
+      ..ready,
+      charge: dict.merge(ready.charge, next_charge(model)),
+      credit:,
+    )
   let next = combat(board, active(model))
   let turn = case won(next) {
     True -> model.turn

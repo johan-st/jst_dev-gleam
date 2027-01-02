@@ -25,7 +25,7 @@ func (s *State) Bot(side, seed int) (Command, bool) {
 		if path.Rating > 0 && path.Left == 0 && path.Rating < 8 {
 			// Widen a crossed or starved feed before ordering more equipment.
 			check := nets[side]
-			if check.draw(n.ID, 100) == 0 && nets[side].source[side] > 0 {
+			if path.Stopped != 0 && path.Flow == 0 || check.draw(n.ID, 100) == 0 && nets[side].source[side] > 0 {
 				return Command{Action: "build", From: side, To: n.ID}, true
 			}
 		}
@@ -35,7 +35,7 @@ func (s *State) Bot(side, seed int) (Command, bool) {
 		}
 		if n.Device == Shield {
 			guard = true
-			if path.Rating < 2 {
+			if path.Rating < 4 {
 				defense = n
 			}
 			continue
@@ -75,20 +75,20 @@ func (s *State) Bot(side, seed int) (Command, bool) {
 		return order("upgrade", side)
 	}
 	// Spread the firing line around the opponent, without merging occupied points.
-	offsets := []int{0, -125, 125, -222, 222, -65, 65}
+	offsets := []int{0, -95, 95, -74, 74, -35, 35}
 	for i := 0; i < 21; i++ {
 		var x, y int
 		if !guard && i < 6 {
 			x = home.X + dir*125
-			y = home.Y + []int{-120, 120, 0}[(i+seed)%3]
+			y = home.Y + []int{-124, 124, 0}[(i+seed)%3]
 			if i >= 3 {
 				x = home.X - dir*15
 				y = home.Y + []int{-170, 170, 135}[(i+seed)%3]
 			}
 		} else {
-			x = enemy.X - dir*[]int{231, 128, 285}[i/7]
+			x = enemy.X - dir*[]int{334, 221, 380}[i/7]
 			y = enemy.Y + offsets[(i+seed)%len(offsets)]
-			if dist2(*enemy, Node{X: x, Y: y}) > ShooterRange*ShooterRange {
+			if !inLane(&Node{Side: side, X: x, Y: y}, enemy) {
 				continue
 			}
 		}

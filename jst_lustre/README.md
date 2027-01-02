@@ -31,18 +31,27 @@ dismisses it. A device is a permanent upgrade to a completed junction.
 
 | Upgrade | Build cost | Operating cost | Effect |
 | --- | ---: | ---: | --- |
-| Shooter | 3 | 1 per shot | Fires at the nearest completed enemy node within 320 map units |
-| Shield | 2 | 1.25 per block | Intercepts a shot aimed at itself or a friendly node within 200 map units |
+| Shooter | 3 | 1 per shot | Fires at the nearest completed enemy in the orange lane, 400 units forward and 96 to either side |
+| Shield | 2 | 1 per 3 power or 1.25 per shot | Projects a wall 200 units to either side of the generator, across the direction of attack |
 
 - Shoot as soon as the capacitor can pay. A full shooter can fire twice.
-  The closest charged shield intercepts each hit it can afford. An unblocked
+  The first wall along a shot with enough charge blocks it. A generator
+  cannot block shots aimed directly at itself. An unblocked
   hit takes 1 HP. Both sides fire before captures and damage are resolved.
   The moving tracer shows a shot that has already resolved.
+- A shield spends its opening charge on hostile current crossing its wall
+  before blocking shots. One energy stops up to 3 across **all** such lines.
+  For example, two lines sending 2 each deliver 0.5 each against a shield
+  with 1 energy. Excess flows through. Idle and friendly lines cost nothing.
+  Stored energy and work already paid for on the far side are safe.
+- Drag around a wall tip to bypass it or widen the feed to overwhelm it.
+  Orange sparks mark stopped power. Tap the conduit to compare power sent,
+  stopped and delivered per cycle. A dashed wall has no charge or is under construction.
 - Five hits capture a junction and remove its old lines, device, stored charge
   and attached work. The core has 60 HP. Simultaneous core losses are a draw.
   Matches aim for about four minutes and have no deadline.
 - The number and gold ring on each junction show stored energy out of 2.
-  Cores show generation. Labels on working lines show flow / usable capacity
+  Cores show generation. Labels on working lines show delivered flow / usable capacity
   per five-second cycle. Tap a shooter to see the last second of incoming
   energy and the firing rate that supply supports. Select a junction to check available power.
 - Only cores generate power, starting at 4 per cycle. Each level adds 4
@@ -52,7 +61,7 @@ dismisses it. A device is a permanent upgrade to a completed junction.
   costs the length of the route at that rate. There is no range limit on
   construction. New lines carry 1 per cycle. Older lanes keep working
   during upgrades.
-- Each active crossing cancels 1 unit and 1 lane on both sides. Tap the
+- Each active conduit-to-conduit crossing cancels 1 unit and 1 lane on both sides. Tap the
   crossing to switch your line. Reachable builds, installations, shooters with
   targets and recharging shields share the remaining supply equally. A full or
   bottlenecked consumer releases its unused share. Spare generation precharges

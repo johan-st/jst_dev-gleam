@@ -27,12 +27,18 @@ type Node struct {
 	// Last second of incoming capacitor energy in hundredths. A device
 	// can spend each delivery immediately regardless of the displayed rate.
 	Intake [10]int
+	// Unused thirds of a hundredth, carried across interceptions.
+	ZapCredit int
+	// Actual power absorbed by this shield, per cycle like line flow.
+	Absorbed int
 }
 
 // Line carries its original capacity during a widening project.
 type Line struct {
-	A, B, Rating     int
-	Flow             int
+	A, B, Rating int
+	Flow         int
+	// Signed power stopped at enemy barriers, in the same units as Flow.
+	Stopped, StopX   int
 	Off              bool
 	From, Cost, Left int
 	Junction         bool
@@ -41,6 +47,8 @@ type Line struct {
 // Shot records a resolved hit for the renderer. It never schedules damage.
 type Shot struct {
 	Side, From, To, Tick, Count int
+	// World X of the wall that stopped each projectile, zero for a hit.
+	Stops [Storage / ShotCost]int
 }
 
 // State is the complete checkpoint. Slice order is part of the rules.
@@ -150,6 +158,7 @@ func (s *State) Apply(side int, c Command) error {
 			return errors.New("Only a completed supply line can switch.")
 		}
 		l.Off = !l.Off
+		l.Flow, l.Stopped, l.StopX = 0, 0, 0
 		return nil
 	}
 	grids := s.networks(100)
@@ -236,10 +245,21 @@ func (s *State) Step() {
 	}
 	nets := s.networks(100 / Cycle)
 	for i := range s.Lines {
-		s.Lines[i].Flow = 0
+		s.Lines[i].Flow, s.Lines[i].Stopped, s.Lines[i].StopX = 0, 0, 0
 	}
-	for side := 0; side < 2; side++ {
-		s.work(side, &nets[side])
+	// Both teams commit their opening shield reserves before either side
+	// receives power. This prevents a shield from funding its own supply cut.
+	var shields []barrier
+	for i := range s.Nodes {
+		n := &s.Nodes[i]
+		n.Absorbed = 0
+		if n.Device == Shield && n.Build == 0 && (n.Charge > 0 || n.ZapCredit > 0) {
+			shields = append(shields, barrier{n, n.Charge*Interception + n.ZapCredit})
+		}
+	}
+	paid := [2][]payment{s.work(0, &nets[0]), s.work(1, &nets[1])}
+	for side := range 2 {
+		s.interdict(side, shields, paid[side])
 	}
 	for i := range s.Lines {
 		l := &s.Lines[i]

@@ -154,6 +154,7 @@ type Site {
     build: Int,
     damage: Int,
     feed: Int,
+    absorbed: Int,
   )
 }
 
@@ -168,6 +169,7 @@ fn node_decoder() {
   use build <- decode.field("Build", decode.int)
   use damage <- decode.field("Damage", decode.int)
   use intake <- decode.field("Intake", decode.list(decode.int))
+  use absorbed <- decode.field("Absorbed", decode.int)
   decode.success(Site(
     grid.Node(id, seat(side), grid.Point(x, y), level),
     charge,
@@ -175,6 +177,7 @@ fn node_decoder() {
     build,
     damage,
     int.sum(intake),
+    absorbed,
   ))
 }
 
@@ -183,6 +186,7 @@ fn line_decoder() {
   use b <- decode.field("B", decode.int)
   use rating <- decode.field("Rating", decode.int)
   use flow <- decode.field("Flow", decode.int)
+  use stopped <- decode.field("Stopped", decode.int)
   use off <- decode.field("Off", decode.bool)
   use from <- decode.field("From", decode.int)
   use cost <- decode.field("Cost", decode.int)
@@ -197,6 +201,7 @@ fn line_decoder() {
     off,
     flow,
     grid.Project(from, to, cost, left, junction),
+    stopped,
   ))
 }
 
@@ -264,6 +269,8 @@ fn decoder(role: Int) {
     })
   let flows =
     list.map(wires, fn(w) { #(#({ w.0 }.a, { w.0 }.b), w.2) }) |> dict.from_list
+  let stopped =
+    list.map(wires, fn(w) { #(#({ w.0 }.a, { w.0 }.b), w.4) }) |> dict.from_list
   let down =
     [0, 1]
     |> list.filter(fn(i) { value(offline, i) > tick })
@@ -280,11 +287,14 @@ fn decoder(role: Int) {
       installed,
       damage,
       feed,
+      dict.new(),
     )
   let values = dict.from_list(list.zip(ids, available))
   let locked =
     !ready || winner != -1 || role == 2 || value(offline, role) > tick
-  let data = grid.Telemetry(values, flows, locked)
+  let absorbed =
+    list.map(devices, fn(d) { #(d.node.id, d.absorbed) }) |> dict.from_list
+  let data = grid.Telemetry(values, flows, stopped, absorbed, locked)
   let frame =
     Frame(
       tick,

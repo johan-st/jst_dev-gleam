@@ -30,6 +30,7 @@ fn network(nodes: List(grid.Node), links: List(grid.Link)) -> Model {
       dict.new(),
       dict.new(),
       dict.new(),
+      dict.new(),
     )
   grid.Model(..m, start: board, plan: grid.fresh(board, Teal))
 }
@@ -472,26 +473,109 @@ pub fn conduits_only_join_friendly_nodes_test() {
   power.available(grid.circuit(illegal.start, Teal), 1) |> should.equal(0)
 }
 
-pub fn a_shield_blocks_once_and_the_next_hit_can_capture_it_test() {
+pub fn walls_share_one_budget_and_leave_stored_charge_alone_test() {
   let m =
     network(
       [
-        Node(2, Teal, Point(560, 250), 0),
-        Node(3, Teal, Point(560, 470), 0),
+        Node(2, Teal, Point(630, 360), 0),
+        Node(3, Pink, Point(480, 490), 0),
+        Node(4, Teal, Point(630, 280), 0),
+      ],
+      [Link(0, 2, 2), Link(4, 0, 2)],
+    )
+  let b =
+    Board(
+      ..m.start,
+      devices: dict.from_list([#(3, Shield)]),
+      charge: dict.from_list([#(3, 100)]),
+    )
+  let m = grid.Model(..m, start: b, plan: grid.fresh(b, Teal))
+  grid.stopped(m, Link(0, 2, 2)) |> should.equal(150)
+  grid.current(m, Link(4, 0, 2)) |> should.equal(-50)
+  grid.lost_input(m, 4) |> should.equal(150)
+  grid.lost_input(m, 0) |> should.equal(0)
+  grid.absorbed(m, 3) |> should.equal(300)
+  let after = update(m, EndTurn)
+  grid.stored(after, 2) |> should.equal(50)
+  grid.stored(after, 4) |> should.equal(50)
+  grid.stored(after, 3) |> should.equal(0)
+
+  let b =
+    Board(
+      ..b,
+      links: [Link(0, 2, 4)],
+      devices: dict.insert(b.devices, 2, Shooter),
+      charge: dict.insert(b.charge, 2, 100),
+    )
+  let m = grid.Model(..m, start: b, plan: grid.fresh(b, Teal))
+  grid.stopped(m, Link(0, 2, 4)) |> should.equal(300)
+  grid.feed(m.plan.board, 2) |> should.equal(100)
+  let after = update(m, EndTurn)
+  grid.health(after.start, 1) |> should.equal(58)
+  grid.stored(after, 3) |> should.equal(0)
+}
+
+pub fn a_cut_supply_only_loses_new_work_and_undo_restores_the_preview_test() {
+  let m =
+    network(
+      [Node(2, Teal, Point(630, 360), 0), Node(3, Pink, Point(480, 520), 0)],
+      [Link(0, 2, 2)],
+    )
+  let b =
+    Board(
+      ..m.start,
+      devices: dict.from_list([#(3, Shield)]),
+      charge: dict.from_list([#(3, 100)]),
+    )
+  let m = grid.Model(..m, start: b, plan: grid.fresh(b, Teal))
+  let work = m |> update(Pick(2)) |> update(Install(Shooter))
+  let assert [p] = work.plan.board.projects
+  grid.assigned(work, p) |> should.equal(0)
+  update(work, Undo).plan |> should.equal(m.plan)
+  let after = update(work, EndTurn)
+  grid.stored(after, 3) |> should.equal(33)
+  dict.get(after.start.credit, 3) |> should.equal(Ok(1))
+}
+
+pub fn a_shield_generator_can_be_hit_directly_test() {
+  let m =
+    network(
+      [Node(2, Teal, Point(560, 360), 0), Node(3, Pink, Point(740, 360), 0)],
+      [Link(0, 2, 1)],
+    )
+  let b =
+    Board(
+      ..m.start,
+      devices: dict.from_list([#(2, Shooter), #(3, Shield)]),
+      charge: dict.from_list([#(3, 200)]),
+    )
+  let m = grid.Model(..m, start: b, plan: grid.fresh(b, Teal))
+  let after = update(m, EndTurn)
+  grid.health(after.start, 3) |> should.equal(4)
+  grid.stored(after, 3) |> should.equal(200)
+}
+
+pub fn a_wall_blocks_one_shot_before_the_next_hits_its_target_test() {
+  let m =
+    network(
+      [
+        Node(2, Teal, Point(560, 280), 0),
+        Node(3, Teal, Point(560, 440), 0),
         Node(4, Pink, Point(740, 360), 0),
+        Node(5, Pink, Point(710, 540), 0),
       ],
       [Link(0, 2, 1), Link(0, 3, 1), Link(1, 4, 1)],
     )
   let b =
     Board(
       ..m.start,
-      devices: dict.from_list([#(2, Shooter), #(3, Shooter), #(4, Shield)]),
-      charge: dict.from_list([#(4, 200)]),
+      devices: dict.from_list([#(2, Shooter), #(3, Shooter), #(5, Shield)]),
+      charge: dict.from_list([#(5, 200)]),
       damage: dict.from_list([#(4, 3)]),
     )
   let m = grid.Model(..m, start: b, plan: grid.fresh(b, Teal))
   let after = update(m, EndTurn)
-  grid.stored(after, 4) |> should.equal(75)
+  grid.stored(after, 5) |> should.equal(75)
   grid.health(after.start, 4) |> should.equal(1)
   let lost = next(after)
   grid.node(lost.start, 4).owner |> should.equal(Teal)

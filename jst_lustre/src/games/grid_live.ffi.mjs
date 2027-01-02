@@ -188,11 +188,18 @@ function paint(c, now) {
             const t = 1 - line.Left / line.Cost;
             dot(a, b, line.From === line.A ? t : 1 - t, 6, "#ffbf6a", 8);
           }
-          if (!line.Flow || line.Off) continue;
+          if ((!line.Flow && !line.Stopped) || line.Off) continue;
+          const stop = line.Stopped ? (line.StopX - a.X) / (b.X - a.X) : null;
+          if (stop !== null) {
+            dot(a, b, stop, 10, "#f59e0b", 12);
+            dot(a, b, stop, 5, "#fef3c7", 3);
+          }
           const count = Math.max(1, Math.floor(Math.hypot(a.X - b.X, a.Y - b.Y) / 88));
           for (let i = 0; i < count; i++) {
             let t = ((i + tick / 9) % count) / count;
-            dot(a, b, line.Flow < 0 ? 1 - t : t, 4, colors[a.Side], 5);
+            if ((line.Flow || line.Stopped) < 0) t = 1 - t;
+            if (!line.Flow && (line.Stopped < 0 ? t < stop : t > stop)) continue;
+            dot(a, b, t, 4, colors[a.Side], 5);
           }
         }
       // A shield can itself take damage between blocks. Show the latest event.
@@ -219,12 +226,17 @@ function paint(c, now) {
           b = nodes.get(p.To);
         if (!a || !b) return;
         // The server has already applied this volley. Only the tracer moves.
-        const t = reduced ? 1 : Math.min(1, (tick - p.Tick) / 4);
-        if (!reduced)
-          for (let i = 8; i > 0; i--)
-            dot(a, b, Math.max(0, t - i * 0.012), 12 - i, colors[side], 8);
-        dot(a, b, t, p.Count > 1 ? 19 : 14, colors[side], 14);
-        dot(a, b, t, 7, "#fff", 2);
+        const phase = reduced ? 1 : Math.min(1, (tick - p.Tick) / 4);
+        for (let j = 0; j < p.Count; j++) {
+          const wall = p.Stops?.[j];
+          const end = wall ? (wall - a.X) / (b.X - a.X) : 1;
+          const t = Math.min(end, phase);
+          if (!reduced)
+            for (let i = 8; i > 0; i--)
+              dot(a, b, Math.max(0, t - i * 0.012), 12 - i, colors[side], 8);
+          dot(a, b, t, 14, wall && t === end ? "#ffbf6a" : colors[side], 14);
+          dot(a, b, t, 7, "#fff", 2);
+        }
       });
     }
   }

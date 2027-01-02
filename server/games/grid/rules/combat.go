@@ -8,31 +8,52 @@ const (
 	ShieldCost   = 200
 	ShotCost     = 100
 	BlockCost    = 125
-	ShooterRange = 320
+	ShooterRange = 400
+	HalfLane     = 96
+	Interception = 3
 	ShieldRange  = 200
 	CoreHP       = 60
 	JunctionHP   = 5
 )
 
-// A completed device keeps its own charge even when its core goes offline.
-func (s *State) target(n *Node) *Node {
-	return s.nearest(n, ShooterRange, func(other *Node) bool {
-		return other.Side != n.Side && !s.pending(other.ID)
-	})
+// The forward axis is fixed in world coordinates, independent of the screen.
+func inLane(gun, target *Node) bool {
+	dx, dy := target.X-gun.X, target.Y-gun.Y
+	if gun.Side == 1 {
+		dx = -dx
+	}
+	return dx > 0 && dx <= ShooterRange && dy >= -HalfLane && dy <= HalfLane
 }
 
-// Ties use the oldest node. An installation cannot use a remote capacitor
-// directly. It must recharge its own over the supply network.
-func (s *State) nearest(center *Node, radius int, eligible func(*Node) bool) *Node {
+// Ties use the oldest node.
+func (s *State) target(gun *Node) *Node {
 	var result *Node
-	best := radius*radius + 1
 	for i := range s.Nodes {
 		n := &s.Nodes[i]
-		if d := dist2(*center, *n); d < best && eligible(n) {
-			best, result = d, n
+		if n.Side == gun.Side || !inLane(gun, n) || s.pending(n.ID) {
+			continue
+		}
+		if result == nil || dist2(*n, *gun) < dist2(*result, *gun) {
+			result = n
 		}
 	}
 	return result
+}
+
+// The first powered wall along the shot intercepts it. A direct hit on
+// the generator itself can only be stopped by another wall in front.
+func (s *State) guard(gun, target *Node) *Node {
+	var first *Node
+	for i := range s.Nodes {
+		g := &s.Nodes[i]
+		if g.Side != target.Side || g.ID == target.ID || g.Device != Shield || g.Build != 0 || g.Charge < BlockCost || !crossesWall(g, gun, target) {
+			continue
+		}
+		if first == nil || (g.X-first.X)*(target.X-gun.X) < 0 {
+			first = g
+		}
+	}
+	return first
 }
 
 func (s *State) combat() {
@@ -57,18 +78,18 @@ func (s *State) combat() {
 		}
 		count := n.Charge / ShotCost
 		n.Charge -= count * ShotCost
-		s.Shots = append(s.Shots, Shot{n.Side, n.ID, target.ID, s.Tick, count})
-		for range count {
-			guard := s.nearest(target, ShieldRange, func(g *Node) bool {
-				return g.Side == target.Side && g.Device == Shield && g.Build == 0 && g.Charge >= BlockCost
-			})
+		volley := Shot{Side: n.Side, From: n.ID, To: target.ID, Tick: s.Tick, Count: count}
+		for j := range count {
+			guard := s.guard(n, target)
 			if guard == nil {
 				damage[target.ID]++
 			} else {
 				guard.Charge -= BlockCost
 				guard.BlockAt = s.Tick
+				volley.Stops[j] = guard.X
 			}
 		}
+		s.Shots = append(s.Shots, volley)
 	}
 	// Both sides fire from the same board, including shooters lost this tick.
 	for id, hits := range damage {

@@ -222,13 +222,13 @@ func (v *Node) receive(tick, amount int) {
 	v.Charge += amount
 }
 
-func (s *State) work(side int, n *network) {
+func (s *State) work(side int, n *network) []payment {
 	online := s.Offline[side] <= s.Tick
 	var jobs []load
-	var balances []*int
+	var paid []payment
 	add := func(id int, balance *int) {
 		jobs = append(jobs, load{id, *balance})
-		balances = append(balances, balance)
+		paid = append(paid, payment{id, balance, 0})
 	}
 	if online {
 		for i := range s.Lines {
@@ -263,17 +263,18 @@ func (s *State) work(side int, n *network) {
 		n.addCharge(s, side)
 		n.share(jobs, s.Tick)
 		n.saveCharge(s, side)
-		for i, balance := range balances {
-			*balance = jobs[i].left
+		for i, bill := range paid {
+			paid[i].amount = *bill.left - jobs[i].left
+			*bill.left = jobs[i].left
 		}
-		for _, job := range jobs[len(balances):] {
+		for _, job := range jobs[len(paid):] {
 			v := s.node(job.id)
 			v.receive(s.Tick, Storage-job.left-v.Charge)
 		}
 	}
 	s.recordFlow(n)
 	if n.source[side] == 0 {
-		return
+		return paid
 	}
 	// Freeze working flows. Only unused friendly capacity and core current
 	// can fill capacitors. New junctions are still pending during this step.
@@ -284,7 +285,7 @@ func (s *State) work(side int, n *network) {
 		}
 	}
 	if len(charges) == 0 {
-		return
+		return paid
 	}
 	for _, l := range s.Lines {
 		a, b := l.A, l.B
@@ -301,6 +302,7 @@ func (s *State) work(side int, n *network) {
 		v := s.node(job.id)
 		v.receive(s.Tick, Storage-job.left-v.Charge)
 	}
+	return paid
 }
 
 // Snapshot includes power deliverable at each node in one cycle.

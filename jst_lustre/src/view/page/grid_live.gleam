@@ -111,8 +111,8 @@ fn instructions(m: Model) {
             "Pull from your core to open ground. A junction costs 1 plus 0.01 per unit of line. Retrace a line to double capacity.",
             "Your core generates 4 every 5 seconds. Line labels show flow / capacity over 5 seconds. Crossings cost both sides 1 power and 1 lane.",
             "Construction, active shooters and shields share power. Extra energy fills junctions. Their numbers and gold rings show charge out of 2.",
-            "Tap a junction to upgrade it. A shooter costs 3 and fires at the nearest enemy within 320 for 1 energy per shot.",
-            "A shield costs 2 and spends 1.25 per block within 200. Devices act as soon as they have enough charge.",
+            "Shooters cost 3. Each shot costs 1 and hits the nearest enemy in the orange lane ahead.",
+            "Shields cost 2. A wall spends 1 to stop 3 enemy power across all crossing lines or 1.25 per shot. Aim at the generator to bypass its wall.",
             "Tap your core to upgrade. Each level needs another connected junction. Generation and construction stop for 8 seconds. Stored energy keeps devices working.",
             "Five hits capture a junction and cut its lines. Cores have 60 HP. Simultaneous core losses are a draw.",
           ],
@@ -321,7 +321,7 @@ fn help(m: Model) {
         "Drag to build. Retrace to double capacity. Lines show flow / capacity. Rings show charge out of 2.",
       ),
       ui.help_text(
-        "Tap a junction. Shooters cost 3 and spend 1 per shot within 320. Shields cost 2 and spend 1.25 per block within 200.",
+        "Shooters cost 3 and fire forward for 1 per shot. Shields cost 2. Their walls spend 1 to stop 3 enemy power or 1.25 to block a shot. Hit the generator directly.",
       ),
       ui.help_text(
         "Devices share power with builds. Core upgrades stop generation for "

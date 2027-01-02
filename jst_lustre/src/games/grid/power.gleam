@@ -190,3 +190,89 @@ pub fn intercept(
     }
   }
 }
+
+/// Signed line flows and the payments they actually delivered. Each load
+/// is identified by its receiving node and a destination or device slot.
+pub type Deliveries {
+  Deliveries(
+    flows: Dict(#(Int, Int), Int),
+    loads: Dict(#(Int, Int), Int),
+    stopped: Dict(#(Int, Int), Int),
+  )
+}
+
+// Trace a unit of current downstream to this turn's work. Backtrack if
+// a branch ends in a cycle or its payments have already been intercepted.
+fn withhold(
+  d: Deliveries,
+  edge: #(Int, Int),
+  seen: Set(Int),
+) -> Result(Deliveries, Nil) {
+  let flow = dict.get(d.flows, edge) |> result.unwrap(0)
+  let #(from, to, step) = case flow > 0 {
+    True -> #(edge.0, edge.1, 1)
+    False -> #(edge.1, edge.0, -1)
+  }
+  case flow == 0 || set.contains(seen, to) {
+    True -> Error(Nil)
+    False -> {
+      let next = Deliveries(..d, flows: dict.insert(d.flows, edge, flow - step))
+      let payment =
+        dict.to_list(d.loads)
+        |> list.find(fn(entry) { entry.0.0 == to && entry.1 > 0 })
+      case payment {
+        Ok(#(key, amt)) ->
+          Ok(Deliveries(..next, loads: dict.insert(d.loads, key, amt - 1)))
+        Error(_) -> {
+          let seen = set.insert(seen, from)
+          dict.to_list(d.flows)
+          |> list.find_map(fn(entry) {
+            let #(#(a, b), v) = entry
+            case { a == to && v > 0 } || { b == to && v < 0 } {
+              True -> withhold(next, entry.0, seen)
+              False -> Error(Nil)
+            }
+          })
+        }
+      }
+    }
+  }
+}
+
+/// Spend a single wall budget evenly on intersecting lines. Empty branches
+/// leave the rest of their share for lines which still carry power.
+pub fn absorb(
+  d: Deliveries,
+  edges: List(#(Int, Int)),
+  budget: Int,
+) -> #(Deliveries, Int) {
+  let #(next, left) =
+    list.fold(edges, #(d, budget), fn(acc, edge) {
+      let #(d, remaining) = acc
+      case remaining == 0 {
+        True -> acc
+        False ->
+          case withhold(d, edge, set.new()) {
+            Error(_) -> acc
+            Ok(next) -> {
+              let amount = dict.get(d.stopped, edge) |> result.unwrap(0)
+              let sign = case dict.get(d.flows, edge) {
+                Ok(v) if v < 0 -> -1
+                _ -> 1
+              }
+              #(
+                Deliveries(
+                  ..next,
+                  stopped: dict.insert(d.stopped, edge, amount + sign),
+                ),
+                remaining - 1,
+              )
+            }
+          }
+      }
+    })
+  case left > 0 && left < budget {
+    True -> absorb(next, edges, left)
+    False -> #(next, left)
+  }
+}

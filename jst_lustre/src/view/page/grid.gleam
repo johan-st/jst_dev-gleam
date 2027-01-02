@@ -185,44 +185,110 @@ fn device_name(kind: grid.Device) -> String {
   }
 }
 
-fn range_ring(n: grid.Node, kind: grid.Device, active: Bool) {
-  svg.circle([
-    attr("cx", num(n.at.x)),
-    attr("cy", num(n.at.y)),
-    attr("r", num(grid.radius(kind))),
-    attr("stroke-width", "3"),
-    attr("stroke-dasharray", case active {
-      True -> "none"
-      False -> "8 9"
-    }),
-    attr("fill-opacity", case active {
-      True -> ".07"
-      False -> ".025"
-    }),
-    attr("stroke-opacity", case active {
-      True -> ".65"
-      False -> ".45"
-    }),
-    a.class(case kind {
-      grid.Shield -> "stroke-teal-300 fill-teal-300"
-      grid.Shooter -> "stroke-orange-300 fill-orange-300"
-    }),
+fn lane(n: grid.Node, selected: Bool) {
+  let dir = grid.forward(n.owner)
+  let end = n.at.x + dir * grid.shooter_range
+  let corner = Point(n.at.x, n.at.y - grid.half_lane)
+  let tip = n.at.x + dir * 73
+  svg.g([a.class("stroke-orange-300"), attr("stroke-width", "3")], [
+    svg.path([
+      attr(
+        "d",
+        path(corner, Point(end, corner.y))
+          <> "v"
+          <> num(grid.half_lane * 2)
+          <> "H"
+          <> num(n.at.x)
+          <> "Z",
+      ),
+      a.class("fill-orange-300"),
+      attr("stroke-dasharray", "10 9"),
+      attr("stroke-opacity", case selected {
+        True -> ".8"
+        False -> ".26"
+      }),
+      attr("fill-opacity", case selected {
+        True -> ".09"
+        False -> ".025"
+      }),
+    ]),
+    svg.path([
+      attr(
+        "d",
+        path(Point(tip - dir * 14, n.at.y - 15), Point(tip, n.at.y))
+          <> "l"
+          <> num(-14 * dir)
+          <> " 15",
+      ),
+      attr("fill", "none"),
+      attr("stroke-width", "6"),
+      attr("stroke-linecap", "round"),
+    ]),
   ])
+}
+
+fn wall(n: grid.Node, charged: Bool) {
+  let top = int.max(0, n.at.y - grid.wall_span)
+  let bottom = int.min(grid.height, n.at.y + grid.wall_span)
+  let line = path(Point(n.at.x, top), Point(n.at.x, bottom))
+  svg.g(
+    [
+      a.class(ink(n.owner)),
+      attr("stroke", "currentColor"),
+      attr("stroke-linecap", "round"),
+    ],
+    [
+      svg.path([
+        attr("d", line),
+        attr("stroke-width", "26"),
+        attr("opacity", case charged {
+          True -> ".16"
+          False -> ".06"
+        }),
+      ]),
+      svg.path([
+        attr(
+          "d",
+          line
+            <> "M"
+            <> num(n.at.x - 10)
+            <> " "
+            <> num(top)
+            <> "h20M"
+            <> num(n.at.x - 10)
+            <> " "
+            <> num(bottom)
+            <> "h20",
+        ),
+        attr("stroke-width", "6"),
+        attr("fill", "none"),
+        attr("stroke-dasharray", case charged {
+          True -> "none"
+          False -> "9 10"
+        }),
+        attr("opacity", case charged {
+          True -> ".95"
+          False -> ".52"
+        }),
+      ]),
+    ],
+  )
 }
 
 fn zones(m: Model, n: grid.Node) {
   let b = m.plan.board
   let selected = m.selected == grid.Focus(n.id)
   case dict.get(b.devices, n.id), selected {
-    Ok(kind), _ if kind == grid.Shield || selected -> [
-      range_ring(n, kind, grid.ready(b, n.id, kind)),
+    Ok(grid.Shooter), _ -> [lane(n, selected)]
+    Ok(grid.Shield), _ -> [
+      wall(
+        n,
+        grid.stored(m, n.id) > 0 && grid.project(b, n.id, n.id) == Error(Nil),
+      ),
     ]
     Error(_), True ->
       case grid.online(m, n.id) && !grid.core(n.id) {
-        True -> [
-          range_ring(n, grid.Shooter, False),
-          range_ring(n, grid.Shield, False),
-        ]
+        True -> [lane(n, True), wall(n, False)]
         False -> []
       }
     _, _ -> []
@@ -296,10 +362,12 @@ fn traces(model: Model, route: Option(grid.Delivery)) -> List(Trace) {
   let at = fn(p) {
     Point(a.x + { b.x - a.x } * p / 100, a.y + { b.y - a.y } * p / 100)
   }
+  let barriers = grid.walls(board, grid.node(board, l.a).owner, a, b)
   let options = list.map([50, 35, 65, 25, 75, 15, 85, 10, 90], at)
   let clear =
     list.find(options, fn(p) {
       !list.any(nodes, fn(n) { grid.distance2(p, n.at) < 52 * 52 })
+      && !list.any(barriers, fn(hit) { grid.distance2(p, hit.1) < 55 * 55 })
       && !list.any(crosses, fn(c) { grid.distance2(p, c.at) < 60 * 60 })
       && !list.any(placed, fn(t: Trace) {
         grid.distance2(p, t.center) < 52 * 52
@@ -323,9 +391,10 @@ fn wire(model: Model, trace: Trace) -> Element(Msg) {
   let b = grid.node(board, l.b)
   let cap = grid.capacity(model, l)
   let flow = grid.current(model, l)
-  let motion = case trace.projected {
-    0 -> flow
-    _ -> trace.projected
+  let cut = grid.stopped(model, l) > 0
+  let motion = case trace.projected, cut {
+    0, _ | _, True -> flow
+    _, _ -> trace.projected
   }
   let d = case motion < 0 {
     True -> path(b.at, a.at)
@@ -334,7 +403,7 @@ fn wire(model: Model, trace: Trace) -> Element(Msg) {
   let selected = model.selected == grid.Wire(l.a, l.b)
   let color = case
     selected,
-    trace.limited,
+    trace.limited || cut,
     a.owner == b.owner,
     grid.paused(board, l)
   {
@@ -406,6 +475,28 @@ fn preview(model: Model, p: Point) -> Result(grid.Proposal, String) {
   grid.preview(model, source, p)
 }
 
+fn warning(at: Point) {
+  svg.g(
+    [attr("transform", "translate(" <> num(at.x) <> " " <> num(at.y) <> ")")],
+    [
+      svg.path([
+        attr("d", "M0 -21L21 0L0 21L-21 0Z"),
+        a.class("fill-zinc-950 stroke-orange-300"),
+        attr("stroke-width", "3"),
+      ]),
+      svg.path([
+        attr("d", "M3 -14L-9 2H-1L-4 14L9 -2H1Z"),
+        a.class("fill-orange-300"),
+      ]),
+    ],
+  )
+}
+
+fn hazards(m: Model, q: grid.Proposal) {
+  let b = m.plan.board
+  grid.walls(b, grid.active(m), grid.node(b, q.from).at, q.at)
+}
+
 fn pointer_line(model: Model) -> Element(Msg) {
   case model.selected {
     grid.Aim(p) | grid.Pulling(_, p) ->
@@ -413,12 +504,13 @@ fn pointer_line(model: Model) -> Element(Msg) {
         Ok(q) ->
           svg.g([], [
             svg.path([
-              attr("d", path(grid.node(model.start, q.from).at, q.at)),
+              attr("d", path(grid.node(model.plan.board, q.from).at, q.at)),
               attr("stroke-dasharray", "10 8"),
               attr("stroke-width", "4"),
               attr("stroke", "currentColor"),
               a.class(ink(grid.active(model))),
             ]),
+            svg.g([], list.map(hazards(model, q), fn(hit) { warning(hit.1) })),
             ..list.map(grid.crossings_ahead(model, q), fn(at) {
               svg.g(
                 [
@@ -473,6 +565,21 @@ fn sketch(model: Model, lines: List(Trace)) -> Element(Msg) {
       ..list.flatten([
         list.flat_map(dict.values(board.nodes), zones(model, _)),
         list.map(lines, wire(model, _)),
+        list.flat_map(lines, fn(t) {
+          let l = t.link
+          case
+            grid.stopped(model, l) > 0
+            && { model.live == None || model.selected == grid.Wire(l.a, l.b) }
+          {
+            True -> {
+              let a = grid.node(board, l.a)
+              let b = grid.node(board, l.b)
+              grid.walls(board, a.owner, a.at, b.at)
+              |> list.map(fn(hit) { warning(hit.1) })
+            }
+            False -> []
+          }
+        }),
         [pointer_line(model)],
       ])
     ],
@@ -534,7 +641,13 @@ fn terminal(
     }
     <> case building {
       True -> ""
-      False -> " · " <> energy(local) <> " available here"
+      False ->
+        " · "
+        <> energy(local)
+        <> case grid.lost_input(model, n.id) > 0 {
+          True -> " before shield losses"
+          False -> " available here"
+        }
     }
     <> case grid.core(n.id) || building {
       True -> ""
@@ -625,6 +738,7 @@ fn rating(model: Model, trace: Trace, locked: Bool) -> Element(Msg) {
     Error(_), False -> flow
     _, _ -> mark
   }
+  let stopped = grid.stopped(model, l)
   let label =
     "Conduit "
     <> num(l.a + 1)
@@ -635,9 +749,13 @@ fn rating(model: Model, trace: Trace, locked: Bool) -> Element(Msg) {
     <> suffix
     <> " · flow "
     <> flow
+    <> case stopped {
+      0 -> ""
+      _ -> " · shield stopped " <> energy(stopped)
+    }
   let color = case
     grid.owner(board, l),
-    trace.limited || cap != l.rating * grid.unit
+    stopped > 0 || trace.limited || cap != l.rating * grid.unit
   {
     _, True -> "text-orange-300"
     Some(side), _ -> ink(side)
@@ -705,9 +823,13 @@ fn crossing(
 }
 
 fn estimate(model: Model, q: grid.Proposal) -> String {
-  case model.live {
-    None -> duration(grid.turns(model, q))
-    Some(_) -> energy(grid.build_power(model, q.from)) <> " available"
+  case grid.lost_input(model, q.from) > 0 {
+    True -> "Shield on feed"
+    False ->
+      case model.live {
+        None -> duration(grid.turns(model, q))
+        Some(_) -> energy(grid.build_power(model, q.from)) <> " available"
+      }
   }
 }
 
@@ -1087,6 +1209,7 @@ pub fn feature() -> ui.GameCard(Msg) {
       dict.from_list([#(3, grid.Shooter), #(4, grid.Shield)]),
       dict.new(),
       dict.new(),
+      dict.new(),
     )
   let demo = grid.Model(..start, start: board, plan: grid.fresh(board, Teal))
   ui.GameCard(
@@ -1103,14 +1226,29 @@ pub fn feature() -> ui.GameCard(Msg) {
 
 fn progress_label(model: Model, p: grid.Project) {
   let base = num(grid.progress(p)) <> "% · " <> energy(p.left) <> " left"
+  let loss = grid.lost_input(model, p.from)
   case
+    loss,
     model.live,
     grid.node(model.plan.board, p.from).owner == grid.active(model),
     grid.assigned(model, p)
   {
-    None, True, amount if amount > 0 ->
+    amount, _, _, _ if amount > 0 ->
+      base <> "\n" <> stopped_label(model, amount)
+    _, None, True, amount if amount > 0 ->
       base <> " · " <> energy(amount) <> " assigned this turn."
-    _, _, _ -> base
+    _, _, _, _ -> base
+  }
+}
+
+fn stopped_label(m: Model, amount: Int) {
+  "Shield stopped " <> energy(amount) <> cycle_label(m)
+}
+
+fn cycle_label(m: Model) {
+  case m.live {
+    None -> " this turn"
+    Some(_) -> " / 5s"
   }
 }
 
@@ -1119,7 +1257,11 @@ fn describe(m: Model, id: Int) -> String {
   let n = grid.node(b, id)
   let supply = energy(grid.available(m, id))
   let health = num(grid.health(b, id)) <> " HP"
-  let local = supply <> " power · " <> energy(grid.stored(m, id)) <> "/2 stored"
+  let loss = grid.lost_input(m, id)
+  let local = case loss {
+    0 -> supply <> " power · " <> energy(grid.stored(m, id)) <> "/2 stored"
+    _ -> stopped_label(m, loss)
+  }
   let own = n.owner == grid.active(m)
   case
     list.find(b.projects, fn(p) { p.junction && p.to == id }),
@@ -1151,12 +1293,24 @@ fn describe(m: Model, id: Int) -> String {
         Ok(p) -> device_name(kind) <> " · " <> progress_label(m, p)
         Error(_) -> {
           let rate = grid.feed(b, id)
+          let blocked = case kind {
+            grid.Shooter -> 0
+            grid.Shield -> grid.absorbed(m, id)
+          }
           let status = case grid.ready(b, id, kind) {
+            _ if blocked > 0 -> "active"
             True -> "ready"
             False if rate > 0 -> "charging"
-            False -> "no supply"
+            False ->
+              case kind == grid.Shield && grid.stored(m, id) > 0 {
+                True -> "on reserve"
+                False -> "no supply"
+              }
           }
           let detail = case m.live, kind {
+            _, grid.Shield if blocked > 0 ->
+              "Stopped " <> energy(blocked) <> cycle_label(m) <> " · 3 for 1"
+            _, grid.Shooter if loss > 0 && rate == 0 -> stopped_label(m, loss)
             Some(_), grid.Shooter -> {
               let per_second = energy(rate / 5)
               let shots = case grid.target(b, n) {
@@ -1165,7 +1319,8 @@ fn describe(m: Model, id: Int) -> String {
               }
               per_second <> " energy/s · " <> shots
             }
-            Some(_), grid.Shield -> energy(rate / 5) <> " energy/s · 1.25/block"
+            Some(_), grid.Shield -> energy(rate / 5) <> " energy/s · 1 stops 3"
+            None, grid.Shield -> "Stops 3 per 1 · 1.25 per shot"
             None, _ -> energy(rate) <> " this turn"
           }
           device_name(kind)
@@ -1195,15 +1350,28 @@ pub fn hint(m: Model) -> String {
       case grid.line(b, a, z), grid.project(b, a, z) {
         _, Ok(p) -> "Conduit · " <> progress_label(m, p)
         Ok(l), _ -> {
-          let flow = energy(int.absolute_value(grid.current(m, l)))
-          "Flow "
-          <> flow
-          <> " / "
-          <> energy(grid.capacity(m, l))
-          <> " · "
-          <> case grid.redraw(m, a, z) {
-            Ok(q) -> "Widen for " <> energy(q.cost)
-            _ -> "Capacity " <> num(l.rating)
+          let flow = int.absolute_value(grid.current(m, l))
+          let cut = grid.stopped(m, l)
+          case cut {
+            0 ->
+              "Flow "
+              <> energy(flow)
+              <> " / "
+              <> energy(grid.capacity(m, l))
+              <> " · "
+              <> case grid.redraw(m, a, z) {
+                Ok(q) -> "Widen for " <> energy(q.cost)
+                _ -> "Capacity " <> num(l.rating)
+              }
+            _ ->
+              "Sent "
+              <> energy(flow + cut)
+              <> " · Shield stopped "
+              <> energy(cut)
+              <> "\nDelivered "
+              <> energy(flow)
+              <> " / "
+              <> energy(grid.capacity(m, l))
           }
         }
         _, _ -> ""
@@ -1229,7 +1397,10 @@ pub fn hint(m: Model) -> String {
           <> " · "
           <> energy(q.cost)
           <> " energy · "
-          <> estimate(m, q)
+          <> case hazards(m, q) {
+            [] -> estimate(m, q)
+            _ -> "Enemy wall"
+          }
           <> caution
         }
         Error(reason) -> reason
