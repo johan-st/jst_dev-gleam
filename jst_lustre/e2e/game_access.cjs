@@ -1315,6 +1315,16 @@ async function gridPrivate(browser, host) {
     await guest.mouse.move(core.x + core.width / 2, core.y + core.height / 2);
     await guest.mouse.down();
     await guest.mouse.move(field.x + field.width * 0.37, field.y + field.height / 2, { steps: 8 });
+    // A snapshot that adds an enemy node must not reassign the button
+    // currently holding Pink's pointer capture.
+    await guest.locator(".grid-ghost").waitFor();
+    const hostField = await host.locator("#grid-field").boundingBox();
+    const teal = await host.getByRole("button", { name: /^Teal core 1/ }).boundingBox();
+    await host.mouse.move(teal.x + teal.width / 2, teal.y + teal.height / 2);
+    await host.mouse.down();
+    await host.mouse.move(hostField.x + hostField.width / 2, hostField.y + hostField.height * 0.65, { steps: 6 });
+    await host.mouse.up();
+    await guest.getByRole("button", { name: /^Teal junction/ }).waitFor();
     await guest.mouse.up();
     const pink = page => page.getByRole("button", { name: /^Pink junction/ }).first();
     await Promise.all([host, spectator, guest].map(page => pink(page).waitFor()));

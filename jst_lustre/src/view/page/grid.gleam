@@ -993,8 +993,15 @@ pub fn field(model: Model, mini: Bool) -> Element(Msg) {
         }),
       )
   }
+  // Keep the captured button in place while the opponent builds. Dictionary
+  // iteration can reorder existing nodes when a snapshot adds a junction.
   let nodes =
-    dict.values(board.nodes) |> list.map(terminal(model, _, mini, locked))
+    element.keyed(
+      h.div([a.class("contents")], _),
+      dict.values(board.nodes)
+        |> list.sort(fn(left, right) { int.compare(left.id, right.id) })
+        |> list.map(fn(n) { #(num(n.id), terminal(model, n, mini, locked)) }),
+    )
   let background = case mini || locked {
     True -> element.none()
     False ->
@@ -1035,16 +1042,13 @@ pub fn field(model: Model, mini: Bool) -> Element(Msg) {
             ])
           None -> element.none()
         },
-        ..list.flatten([
-          nodes,
-          tools,
-          [
-            ghost(model),
-            case mini || locked {
-              True -> element.none()
-              False -> radial(model, lines)
-            },
-          ],
+        nodes,
+        ..list.append(tools, [
+          ghost(model),
+          case mini || locked {
+            True -> element.none()
+            False -> radial(model, lines)
+          },
         ])
       ],
     )
