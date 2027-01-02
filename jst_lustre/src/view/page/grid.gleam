@@ -71,8 +71,8 @@ fn position(p: Point) -> Attribute(msg) {
 }
 
 /// Round and octagonal terminals distinguish the players. A double
-/// outline marks the original generator. The selected layer determines the number.
-pub fn piece(side: Side, level: String, core: Bool) -> Element(msg) {
+/// outline marks the core. The gold arc is the fraction of a full capacitor.
+pub fn piece(side: Side, level: String, core: Bool, charge: Int) -> Element(msg) {
   let chars = string.length(level)
   let shape = case side {
     Teal -> "M50 14a36 36 0 1 1 0 72a36 36 0 1 1 0-72Z"
@@ -110,6 +110,25 @@ pub fn piece(side: Side, level: String, core: Bool) -> Element(msg) {
           _ -> ".23"
         }),
       ]),
+      case charge > 0 && !core {
+        False -> element.none()
+        True ->
+          svg.circle([
+            attr("cx", "50"),
+            attr("cy", "50"),
+            attr("r", "44"),
+            attr("transform", "rotate(-90 50 50)"),
+            attr("pathLength", num(grid.storage_limit)),
+            attr(
+              "stroke-dasharray",
+              num(charge) <> " " <> num(grid.storage_limit),
+            ),
+            attr("stroke-linecap", "round"),
+            attr("stroke-width", "5"),
+            a.class("stroke-amber-300"),
+            a.style([#("filter", "drop-shadow(0 0 3px #fbbf24)")]),
+          ])
+      },
       svg.text(
         [
           attr("x", "50"),
@@ -436,7 +455,11 @@ fn terminal(
       _, True -> " · " <> energy(local) <> " available here"
       _, False -> " · " <> energy(local) <> " defense"
     }
-  let token = piece(n.owner, value, grid.core(n.id))
+    <> case grid.core(n.id) || building {
+      True -> ""
+      False -> " · " <> energy(grid.stored(model, n.id)) <> " of 2 stored"
+    }
+  let token = piece(n.owner, value, grid.core(n.id), grid.stored(model, n.id))
 
   let drag = case !mini && !locked {
     True -> [
@@ -603,6 +626,7 @@ fn crossing(
 
 fn duration(turns: Int) -> String {
   case turns {
+    0 -> "Needs supply"
     1 -> "1 turn"
     _ -> num(turns) <> " turns"
   }
@@ -636,7 +660,7 @@ fn ghost(model: Model) -> Element(Msg) {
         ],
         [
           case junction {
-            True -> piece(grid.active(model), "0", False)
+            True -> piece(grid.active(model), "0", False, 0)
             False -> element.none()
           },
           case valid {
@@ -726,7 +750,7 @@ fn tray(model: Model, locked: Bool) -> Element(Msg) {
         placement_keys(),
       ],
       [
-        h.span([a.class("block w-10 shrink-0")], [piece(side, "+", False)]),
+        h.span([a.class("block w-10 shrink-0")], [piece(side, "+", False, 0)]),
         h.span([], [text("Junction")]),
         h.span([a.class("text-xs text-zinc-300")], [text("Drag to build")]),
       ],
@@ -827,6 +851,7 @@ pub fn feature() -> ui.GameCard(Msg) {
       [],
       set.new(),
       set.new(),
+      dict.from_list([#(2, 200), #(3, 75), #(4, 140)]),
     )
   let demo = grid.Model(..start, start: board, plan: grid.fresh(board, Teal))
   ui.GameCard(
@@ -835,7 +860,7 @@ pub fn feature() -> ui.GameCard(Msg) {
     subtitle: "Power networks",
     players: "2 local players",
     detail: "Prototype",
-    description: "Link junctions, upgrade your core and overload the opposing grid.",
+    description: "Store energy in junctions, widen supply lines and overload the opposing core.",
     link: "Play Grid →",
     preview: field(demo, True),
   )
@@ -901,13 +926,13 @@ fn hint(model: Model) -> String {
     _, _ ->
       case grid.offline(model, grid.active(model)) {
         True ->
-          "Core upgrading. Construction pauses and your junctions have no defense until your next turn."
+          "Core upgrading. Work pauses. Each junction defends with its own charge."
         False ->
           case
             grid.offline(model, grid.Teal) || grid.offline(model, grid.Pink)
           {
             True ->
-              "Enemy core offline. Deliver 1 to capture an exposed junction, or 5 to win."
+              "Enemy core offline. Only stored charge defends its junctions. Deliver 5 to win."
             False ->
               case
                 grid.feeders(model),
@@ -919,10 +944,40 @@ fn hint(model: Model) -> String {
                 _, 0, [_, ..] ->
                   "All power assigned. Add a build to share it, or end your turn."
                 _, _, _ ->
-                  "Pull from a node to build. Tap your core to upgrade. Start attacks at junctions."
+                  "Pull to build. Tap the core to upgrade. Gold rings show stored energy."
               }
           }
       }
+  }
+}
+
+fn discharged(model: Model) -> Int {
+  let board = model.plan.board
+  use amount, id, start <- dict.fold(board.charge, 0)
+  amount + start - grid.stored(model, id)
+}
+
+fn storage_meter(model: Model) -> Element(Msg) {
+  let forecast = grid.next_charge(model)
+  let current =
+    dict.fold(forecast, 0, fn(amount, id, _) { amount + grid.stored(model, id) })
+  let added = int.sum(dict.values(forecast)) - current
+  let used = discharged(model)
+  case dict.size(forecast) {
+    0 -> element.none()
+    count -> {
+      let label = case used, added {
+        n, _ if n > 0 -> "Stored · " <> energy(n) <> " used"
+        _, n if n > 0 -> "Stored · +" <> energy(n) <> " at end"
+        _, _ -> "Stored"
+      }
+      ui.flex_between(
+        h.span([a.class("text-sm text-amber-300")], [text(label)]),
+        h.span([a.class("font-mono text-amber-300")], [
+          text(energy(current) <> " / " <> energy(count * grid.storage_limit)),
+        ]),
+      )
+    }
   }
 }
 
@@ -930,7 +985,8 @@ fn spending(model: Model) -> Element(Msg) {
   let cancelled = clash_count(model)
   let spent =
     grid.output(model, grid.active(model))
-    - power.remaining(model.plan.net)
+    - power.unspent(model.plan.net)
+    + discharged(model)
     - cancelled
     * grid.unit
   case cancelled, spent {
@@ -948,7 +1004,7 @@ fn controls(model: Model) -> Element(Msg) {
   let side = grid.active(model)
   let won = grid.won(model.start)
   let total = grid.output(model, side)
-  let left = power.remaining(model.plan.net)
+  let left = power.unspent(model.plan.net)
   let normal = ui.ButtonStateNormal
   let #(heading, prompt, buttons) = case model.confirming, won {
     True, _ -> #(
@@ -997,7 +1053,7 @@ fn controls(model: Model) -> Element(Msg) {
                 h.span([a.class("text-sm")], [
                   text(case total {
                     0 -> "Core offline"
-                    _ -> "Network remaining"
+                    _ -> "Core remaining"
                   }),
                 ]),
                 h.span([a.class("font-mono " <> ink(side))], [
@@ -1016,6 +1072,7 @@ fn controls(model: Model) -> Element(Msg) {
                   [],
                 ),
               ]),
+              storage_meter(model),
               spending(model),
             ])
         },
@@ -1104,11 +1161,16 @@ fn target_actions(model: Model, n: grid.Node, title: String) -> Element(Msg) {
   let reached = d.amount
   let maximum = int.max(cost, reached)
   let limited = list.any(model.start.links, grid.bottleneck(model, d, _))
+  let core_flow = power.unspent(model.plan.net) - power.unspent(d.net)
   let reason = case short, limited, reached {
+    s, _, _ if s <= 0 && cost > core_flow ->
+      "Uses "
+      <> energy(cost - core_flow)
+      <> " stored. Overload and end your turn."
     s, _, _ if s <= 0 -> "Enough power. Overload and end your turn to capture."
     _, True, _ -> "Widen an orange line or add a route."
     _, _, 0 -> "Connect a powered junction to this target."
-    _, _, _ -> "Upgrade your core or free up power to attack."
+    _, _, _ -> "Save power to charge your junctions or upgrade your core."
   }
   let gap = case short > 0 {
     True ->
@@ -1151,7 +1213,7 @@ fn node_actions(model: Model, id: Int) -> Element(Msg) {
     <> case core, upgrading {
       True, True -> " core · offline"
       True, False -> " core · " <> energy(grid.production(n.level)) <> " / turn"
-      _, _ -> " junction"
+      _, _ -> " junction · " <> energy(grid.stored(model, id)) <> " / 2 stored"
     }
   let connect = case grid.build_power(model, id) > 0 {
     True -> ui.quiet_action("Connect", "Connect", grid.BeginLink)
@@ -1165,9 +1227,22 @@ fn node_actions(model: Model, id: Int) -> Element(Msg) {
     Ok(p), _, _ -> details("Building junction", work_status(model, p), [])
     _, False, _ -> target_actions(model, n, title)
     _, True, False -> {
-      let tip = case grid.build_power(model, id) > 0 {
-        True -> " Pull to build or attack."
-        False -> " No power reaches this junction."
+      let tip = case
+        grid.offline(model, n.owner),
+        dict.get(grid.next_charge(model), id)
+      {
+        True, _ -> " Stored energy defends this junction during the blackout."
+        _, Ok(next) ->
+          case next - grid.stored(model, id) {
+            gain if gain > 0 ->
+              " Gains " <> energy(gain) <> " charge at end of turn."
+            _ ->
+              case grid.build_power(model, id) > 0 {
+                True -> " Pull to build or attack."
+                False -> " No power reaches this junction."
+              }
+          }
+        _, _ -> ""
       }
       details(title, local <> tip, [connect])
     }
@@ -1178,14 +1253,14 @@ fn node_actions(model: Model, id: Int) -> Element(Msg) {
       let need = n.level - grid.connected(model)
       let info = case upgrading, grid.before_orders(model), need {
         True, _, _ ->
-          "Construction pauses. Junctions lose defense until your next turn."
+          "Work pauses. Each junction defends with its own charge until your next turn."
         _, False, _ ->
           "Upgrade before building. Undo your new orders to upgrade."
         _, _, 1 -> local <> " Connect 1 more junction to upgrade."
         _, _, n if n > 1 ->
           local <> " Connect " <> num(n) <> " more junctions to upgrade."
         _, _, _ ->
-          "Upgrading costs this turn. Junctions lose defense until your next turn."
+          "Upgrading costs this turn. Only stored charge will defend your junctions."
       }
       let checkbox =
         ui.form_checkbox(
@@ -1300,7 +1375,7 @@ fn inspector(model: Model) -> Element(Msg) {
       h.div([a.class("space-y-2")], [
         h.h3([a.class("font-semibold")], [text("Overload the opposing core")]),
         ui.help_text(
-          "Deliver 5 in one turn through your junctions. Available amounts share the same supply.",
+          "Deliver 5 in one turn. A starting core can win with 4 fresh energy and 1 stored.",
         ),
       ])
   }
@@ -1309,8 +1384,9 @@ fn inspector(model: Model) -> Element(Msg) {
 fn rules(model: Model) -> Element(Msg) {
   let paragraphs = [
     "Take turns on this device. Win by delivering 5 energy to the opposing core in one turn, even while it is offline. Start attacks from junctions.",
-    "Your core generates 4 energy each turn. Junctions only relay power. Unused power expires. Tap your core before building to upgrade to 8, 12, 16 or 20. Each step needs one more connected junction, up to four.",
-    "Upgrading takes your entire turn. Work pauses and your junctions lose all defense through the opponent’s turn. Your core restarts at the new level on your next turn. Uncheck to cancel. × closes the selection.",
+    "Your core makes 4 each turn. At end of turn, spare power flows equally to completed junctions over unused lanes. Each gold ring holds up to 2. Any surplus expires.",
+    "Builds and attacks draw from the core first. Stored energy automatically covers shortfalls where conduits can carry it. Charge can reach a distant site, but only the core can fill a capacitor. A captured junction loses its charge.",
+    "Tap the core before building to upgrade to 8, 12, 16 or 20. Each step needs one more connected junction. Upgrading takes the whole turn. Work pauses and each junction defends with its own charge until the core restarts on your next turn. Uncheck to cancel. × closes the selection.",
     "Pull a node to open ground to build anywhere. A junction costs 1 plus 0.01 per map unit of conduit. The preview estimates turns using current routes. Finished work activates when you end your turn.",
     "All your builds share power equally where it can reach them. Spare power goes to the others. For a sequence, finish one before starting the next. Orange shows progress. Tap a build to see its share.",
     "Each conduit carries 1. Retrace the path to double capacity to 2, 4, 8 and beyond. Each extra lane costs the length of the route. Lines keep their old capacity during upgrades.",
@@ -1336,7 +1412,7 @@ fn rules(model: Model) -> Element(Msg) {
 
 fn network(model: Model, side: Side) -> Element(Msg) {
   ui.participant(
-    piece(side, "", True),
+    piece(side, "", True, 0),
     name(side),
     name(side) <> " generation",
     grid.active(model) == side,

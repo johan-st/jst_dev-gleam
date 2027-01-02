@@ -20,8 +20,17 @@ on the left (bottom on touch screens) uses the nearest powered source.
 It also supports Enter, arrow keys and Enter to place.
 
 - **Available** shows how much you can spend at each of your nodes now
-  and how much the opponent can defend at each of theirs. All your nodes
-  draw from a single core. Tap a node to preview routes and bottlenecks.
+  and how much the opponent can defend at each of theirs. These values
+  share the same supply. Tap a node to preview routes and bottlenecks.
+- **Capacitors** hold up to 2 energy per junction. Gold rings show each
+  balance. Construction and attacks use core power first, then draw from
+  reachable capacitors, respecting every conduit’s remaining capacity.
+  The core and stored energy have separate readouts. Tap a junction to
+  check its balance and predicted gain.
+- **Charging** happens at the end of your turn. Only spare core production
+  charges capacitors. It splits evenly among completed junctions over
+  unused lanes, redistributing any excess. Newly built junctions start
+  empty. They can first charge at the end of your next turn.
 - **Flow** shows current / usable capacity. It only animates real loads.
   **Conduits** shows usable capacity alone. New lines carry 1 per turn.
   Retrace a line to double capacity to 2, 4, 8 and beyond. The old
@@ -39,24 +48,25 @@ It also supports Enter, arrow keys and Enter to place.
 - **Generation** starts at 4 per turn. Only your core produces energy.
   Before placing orders, tap it and check **Upgrade** to increase output
   to 8, 12, 16 or 20. These steps require 1, 2, 3 or 4 connected junctions,
-  respectively. A junction counts if it has a powered route before
-  construction. Upgrading takes the whole turn. Construction pauses,
-  crossings go quiet and your junctions have zero defense through your
-  rival’s turn. Your core restarts on your next turn. Uncheck to cancel
-  or use **×** to close the selection while keeping the upgrade.
+  respectively. Each needs a live route from the core before construction.
+  Upgrading takes the whole turn. Work, charging and crossings pause. Each
+  junction defends with its own stored charge through your rival’s turn.
+  The core restarts on your next turn. Uncheck to cancel or use **×** to
+  close the selection while keeping the upgrade.
 - **Crossings** marked with an orange **×** consume 1 energy and 1
   capacity from each side. Both completed lines must have power and a
   free lane. Older crossings resolve first. Gray crossings are inactive.
   Friendly crossings, shared endpoints and violet attack lines are exempt.
   Tap × to switch your line off or on before issuing orders.
-- **End turn** activates finished work and discards unused power.
-  **Undo** restores the previous plan, including energy and capacity.
-- **Overload** an enemy junction by delivering 1 more than its network
-  can defend there. Start attacks at junctions. A violet line between
-  junctions works both ways. A core can only receive attacks. Capturing
-  a junction cuts its old supply lines and cancels work attached to it.
-  Delivering 5 in one turn to the opposing core wins, even if it is
-  offline or fully upgraded.
+- **End turn** charges capacitors, discards surplus power and activates
+  finished work. **Undo** restores the previous plan, including charge.
+- **Overload** a junction by delivering 1 more than its incoming core
+  power plus its local charge. Start attacks at junctions. A violet line
+  between junctions works both ways. A core can only receive attacks.
+  Capturing a junction destroys its charge, cuts its old supply lines
+  and cancels attached work. Delivering 5 to the opposing core in one
+  turn wins at any level. For example, a junction fed by a capacity-4
+  line can send 4 fresh plus 1 stored down a capacity-8 attack line.
 
 For a quick opening, pull a 200-unit line from your core. The first
 junction plus its line cost 3. Add a second 200-unit branch this turn

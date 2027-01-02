@@ -1,6 +1,6 @@
 //// Ideal, regulated distribution at a common voltage. One unit of current
 //// for one turn supplies one unit of work. Non-negative IDs are real nodes.
-//// A load draws from all reachable generators, with no energy in transit.
+//// A load draws fresh current first, then any reachable stored charge.
 
 import gleam/dict.{type Dict}
 import gleam/int
@@ -14,6 +14,9 @@ pub type Circuit =
   Dict(Int, Dict(Int, Int))
 
 const supply = -1
+
+// Separate source arcs preserve charge when the core can do the work.
+const reserve = -2
 
 fn exits(net: Circuit, id: Int) -> Dict(Int, Int) {
   dict.get(net, id) |> result.unwrap(dict.new())
@@ -43,15 +46,31 @@ pub fn link(net: Circuit, a: Int, b: Int, rating: Int, two_way: Bool) -> Circuit
   }
 }
 
-/// Output that has not been consumed in the current turn.
-pub fn remaining(net: Circuit) -> Int {
+/// Attach a turn's spendable junction charges as secondary sources.
+pub fn with_charge(net: Circuit, charge: Dict(Int, Int)) -> Circuit {
+  dict.insert(net, reserve, charge)
+}
+
+/// The unspent charge by junction, after committed flows.
+pub fn charges(net: Circuit) -> Dict(Int, Int) {
+  exits(net, reserve)
+}
+
+/// Spare generated energy. Only this part can recharge capacitors.
+pub fn unspent(net: Circuit) -> Int {
   exits(net, supply) |> dict.values |> int.sum
+}
+
+/// All spendable energy before applying the route to a specific load.
+pub fn remaining(net: Circuit) -> Int {
+  unspent(net) + int.sum(dict.values(charges(net)))
 }
 
 /// One reachability pass finds every possible one-unit load, including
 /// routes that would redirect supply through a parallel branch.
 pub fn reachable(net: Circuit) -> Set(Int) {
-  visit(net, set.new(), supply)
+  let seen = visit(net, set.new(), supply)
+  visit(net, seen, reserve)
 }
 
 fn visit(net: Circuit, seen: Set(Int), here: Int) -> Set(Int) {
@@ -106,13 +125,23 @@ fn send(net: Circuit, route: List(Int), limit: Int) -> #(Circuit, Int) {
     [b, a, ..tail] -> {
       let forward = capacity(net, a, b)
       let #(net, sent) = send(net, [a, ..tail], int.min(limit, forward))
-      let updated =
-        net
-        |> put(a, b, forward - sent)
-        |> put(b, a, capacity(net, b, a) + sent)
+      let updated = put(net, a, b, forward - sent)
+      // A source is never a route between nodes. Conduits keep reverse
+      // arcs so a later draw can still reroute earlier work.
+      let updated = case a < 0 {
+        True -> updated
+        False -> put(updated, b, a, capacity(net, b, a) + sent)
+      }
       #(updated, sent)
     }
     _ -> #(net, limit)
+  }
+}
+
+fn route(net: Circuit, targets: List(Int)) -> List(Int) {
+  case path(net, targets, [[supply]], set.from_list([supply])) {
+    [] -> path(net, targets, [[reserve]], set.from_list([reserve]))
+    core_path -> core_path
   }
 }
 
@@ -122,7 +151,7 @@ pub fn draw(net: Circuit, targets: List(Int), demand: Int) -> #(Circuit, Int) {
   case demand <= 0 {
     True -> #(net, 0)
     False ->
-      case path(net, targets, [[supply]], set.from_list([supply])) {
+      case route(net, targets) {
         [] -> #(net, 0)
         route -> {
           let #(net, amount) = send(net, route, demand)

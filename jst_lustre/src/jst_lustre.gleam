@@ -4850,7 +4850,7 @@ fn view_ui_components(
         html.h2([attr.class("text-lg font-semibold")], [html.text("Board tools")]),
         ui.close_button("Clear selection", SampleChanged(fn(s) { Samples(..s, cell_selected: False) })),
       ),
-      ui.help_text("Try the node tool with a pointer or keyboard. The second node is disabled."),
+      ui.help_text("Try the node tool with a pointer or keyboard. Gold rings show full and half charge. The second node is disabled."),
       ui.choice_strip("Map numbers", grid_page.layers(samples.grid_layer, fn(layer) {
         SampleChanged(fn(s) { Samples(..s, grid_layer: layer) })
       })),
@@ -4872,11 +4872,11 @@ fn view_ui_components(
           [mouse.primary_down(SampleChanged(fn(s) {
             Samples(..s, cell_selected: !s.cell_selected)
           }))],
-          grid_page.piece(grid.Teal, "4", False),
+          grid_page.piece(grid.Teal, "4", False, grid.storage_limit),
         ),
         ui.board_cell(
           "Pink node", False, True, NoOp, False, [],
-          grid_page.piece(grid.Pink, "2", False),
+          grid_page.piece(grid.Pink, "2", False, grid.unit),
         ),
       ]),
     ]),

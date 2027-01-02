@@ -1,5 +1,5 @@
 //// Grid is a local two-player match. The start-of-turn board supplies the
-//// entire turn. The plan records paid construction and current, never reserves.
+//// entire turn. A plan records provisional spending until handoff.
 
 import games/grid/power.{type Circuit}
 import gleam/dict.{type Dict}
@@ -8,6 +8,7 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/order
+import gleam/result
 import gleam/set.{type Set}
 
 pub const width = 960
@@ -17,6 +18,9 @@ pub const height = 720
 /// Energy and flow are integers in hundredths. A map unit of new
 /// conduit costs one hundredth, so nearby endpoints have nearby prices.
 pub const unit = 100
+
+/// Two energy per completed junction, measured in hundredths.
+pub const storage_limit = 200
 
 /// Energy produced by each level of the core.
 pub const per_level = 4
@@ -51,7 +55,7 @@ pub type Link {
   Link(a: Int, b: Int, rating: Int)
 }
 
-/// Work persists as built infrastructure. No unused power survives a turn.
+/// Work persists as built infrastructure until the route is finished.
 /// The source is always the node that the player pulled from.
 pub type Project {
   Project(from: Int, to: Int, total: Int, left: Int, junction: Bool)
@@ -64,6 +68,7 @@ pub type Board {
     projects: List(Project),
     paused: Set(#(Int, Int)),
     offline: Set(Side),
+    charge: Dict(Int, Int),
   )
 }
 
@@ -376,6 +381,35 @@ pub fn output(model: Model, side: Side) -> Int {
   }
 }
 
+// Resolve crossings and upgrade prerequisites from core output alone.
+fn budget(board: Board, side: Side, supply: Supply) -> Circuit {
+  let net = team(supply, side)
+  case set.contains(board.offline, side) {
+    True -> net
+    False -> {
+      let charge =
+        dict.filter(board.charge, fn(id, amount) {
+          amount > 0 && node(board, id).owner == side
+        })
+      power.with_charge(net, charge)
+    }
+  }
+}
+
+fn storage(board: Board, id: Int) -> Int {
+  dict.get(board.charge, id) |> result.unwrap(0)
+}
+
+/// Energy still in this capacitor after the current turn's orders.
+pub fn stored(model: Model, id: Int) -> Int {
+  let board = model.plan.board
+  let side = node(board, id).owner
+  case active(model) == side && !offline(model, side) {
+    True -> dict.get(power.charges(model.plan.net), id) |> result.unwrap(0)
+    False -> storage(board, id)
+  }
+}
+
 /// Signed flow along a line as placed. New lines conduct after handoff.
 pub fn current(model: Model, l: Link) -> Int {
   let board = model.plan.board
@@ -400,7 +434,7 @@ pub fn current(model: Model, l: Link) -> Int {
 }
 
 /// Drawing here is an alternative to drawing elsewhere. These amounts
-/// share the same core and are never added together.
+/// share the same core and capacitors and are never added together.
 pub fn available(model: Model, id: Int) -> Int {
   let board = model.plan.board
   let n = node(board, id)
@@ -446,15 +480,20 @@ pub fn bottleneck(model: Model, d: Delivery, l: Link) -> Bool {
   }
 }
 
+// Construction and charging obey the same sharing and routing rules.
+type Load {
+  Load(from: Int, left: Int)
+}
+
 // Raise all reachable projects by the same amount. If a shared route
 // prevents a full pass, retry from the unchanged circuit with a smaller
-// increment. At one hundredth the older order wins an indivisible tie.
+// increment. At one hundredth order breaks an indivisible tie.
 fn distribute(
   net: Circuit,
-  jobs: List(Project),
-  ready: fn(Project) -> Bool,
+  jobs: List(Load),
+  ready: fn(Load) -> Bool,
   step: Int,
-) -> #(Circuit, List(Project)) {
+) -> #(Circuit, List(Load)) {
   let #(#(after, limited), updated) =
     list.map_fold(jobs, #(net, False), fn(acc, p) {
       let #(flow, limited) = acc
@@ -465,7 +504,7 @@ fn distribute(
           let #(flow, amount) = power.draw(flow, [p.from], demand)
           #(
             #(flow, limited || amount < demand),
-            Project(..p, left: p.left - amount),
+            Load(..p, left: p.left - amount),
           )
         }
       }
@@ -477,26 +516,41 @@ fn distribute(
 }
 
 // Completed and bottlenecked sites give up their share to the rest.
+fn split_power(net: Circuit, jobs: List(Load)) -> #(Circuit, List(Load)) {
+  let reachable = power.reachable(net)
+  let ready = fn(p: Load) { p.left > 0 && set.contains(reachable, p.from) }
+  case list.length(list.filter(jobs, ready)) {
+    0 -> #(net, jobs)
+    count -> {
+      let step = int.max(1, power.remaining(net) / count)
+      let #(net, jobs) = distribute(net, jobs, ready, step)
+      split_power(net, jobs)
+    }
+  }
+}
+
 fn share(
   board: Board,
   side: Side,
   net: Circuit,
   jobs: List(Project),
 ) -> #(Circuit, List(Project)) {
-  let reachable = power.reachable(net)
-  let ready = fn(p: Project) {
-    p.left > 0
-    && node(board, p.from).owner == side
-    && set.contains(reachable, p.from)
-  }
-  case list.length(list.filter(jobs, ready)) {
-    0 -> #(net, jobs)
-    count -> {
-      let step = int.max(1, power.remaining(net) / count)
-      let #(net, jobs) = distribute(net, jobs, ready, step)
-      share(board, side, net, jobs)
-    }
-  }
+  let loads =
+    list.map(jobs, fn(p) {
+      Load(p.from, case node(board, p.from).owner == side {
+        True -> p.left
+        False -> 0
+      })
+    })
+  let #(net, unpaid) = split_power(net, loads)
+  let updated =
+    list.map2(jobs, unpaid, fn(p, load) {
+      case node(board, p.from).owner == side {
+        True -> Project(..p, left: load.left)
+        False -> p
+      }
+    })
+  #(net, updated)
 }
 
 fn order(q: Proposal) -> Project {
@@ -504,11 +558,11 @@ fn order(q: Proposal) -> Project {
 }
 
 /// Predict the finish under the current routes, sharing with earlier work.
-/// The proposed project is last, so remaining work also handles rounding ties.
+/// Count stored energy only once. Zero means the route needs more supply.
 pub fn turns(model: Model, q: Proposal) -> Int {
   let side = active(model)
-  let net = team(model.plan.supply, side)
   let board = model.plan.board
+  let net = budget(board, side, model.plan.supply)
   let jobs =
     list.filter(model.plan.orders, fn(p) { node(board, p.from).owner == side })
   estimate(board, side, net, list.append(jobs, [order(q)]), 1)
@@ -523,22 +577,27 @@ fn estimate(
 ) -> Int {
   case jobs {
     [last] -> {
-      // Skip repeated identical turns on long lines and large upgrades.
-      let rate = int.max(1, power.available(net, last.from))
-      turn + { last.left - 1 } / rate
+      let first = power.available(net, last.from)
+      let fresh = power.available(power.with_charge(net, dict.new()), last.from)
+      case first >= last.left, fresh {
+        True, _ -> turn
+        _, 0 -> 0
+        _, _ -> turn + { last.left - first + fresh - 1 } / fresh
+      }
     }
     _ -> {
-      let #(_, after) = share(board, side, net, jobs)
-      case list.last(after) {
-        Ok(p) if p.left > 0 ->
+      let #(spent, after) = share(board, side, net, jobs)
+      case list.last(after), after == jobs {
+        Ok(p), False if p.left > 0 ->
           estimate(
             board,
             side,
-            net,
+            power.with_charge(net, power.charges(spent)),
             list.filter(after, fn(job) { job.left > 0 }),
             turn + 1,
           )
-        _ -> turn
+        _, True -> 0
+        _, _ -> turn
       }
     }
   }
@@ -551,7 +610,7 @@ pub fn fresh(board: Board, side: Side) -> Plan {
 }
 
 fn allocate(board: Board, side: Side, supply: Supply) -> Plan {
-  let net = team(supply, side)
+  let net = budget(board, side, supply)
   let #(net, projects) = case won(board) {
     True -> #(net, board.projects)
     False -> share(board, side, net, board.projects)
@@ -593,6 +652,7 @@ pub fn init() -> Model {
       [],
       set.new(),
       set.new(),
+      dict.new(),
     )
   start_turn(board, 1, False, Available)
 }
@@ -617,7 +677,10 @@ pub fn online(model: Model, id: Int) -> Bool {
 
 /// Construction may tap power provisionally assigned to another project.
 pub fn build_power(model: Model, id: Int) -> Int {
-  power.available(team(model.plan.supply, active(model)), id)
+  power.available(
+    budget(model.plan.board, active(model), model.plan.supply),
+    id,
+  )
 }
 
 /// Work assigned on this turn, after automatic redistribution.
@@ -634,7 +697,8 @@ pub fn assigned(model: Model, p: Project) -> Int {
 
 /// Nodes that can share construction power, even if it is all assigned.
 pub fn feeders(model: Model) -> List(Node) {
-  let live = power.reachable(team(model.plan.supply, active(model)))
+  let live =
+    power.reachable(budget(model.plan.board, active(model), model.plan.supply))
   dict.values(model.start.nodes)
   |> list.filter(fn(n) { online(model, n.id) && set.contains(live, n.id) })
 }
@@ -949,14 +1013,15 @@ fn toggle_line(model: Model, a: Int, b: Int) -> Model {
   }
 }
 
-/// A core's hardware always trips at five. Junctions depend entirely on
-/// the live routes from their core, including the effect of crossings.
+/// A core always trips at five. Junctions add their own stored charge to
+/// incoming core power, so they can still defend during a blackout.
 pub fn defense(model: Model, id: Int) -> Int {
   case core(id) {
     True -> 4 * unit
     False -> {
       let target = node(model.start, id)
       power.available(team(model.plan.supply, target.owner), id)
+      + stored(model, id)
     }
   }
 }
@@ -987,6 +1052,46 @@ fn overload(model: Model, id: Int) -> Model {
   }
 }
 
+// Charging only uses unused core output and idle capacity on friendly
+// lines. No reverse arc from an attack or a capacitor can feed a charge.
+fn charging_circuit(model: Model) -> Circuit {
+  let side = active(model)
+  let core_id = case side {
+    Teal -> 0
+    Pink -> 1
+  }
+  let net = power.generate(dict.new(), core_id, power.unspent(model.plan.net))
+  use net, l <- list.fold(model.plan.board.links, net)
+  let spare = capacity(model, l) - int.absolute_value(current(model, l))
+  case spare > 0 && owner(model.plan.board, l) == Some(side) {
+    True -> power.link(net, l.a, l.b, spare, True)
+    False -> net
+  }
+}
+
+/// Predicted balances at handoff for the active player's completed
+/// junctions. A newly finished junction first charges on its next turn.
+pub fn next_charge(model: Model) -> Dict(Int, Int) {
+  let side = active(model)
+  let loads =
+    dict.keys(model.start.nodes)
+    |> list.sort(int.compare)
+    |> list.filter_map(fn(id) {
+      case
+        !core(id)
+        && node(model.start, id).owner == side
+        && !pending(model.start, id)
+      {
+        True -> Ok(Load(id, storage_limit - stored(model, id)))
+        False -> Error(Nil)
+      }
+    })
+  let #(_, unpaid) = split_power(charging_circuit(model), loads)
+  list.fold(unpaid, dict.new(), fn(balances, load) {
+    dict.insert(balances, load.from, storage_limit - load.left)
+  })
+}
+
 fn activate(plan: Plan) -> Board {
   let board = plan.board
   let links =
@@ -1004,7 +1109,9 @@ fn activate(plan: Plan) -> Board {
 }
 
 fn finish(model: Model) -> Model {
-  let board = activate(model.plan)
+  let ready = activate(model.plan)
+  let board =
+    Board(..ready, charge: dict.merge(ready.charge, next_charge(model)))
 
   let next = case model.plan.overload {
     None -> board
@@ -1040,6 +1147,7 @@ fn finish(model: Model) -> Model {
       Board(
         ..board,
         nodes: dict.insert(nodes, id, captured),
+        charge: dict.delete(board.charge, id),
         links:,
         projects:,
         paused:,

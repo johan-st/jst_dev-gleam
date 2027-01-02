@@ -27,12 +27,13 @@ fn network(nodes: List(grid.Node), links: List(grid.Link)) -> Model {
       [],
       set.new(),
       set.new(),
+      dict.new(),
     )
   grid.Model(..m, start: board, plan: grid.fresh(board, Teal))
 }
 
 fn remaining(model: Model) -> Int {
-  power.remaining(model.plan.net)
+  power.unspent(model.plan.net)
 }
 
 fn opening() -> Model {
@@ -232,6 +233,150 @@ pub fn pulling_uses_the_grabbed_source_and_spends_only_reachable_power_test() {
   grid.current(redrawn, Link(0, 3, 1)) |> should.equal(100)
   remaining(redrawn) |> should.equal(300)
   grid.line(next(next(redrawn)).start, 0, 3) |> should.equal(Ok(Link(0, 3, 2)))
+}
+
+pub fn capacitors_fill_after_commissioning_and_respect_free_lanes_test() {
+  let m = opening()
+  grid.stored(m, 2) |> should.equal(0)
+  grid.next_charge(m) |> should.equal(dict.from_list([#(2, 100)]))
+  let one = next(m)
+  grid.stored(one, 2) |> should.equal(100)
+  grid.available(one, 2) |> should.equal(200)
+  let full = next(one)
+  grid.stored(full, 2) |> should.equal(200)
+  grid.available(full, 2) |> should.equal(300)
+  grid.stored(next(full), 2) |> should.equal(200)
+  grid.stored(full, 0) |> should.equal(0)
+  grid.output(full, Teal) |> should.equal(400)
+}
+
+pub fn spare_energy_shares_equally_and_redistributes_at_capacity_test() {
+  let m =
+    network(
+      [
+        Node(2, Teal, Point(246, 180), 0),
+        Node(3, Teal, Point(360, 360), 0),
+        Node(4, Teal, Point(246, 540), 0),
+      ],
+      [Link(0, 2, 1), Link(0, 3, 4), Link(0, 4, 4)],
+    )
+  let first = update(m, EndTurn)
+  grid.stored(first, 2) |> should.equal(100)
+  grid.stored(first, 3) |> should.equal(150)
+  grid.stored(first, 4) |> should.equal(150)
+  grid.defense(first, 2) |> should.equal(200)
+  let teal = update(first, EndTurn)
+  grid.next_charge(teal)
+  |> should.equal(dict.from_list([#(2, 200), #(3, 200), #(4, 200)]))
+  // Spending 2.51 at the core leaves 1.49 for three sites.
+  let busy = update(m, Release(0, Point(114, 209)))
+  grid.next_charge(busy)
+  |> should.equal(dict.from_list([#(2, 50), #(3, 50), #(4, 49)]))
+}
+
+pub fn charging_cannot_reuse_lanes_or_move_stored_energy_test() {
+  let m =
+    network(
+      [Node(2, Teal, Point(314, 360), 0), Node(3, Teal, Point(514, 360), 0)],
+      [Link(0, 2, 1), Link(2, 3, 2)],
+    )
+  let busy = update(m, Release(2, Point(314, 560)))
+  remaining(busy) |> should.equal(300)
+  grid.next_charge(busy) |> should.equal(dict.from_list([#(2, 0), #(3, 0)]))
+  let m = next(m)
+  grid.stored(m, 2) |> should.equal(50)
+  grid.stored(m, 3) |> should.equal(50)
+  let cut = update(m, grid.ToggleLine(0, 2))
+  grid.connected(cut) |> should.equal(0)
+  grid.available(cut, 2) |> should.equal(100)
+  grid.next_charge(cut) |> should.equal(dict.from_list([#(2, 50), #(3, 50)]))
+  let assert Ok(q) = grid.preview(cut, Some(2), Point(314, 600))
+  grid.turns(cut, q) |> should.equal(0)
+  let work = update(cut, Release(2, Point(314, 600)))
+  grid.stored(work, 2) |> should.equal(0)
+  grid.stored(work, 3) |> should.equal(0)
+  remaining(work) |> should.equal(400)
+  grid.current(work, Link(2, 3, 2)) |> should.equal(-50)
+  next(work).plan.board.projects |> should.equal(work.plan.board.projects)
+}
+
+pub fn using_the_core_first_preserves_stored_energy_and_undo_restores_it_test() {
+  let m = network([Node(2, Teal, Point(300, 360), 0)], [Link(0, 2, 2)]) |> next
+  grid.stored(m, 2) |> should.equal(200)
+  let small = update(m, Release(2, Point(114, 360)))
+  remaining(small) |> should.equal(200)
+  grid.stored(small, 2) |> should.equal(28)
+  let assert Ok(q) = grid.preview(m, Some(2), Point(738, 360))
+  grid.turns(m, q) |> should.equal(2)
+  let order = update(m, Release(2, Point(738, 360)))
+  remaining(order) |> should.equal(200)
+  grid.stored(order, 2) |> should.equal(0)
+  grid.current(order, Link(0, 2, 2)) |> should.equal(200)
+  let assert [job] = order.plan.board.projects
+  job.left |> should.equal(138)
+  let pair = update(order, Release(2, Point(300, 610)))
+  list.map(pair.plan.board.projects, grid.assigned(pair, _))
+  |> should.equal([200, 200])
+  grid.stored(pair, 2) |> should.equal(0)
+  update(pair, Undo).plan |> should.equal(order.plan)
+  update(order, Undo).plan |> should.equal(m.plan)
+  let second = next(order)
+  grid.stored(second, 2) |> should.equal(0)
+  remaining(second) |> should.equal(262)
+  grid.next_charge(second) |> should.equal(dict.from_list([#(2, 62)]))
+}
+
+pub fn a_charged_junction_can_overload_a_core_without_upgrading_generation_test() {
+  let m =
+    network([Node(2, Teal, Point(565, 360), 0)], [Link(0, 2, 4), Link(2, 1, 8)])
+  grid.delivery(m, 1).amount |> should.equal(400)
+  let loaded = next(m)
+  grid.delivery(loaded, 1).amount |> should.equal(600)
+  grid.stored(loaded, 2) |> should.equal(200)
+  let paid = loaded |> update(Pick(1)) |> update(Overload)
+  paid.plan.overload |> should.equal(Some(1))
+  grid.stored(paid, 2) |> should.equal(100)
+  remaining(paid) |> should.equal(0)
+  grid.current(paid, Link(0, 2, 4)) |> should.equal(400)
+  grid.current(paid, Link(2, 1, 8)) |> should.equal(500)
+  update(paid, Undo).plan |> should.equal(loaded.plan)
+  grid.won(update(paid, EndTurn).start) |> should.be_true
+  let narrow =
+    network([Node(2, Teal, Point(565, 360), 0)], [Link(0, 2, 2), Link(2, 1, 4)])
+    |> next
+  grid.delivery(narrow, 1).amount |> should.equal(400)
+  let failed = narrow |> update(Pick(1)) |> update(Overload)
+  failed.plan |> should.equal(narrow.plan)
+  grid.stored(failed, 2) |> should.equal(200)
+}
+
+pub fn blackout_preserves_local_defense_and_capture_destroys_charge_test() {
+  let m =
+    network(
+      [
+        Node(2, Teal, Point(302, 350), 0),
+        Node(3, Pink, Point(639, 360), 0),
+        Node(4, Teal, Point(490, 362), 0),
+      ],
+      [Link(0, 2, 4), Link(2, 4, 2), Link(1, 3, 4), Link(4, 3, 4)],
+    )
+    |> next
+  grid.stored(m, 2) |> should.equal(200)
+  grid.stored(m, 4) |> should.equal(200)
+  let dark = upgrade(m, 0)
+  grid.available(dark, 4) |> should.equal(0)
+  grid.stored(dark, 4) |> should.equal(200)
+  let pink = update(dark, EndTurn)
+  grid.defense(pink, 4) |> should.equal(200)
+  grid.output(pink, Teal) |> should.equal(0)
+  let paid = pink |> update(Pick(4)) |> update(Overload)
+  remaining(paid) |> should.equal(100)
+  grid.stored(paid, 3) |> should.equal(200)
+  let teal = update(paid, EndTurn)
+  grid.node(teal.start, 4).owner |> should.equal(Pink)
+  grid.stored(teal, 4) |> should.equal(0)
+  grid.stored(teal, 2) |> should.equal(200)
+  grid.output(teal, Teal) |> should.equal(800)
 }
 
 pub fn series_has_a_shared_limit_and_parallel_paths_add_test() {
@@ -475,7 +620,12 @@ pub fn opposing_currents_cancel_and_switches_are_reversible_test() {
   update(open, Undo).plan |> should.equal(m.plan)
   let resumed = next(open)
   grid.paused(resumed.start, t) |> should.be_true
-  update(resumed, grid.ToggleLine(0, 2)).plan |> should.equal(m.plan)
+  let on = update(resumed, grid.ToggleLine(0, 2))
+  on.plan.supply |> should.equal(m.plan.supply)
+  on.plan.net |> should.equal(m.plan.net)
+  grid.stored(on, 2) |> should.equal(0)
+  grid.stored(on, 3) |> should.equal(200)
+  grid.stored(on, 4) |> should.equal(100)
   let spent = update(resumed, Release(0, Point(114, 500)))
   update(spent, grid.ToggleLine(2, 0)).plan |> should.equal(spent.plan)
 }
