@@ -1061,7 +1061,7 @@ fn pressing(m: Model, site: Int) {
 }
 
 @external(javascript, "../../games/grid.ffi.mjs", "beginPress")
-fn begin_press(ev: Dynamic) -> #(Int, Int, Int, Int, Int, Int, Bool)
+fn begin_press(ev: Dynamic) -> #(Int, Int, Int, Int, Bool, Int, Int, Int, Int)
 
 @external(javascript, "../../games/grid.ffi.mjs", "pointerSample")
 fn sample(ev: Dynamic, w: Int, h: Int) -> #(Int, Int, Int, Int, Int, String)
@@ -1079,7 +1079,7 @@ fn gestures(site: Int) -> List(Attribute(Msg)) {
       Error([])
     }),
     event.on("pointerdown", fn(ev) {
-      let #(token, id, x, y, left, top, down) = begin_press(ev)
+      let #(token, id, x, y, touch, u, v, w, h) = begin_press(ev)
       case id {
         -1 -> Error([])
         _ ->
@@ -1090,9 +1090,9 @@ fn gestures(site: Int) -> List(Attribute(Msg)) {
               site,
               x,
               y,
-              left,
-              top,
-              down,
+              touch,
+              Point(u, v),
+              Point(w, h),
               False,
               False,
               "",
@@ -1115,68 +1115,229 @@ fn gestures(site: Int) -> List(Attribute(Msg)) {
   ]
 }
 
+// All offsets are screen pixels. Leave room for a thumb under the choices.
+// The readout sits above the row, or alongside it on short landscape screens.
+// Positions stay fixed while sliding between fields.
+type HoldLayout {
+  HoldLayout(row: Point, spacing: Int, bend: Int, readout: Point)
+}
+
+// Half the 168px readout plus 6px of clearance from the screen edge.
+const readout_edge = 90
+
+fn hold_layout(p: grid.Press) {
+  let Point(x, y) = p.origin
+  let Point(w, h) = p.bounds
+  case p.touch {
+    False -> {
+      let left = int.clamp(x, 118, w - 118)
+      case y < h / 2 {
+        True ->
+          HoldLayout(Point(left, int.min(y + 80, h - 84)), 78, 46, p.origin)
+        False -> HoldLayout(Point(left, int.max(y - 80, 84)), 78, -46, p.origin)
+      }
+    }
+    True -> {
+      // Keep adjacent labels clear of the finger when sliding sideways.
+      let spacing = 96
+      let edge = 44 + spacing
+      let left = int.clamp(x, edge, w - edge)
+      let top = int.max(42, y - 96)
+      case y >= 248, y >= 126 && w >= 480 {
+        True, _ ->
+          HoldLayout(Point(left, top), spacing, 0, Point(left, top - 116))
+        False, True -> {
+          // Reserve the label, its margins and a full target on
+          // the far side of the finger. Never move a target mid-gesture.
+          let clearance = int.min(w - edge, 2 * readout_edge + spacing + 124)
+          let #(row, label) = case x < w / 2 {
+            True -> #(int.min(left, w - clearance), w - readout_edge)
+            False -> #(int.max(left, clearance), readout_edge)
+          }
+          HoldLayout(
+            Point(row, top),
+            spacing,
+            0,
+            Point(label, int.max(34, top - 64)),
+          )
+        }
+        False, False -> {
+          // Near the top, clear the grip before opening towards the player.
+          let below = int.min(y + 168, h - 42)
+          HoldLayout(Point(left, below), spacing, 0, Point(left, below - 116))
+        }
+      }
+    }
+  }
+}
+
+fn pixels(at: Point) {
+  a.style([#("left", num(at.x) <> "px"), #("top", num(at.y) <> "px")])
+}
+
 // These are temporary drag targets, not a second set of click handlers.
 // Their measured screen bounds also drive hit testing at the board edges.
-fn upgrade_fields(m: Model) {
-  case m.press {
-    Some(p) if p.held && p.site >= 2 -> {
-      let b = m.plan.board
-      let targets = [
-        #(
-          grid.Shooter,
-          "hold_attack",
-          num(grid.reach(b, p.site)),
-          "text-orange-300",
-        ),
-        #(
-          grid.Shield,
-          "hold_shield",
-          num(2 * grid.span(b, p.site)),
-          "text-teal-300",
-        ),
-        #(
-          grid.Accumulator,
-          "hold_storage",
-          energy(grid.storage_size(b, p.site)),
-          "text-amber-300",
-        ),
-      ]
+fn upgrade_fields(m: Model, p: grid.Press, layout: HoldLayout) {
+  let b = m.plan.board
+  let targets = [
+    #(
+      grid.Shooter,
+      "hold_attack",
+      num(grid.reach(b, p.site)),
+      "text-orange-300",
+    ),
+    #(
+      grid.Shield,
+      "hold_shield",
+      num(2 * grid.span(b, p.site)),
+      "text-teal-300",
+    ),
+    #(
+      grid.Accumulator,
+      "hold_storage",
+      energy(grid.storage_size(b, p.site)),
+      "text-amber-300",
+    ),
+  ]
+  h.div(
+    [
+      a.classes([
+        #("grid-upgrades", True),
+        #("grid-over-score", p.touch && layout.row.y < 108),
+        #("grid-over-console", p.touch && p.bounds.y - layout.row.y < 180),
+      ]),
+      attr("aria-hidden", "true"),
+      pixels(layout.row),
+    ],
+    list.index_map(targets, fn(t, i) {
+      let #(kind, key, value, tone) = t
+      let dy = case i {
+        1 -> layout.bend
+        _ -> 0
+      }
       h.div(
         [
-          a.class("grid-upgrades"),
-          attr("aria-hidden", "true"),
-          a.style([#("left", num(p.left) <> "px"), #("top", num(p.top) <> "px")]),
+          attr("data-upgrade", key),
+          attr("data-spacing", num(layout.spacing)),
+          pixels(Point({ i - 1 } * layout.spacing, dy)),
+          a.classes([
+            #("grid-upgrade " <> tone, True),
+            #("is-active", p.command == key),
+          ]),
         ],
-        list.index_map(targets, fn(t, i) {
-          let #(kind, key, value, tone) = t
-          let lift = case i {
-            1 -> 78
-            _ -> 32
-          }
-          let dy = case p.down {
-            True -> lift
-            False -> 0 - lift
-          }
-          h.div(
-            [
-              attr("data-upgrade", key),
-              a.style([
-                #("left", num({ i - 1 } * 78) <> "px"),
-                #("top", num(dy) <> "px"),
-              ]),
-              a.classes([
-                #("grid-upgrade " <> tone, True),
-                #("is-active", p.command == key),
-              ]),
-            ],
-            [
-              h.span([a.class("w-5")], [device_icon(kind)]),
-              text(device_name(kind)),
-              h.span([a.class("font-mono text-zinc-100")], [text(value)]),
-            ],
-          )
-        }),
+        [
+          h.span([a.class("w-5")], [device_icon(kind)]),
+          text(device_name(kind)),
+          h.span([a.class("font-mono text-zinc-100")], [text(value)]),
+        ],
       )
+    }),
+  )
+}
+
+/// The same live value appears in the console and above the player's hand.
+pub fn hold_status(m: Model, p: grid.Press) -> #(String, String) {
+  let b = m.plan.board
+  let value = case p.command {
+    "hold_attack" -> "Attack range " <> num(grid.reach(b, p.site))
+    "hold_shield" -> "Shield width " <> num(2 * grid.span(b, p.site))
+    "hold_storage" ->
+      "Storage capacity " <> energy(grid.storage_size(b, p.site))
+    "hold_core" ->
+      "Core output " <> energy(grid.production(grid.node(b, p.site).invest))
+    _ -> "Slide to an upgrade"
+  }
+  let hint = case p.command, m.live {
+    "", Some(_) -> "Keep holding to spend power"
+    _, None -> "Lift to order this turn"
+    "hold_core", Some(_) -> "Offline · Lift to resume"
+    _, Some(_) ->
+      case grid.available(m, p.site) == 0 {
+        True -> "Waiting for power · Lift to stop"
+        False -> "Collecting power · Lift to stop"
+      }
+  }
+  #(value, hint)
+}
+
+// Before choosing a downward target the hand is still above the row.
+// Keep the hint clear of that initial contact, too.
+fn readout_position(p: grid.Press, layout: HoldLayout) {
+  let Point(x, y) = p.origin
+  let Point(w, h) = p.bounds
+  case p.held && !grid.core(p.site) {
+    True if p.command != "" || layout.row.y < y -> layout.readout
+    _ if y < 192 && w >= 480 -> {
+      let left = case x < w / 2 {
+        True -> x + 208
+        False -> x - 208
+      }
+      let left = int.clamp(left, readout_edge, w - readout_edge)
+      let top = case int.absolute_value(left - x) < 190 {
+        True -> 34
+        False -> 98
+      }
+      Point(left, int.max(top, y - 64))
+    }
+    _ if y >= 128 -> Point(int.clamp(x, readout_edge, w - readout_edge), y - 96)
+    True -> Point(layout.row.x, int.min(h - 36, layout.row.y + 88))
+    False ->
+      Point(
+        int.clamp(x, readout_edge, w - readout_edge),
+        int.min(y + 168, h - 36),
+      )
+  }
+}
+
+fn hold_readout(m: Model, p: grid.Press, layout: HoldLayout) {
+  let at = readout_position(p, layout)
+  let tone = case p.command {
+    "hold_attack" -> "text-orange-300"
+    "hold_shield" -> "text-teal-300"
+    "hold_storage" | "hold_core" -> "text-amber-300"
+    _ -> "text-zinc-100"
+  }
+  let #(value, hint) = case p.held, grid.core(p.site) {
+    False, True -> #("Hold to upgrade core", "")
+    False, False -> #("Hold for upgrades", "")
+    True, _ -> hold_status(m, p)
+  }
+  h.div(
+    [
+      a.classes([
+        #("grid-readout " <> tone, True),
+        #("grid-pending", !p.held),
+        #("grid-over-score", p.held && at.y < 96),
+        #("grid-over-console", p.held && p.bounds.y - at.y < 168),
+      ]),
+      attr("aria-hidden", "true"),
+      pixels(at),
+    ],
+    [
+      h.span([a.class("font-semibold")], [text(value)]),
+      case p.held {
+        True -> h.span([a.class("text-xs text-zinc-100")], [text(hint)])
+        False -> element.none()
+      },
+    ],
+  )
+}
+
+/// Touch uses the unrotated arena, including its safe margins around the field.
+pub fn touch_hold(m: Model) -> Element(Msg) {
+  case m.press {
+    Some(p) if p.touch && !p.dragging -> {
+      let layout = hold_layout(p)
+      element.fragment([
+        case p.held && !grid.core(p.site) {
+          True -> upgrade_fields(m, p, layout)
+          False -> element.none()
+        },
+        case p.held || grid.online(m, p.site) {
+          True -> hold_readout(m, p, layout)
+          False -> element.none()
+        },
+      ])
     }
     _ -> element.none()
   }
@@ -1266,7 +1427,15 @@ pub fn field(model: Model, mini: Bool) -> Element(Msg) {
     )
   case mini {
     True -> surface
-    False -> h.div([a.class("grid-frame")], [surface, upgrade_fields(model)])
+    False ->
+      h.div([a.class("grid-frame")], [
+        surface,
+        case model.press {
+          Some(p) if !p.touch && p.held && p.site >= 2 ->
+            upgrade_fields(model, p, hold_layout(p))
+          _ -> element.none()
+        },
+      ])
   }
 }
 

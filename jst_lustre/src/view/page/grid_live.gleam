@@ -359,27 +359,8 @@ fn switch(m: Model, l: grid.Link) {
 }
 
 fn holding(m: Model, p: grid.Press) {
-  let b = m.game.plan.board
-  let value = case p.command {
-    "hold_attack" -> "Attack range " <> num(grid.reach(b, p.site))
-    "hold_shield" -> "Shield width " <> num(2 * grid.span(b, p.site))
-    "hold_storage" ->
-      "Storage capacity " <> energy(grid.storage_size(b, p.site))
-    "hold_core" ->
-      "Core output " <> energy(grid.production(grid.node(b, p.site).invest))
-    _ -> ""
-  }
-  case value, m.phase {
-    "", _ -> "Slide onto a field and hold\nAttack · Shield · Storage"
-    _, live.Local -> value <> "\nRelease to order this turn"
-    _, _ ->
-      value
-      <> " · Release to stop\n"
-      <> case !grid.core(p.site) && grid.available(m.game, p.site) == 0 {
-        True -> "Waiting for power"
-        False -> "Collecting power"
-      }
-  }
+  let #(value, hint) = board.hold_status(m.game, p)
+  value <> "\n" <> hint
 }
 
 fn console_text(m: Model) {
@@ -417,7 +398,7 @@ fn console_bar(m: Model) {
     None -> False
   }
   let info = case g.press {
-    Some(p) if p.held -> holding(m, p)
+    Some(p) if p.held && !p.touch -> holding(m, p)
     _ -> console_text(m)
   }
   let controls = case held {
@@ -437,9 +418,10 @@ fn console_bar(m: Model) {
     ],
     [
       h.div([a.class("grid-inspect")], [
-        case inspected {
-          True -> ui.close_button("Close selection", Action(grid.Cancel))
-          False -> element.map(board.tray(g), Action)
+        case inspected, held {
+          _, True -> element.none()
+          True, _ -> ui.close_button("Close selection", Action(grid.Cancel))
+          False, _ -> element.map(board.tray(g), Action)
         },
         h.div(
           [
@@ -670,7 +652,12 @@ fn running(m: Model) {
           False -> a.none()
         },
       ],
-      [score(m), element.map(board.field(g, False), Action), console_bar(m)],
+      [
+        score(m),
+        element.map(board.field(g, False), Action),
+        console_bar(m),
+        element.map(board.touch_hold(g), Action),
+      ],
     ),
     overlay(m),
   ])

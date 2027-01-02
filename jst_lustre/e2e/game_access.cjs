@@ -1035,6 +1035,23 @@ async function dashboardNavigation(admin) {
   console.log("PASS Phos and Debug navigation, filters, trace history and top-level Home");
 }
 
+// Check both hands. Model the pad and the part of the thumb below it
+// as a 92px wide capsule angled toward either bottom corner.
+async function assertGridThumbClear(page, element, contact) {
+  const box = await element.boundingBox();
+  const { width, height } = page.viewportSize();
+  assert.ok(box && box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height);
+  for (const side of [-1, 1]) {
+    for (let d = 0; d <= 84; d += 4) {
+      const x = contact.x + side * 0.56 * d;
+      const y = contact.y + 0.83 * d;
+      const dx = Math.max(0, box.x - x, x - box.x - box.width);
+      const dy = Math.max(0, box.y - y, y - box.y - box.height);
+      if (Math.hypot(dx, dy) < 46) assert.fail("Thumb covers " + await element.innerText());
+    }
+  }
+}
+
 // Both inputs resolve positions against the responsive field, never screen pixels.
 async function gridGame(browser) {
   const path = "/games/grid";
@@ -1167,8 +1184,34 @@ async function gridGame(browser) {
     await end.click();
     await visible(page, "Turn 5");
     assert.equal(await junction.locator('circle[pathLength="200"]').count(), 0);
-    if (mobile) await junction.tap();
-    else await junction.click();
+    if (mobile) {
+      const session = await page.context().newCDPSession(page);
+      const finger = (type, point) => session.send("Input.dispatchTouchEvent", { type, touchPoints: point ? [point] : [] });
+      await page.setViewportSize({ width: 568, height: 320 });
+      for (const source of [home, junction]) {
+        const r = await source.boundingBox();
+        const point = { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+        await finger("touchStart", point);
+        // Slight thumb movement during the dwell must not start a build.
+        await finger("touchMove", { x: point.x + 10, y: point.y + 4 });
+        if (source === home) {
+          const core = page.locator(".grid-readout").filter({ hasText: "Core output" });
+          await core.waitFor();
+          await assertGridThumbClear(page, core, point);
+        } else {
+          const choices = page.locator("[data-upgrade]");
+          await choices.first().waitFor();
+          assert.equal(await choices.count(), 3);
+          for (const choice of await choices.all()) await assertGridThumbClear(page, choice, point);
+        }
+        await finger("touchCancel");
+        await page.locator(".grid-readout, .grid-upgrades").first().waitFor({ state: "detached" });
+        assert.equal(await page.locator(".grid-ghost").count(), 0);
+      }
+      await session.detach();
+      await page.setViewportSize(viewport);
+      await junction.tap();
+    } else await junction.click();
     const upgrade = button(page, "Upgrade Output");
     assert.equal(await upgrade.count(), 0);
     await button(page, "Attack 3 ⚡").click();
@@ -1300,18 +1343,25 @@ async function gridLive(browser) {
       const r=await el.boundingBox();
       return {x:r.x+r.width/2,y:r.y+r.height/2};
     };
-    await finger("touchStart",await center(teal));
+    const origin = await center(teal);
+    await finger("touchStart",origin);
     const zone=which=>page.locator('[data-upgrade="hold_'+which+'"]');
     await zone("shield").waitFor();
     assert.equal(await page.locator(".grid-ghost").count(),0);
     for(const [which,stat] of [["shield",/Shield [1-9]/],["attack",/Range [1-9]/],["storage",/of 0\.[1-9]/]]){
-      await finger("touchMove",await center(zone(which)));
+      await assertGridThumbClear(page, zone(which), origin);
+      const point = await center(zone(which));
+      await finger("touchMove",point);
       await page.locator('[data-upgrade="hold_'+which+'"].is-active').waitFor();
       await page.getByRole("button",{name:new RegExp("^Teal junction .*"+stat.source)}).waitFor();
+      const readout = page.locator(".grid-readout");
+      await assertGridThumbClear(page, readout, point);
+      assert.match(await readout.innerText(), new RegExp(which + " \\w+ [\\d.]+", "i"));
     }
     await finger("touchEnd");
     await hold.detach();
     await zone("shield").waitFor({state:"detached"});
+    assert.equal(await page.locator(".grid-readout").count(), 0);
     const guard=page.getByRole("button",{name:/^Teal junction [0-9]+ · [0-9.]+ available.*Range [1-9].*Shield [1-9].*of 0\./});
     await guard.waitFor();
     const feed = page.getByRole("button", { name: /^Conduit 1–\d+ · capacity 1\.\d+ .*push 4 · overflow [1-9]/ });

@@ -172,6 +172,44 @@ select[data-ui="select"]:disabled { @apply cursor-not-allowed text-zinc-400; }
 .grid-frame .grid-pin-line {
   width: clamp(26px,min(6cqw,8cqh),52px);
 }
+.grid-frame [data-ui="board-cell"] {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.grid-readout {
+  position: absolute;
+  z-index: 21;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  align-content: center;
+  width: 168px;
+  min-height: 56px;
+  @apply bg-zinc-950 border-l-4 border-current shadow-xl text-sm tabular-nums;
+}
+.grid-pending {
+  min-height: 38px;
+  animation: grid-reveal 120ms step-end;
+}
+.grid-pending::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 3px;
+  background: currentColor;
+  transform-origin: left;
+}
+@keyframes grid-reveal { from { opacity: 0; } }
+@media (prefers-reduced-motion: no-preference) {
+  .grid-pending::after { animation: grid-progress 320ms 120ms linear both; }
+}
+@keyframes grid-progress { from { transform: scaleX(0); } }
+/* A hold can temporarily borrow a bar on compact screens. Preserve its
+   height so the captured button and its slide targets stay put. */
+.grid-arena:has(.grid-over-score) .grid-score,
+.grid-arena:has(.grid-over-console) .grid-console { visibility: hidden; }
 .grid-upgrades { position: absolute; z-index: 20; pointer-events: none; }
 .grid-upgrade {
   position: absolute;
