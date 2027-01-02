@@ -11,8 +11,47 @@ gleam test
 
 ## Grid prototype
 
-Open `/games/grid` for two players sharing a device. No account is needed.
-The match stays in the Lustre model while you navigate. Reload to start over.
+Open `/games/grid` and choose **Play computer** to start as Teal, or
+**Invite a friend** to share a private Pink seat. Guests can play without
+an account. The host can share a separate read-only spectator link.
+The clock starts once both players have joined. Refreshing the same tab
+reconnects to your seat while the match continues.
+
+### Real time
+
+Pull from your core to open ground. Retrace the conduit to double its
+capacity and drag from the finished junction to the enemy core. Tap the
+target to compare your reach with the required power. Deliver 5 in one
+overload to win. A charged junction can make up the difference between
+the starting core's 4 and the 5 you need.
+
+- Both sides play continuously. Energy and conduit ratings are per 5 seconds.
+  Builds share power automatically. Spare current charges junctions up to 2.
+  The map shows what could be delivered to each node in a cycle. These
+  amounts share supply and cannot be added together.
+- Core upgrades require one more connected junction per level. Upgrading
+  stops generation and construction for 8 seconds. Junctions keep their
+  stored defense. Cores always defend with 4.
+- An overload commits your network for 5 seconds. The target and required
+  power are fixed at launch. Capturing a junction severs its old supply.
+  Simultaneous core hits and the 5-minute timeout are draws.
+
+The [Go owner](../server/games/grid/service.go) advances each live room at
+10 ticks per second. It publishes snapshots over NATS at 5 Hz and after
+accepted player orders. [The gateway](../server/web/grid.go) authenticates
+the WebSocket. The browser sends intentions and interpolates movement.
+JetStream keeps the latest checkpoint, command log and results for up to
+24 hours. Preview uses the machine's local storage, so a redeploy can clear it.
+
+From `server/`, run `go test ./games/grid/...` for simulation, replay and
+worker recovery tests. Set `GRID_DUELS=1` and run
+`go test -count=1 -v ./games/grid/rules -run TestDuelBalance` for 1,000
+seeded bot matches.
+
+### Local turns
+
+Choose **Local turns** for two people sharing a device. This version stays
+in the Lustre model while you navigate. Reload to return to setup.
 
 Pull from a powered node to anywhere on the field. Release on open ground
 for a level 0 junction or on an existing node to connect. The **Junction** tool

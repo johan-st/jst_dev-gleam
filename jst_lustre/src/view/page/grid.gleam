@@ -48,7 +48,8 @@ fn num(i: Int) -> String {
 }
 
 // Energy is measured in hundredths. Keep whole output and capacities short.
-fn energy(amount: Int) -> String {
+/// Format hundredths of an energy unit on either board.
+pub fn energy(amount: Int) -> String {
   let whole = num(amount / grid.unit)
   case amount % grid.unit {
     0 -> whole
@@ -447,7 +448,13 @@ fn terminal(
     <> case upgrading, building, grid.core(n.id) {
       True, _, _ -> " · offline"
       _, True, _ -> " · building"
-      _, _, True -> " · " <> energy(grid.production(n.level)) <> " per turn"
+      _, _, True ->
+        " · "
+        <> energy(grid.production(n.level))
+        <> case model.live {
+          None -> " per turn"
+          Some(_) -> " per 5s"
+        }
       _, _, _ -> ""
     }
     <> case building, n.owner == grid.active(model) {
@@ -624,6 +631,16 @@ fn crossing(
   )
 }
 
+fn estimate(model: Model, q: grid.Proposal) -> String {
+  case model.live {
+    None -> duration(grid.turns(model, q))
+    Some(_) -> {
+      let rate = int.max(1, grid.build_power(model, q.from))
+      "≈" <> num(int.max(1, { q.cost * 5 + rate - 1 } / rate)) <> "s"
+    }
+  }
+}
+
 fn duration(turns: Int) -> String {
   case turns {
     0 -> "Needs supply"
@@ -640,7 +657,7 @@ fn ghost(model: Model) -> Element(Msg) {
           q.at,
           True,
           q.junction,
-          energy(q.cost) <> " · " <> duration(grid.turns(model, q)),
+          energy(q.cost) <> " · " <> estimate(model, q),
         )
         _ -> #(p, False, True, "")
       }
@@ -758,9 +775,13 @@ fn tray(model: Model, locked: Bool) -> Element(Msg) {
   ])
 }
 
-fn field(model: Model, mini: Bool) -> Element(Msg) {
-  let locked =
-    grid.won(model.start) || model.confirming || model.plan.overload != None
+/// The same accessible board handles local turns, live play and spectating.
+pub fn field(model: Model, mini: Bool) -> Element(Msg) {
+  let locked = case model.live {
+    Some(data) -> data.locked || model.confirming
+    None ->
+      grid.won(model.start) || model.confirming || model.plan.overload != None
+  }
   let board = model.plan.board
   let route = case model.selected, locked || model.layer == grid.Flow {
     grid.Focus(id), False ->
@@ -813,6 +834,15 @@ fn field(model: Model, mini: Bool) -> Element(Msg) {
       [
         background,
         sketch(model, mini, lines),
+        case model.live {
+          Some(_) ->
+            h.canvas([
+              a.id("grid-motion"),
+              a.class("pointer-events-none absolute inset-0 w-full h-full"),
+              attr("aria-hidden", "true"),
+            ])
+          None -> element.none()
+        },
         ..list.flatten([nodes, tools, [ghost(model)]])
       ],
     )
@@ -858,9 +888,9 @@ pub fn feature() -> ui.GameCard(Msg) {
     route: routes.Grid,
     title: "Grid",
     subtitle: "Power networks",
-    players: "2 local players",
-    detail: "Prototype",
-    description: "Store energy in junctions, widen supply lines and overload the opposing core.",
+    players: "1–2 players",
+    detail: "Real time",
+    description: "Build a power network and overload a rival core against the computer or a friend.",
     link: "Play Grid →",
     preview: field(demo, True),
   )
@@ -886,7 +916,8 @@ fn clash_count(model: Model) -> Int {
   model.plan.supply.crossings |> list.filter(fn(c) { c.live }) |> list.length
 }
 
-fn hint(model: Model) -> String {
+/// Explain the active drag, including cost and predicted crossings.
+pub fn hint(model: Model) -> String {
   case model.feedback, model.selected {
     message, _ if message != "" -> message
     _, grid.Aim(p) | _, grid.Pulling(_, p) ->
@@ -907,7 +938,7 @@ fn hint(model: Model) -> String {
           <> " · "
           <> energy(q.cost)
           <> " energy · "
-          <> duration(grid.turns(model, q))
+          <> estimate(model, q)
           <> " · "
           <> energy(grid.build_power(model, q.from))
           <> " before sharing"

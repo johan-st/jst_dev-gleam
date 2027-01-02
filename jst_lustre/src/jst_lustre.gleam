@@ -5,6 +5,7 @@ import article_feed
 import birl
 import games/board
 import games/grid
+import games/grid_live as live_grid
 import games/hnefatafl as game
 import games/lobby
 import gleam/dict.{type Dict}
@@ -59,6 +60,7 @@ import view/page/chat_index
 import view/page/chat_room
 import view/page/debug as page_debug
 import view/page/grid as grid_page
+import view/page/grid_live as live_grid_page
 import view/page/hnefatafl
 import view/page/index
 import view/page/profile_notifications as alerts
@@ -212,7 +214,7 @@ type Model {
     route: Route,
     dashboard_initial: Option(String),
     game: game.Model,
-    grid: grid.Model,
+    grid: live_grid.Model,
     lobby: lobby.Model,
     session: Session,
     session_generation: Int,
@@ -289,7 +291,7 @@ pub type Msg {
   SessionBound(Int, Msg)
   AccessMsg(access.Msg)
   GameMsg(game.Msg)
-  GridMsg(grid.Msg)
+  GridMsg(live_grid.Msg)
   LobbyMsg(lobby.Msg)
   LocationChanged(uri: Uri)
   Navigate(uri: Uri)
@@ -416,6 +418,16 @@ fn update_site(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     || session.permissions(model.session) != session.permissions(next.session)
     || session.wide(model.session) != session.wide(next.session)
     || { model.session != session.Pending && next.session == session.Pending }
+  let clear_grid = changed && model.session != session.Pending
+  let #(next, effects) = case
+    clear_grid || { model.route == routes.Grid && next.route != routes.Grid }
+  {
+    True -> {
+      let #(room, fx) = live_grid.leave(next.grid, clear_grid)
+      #(Model(..next, grid: room), effect.batch([effects, effect.map(fx, GridMsg)]))
+    }
+    False -> #(next, effects)
+  }
   let #(next, effects) = case changed {
     True -> {
       let close = stop_site_socket(model.site_socket)
@@ -718,10 +730,10 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         ]),
       )
     }
-    GridMsg(action) -> #(
-      Model(..model, grid: grid.update(model.grid, action)),
-      effect.none(),
-    )
+    GridMsg(action) -> {
+      let #(room, fx) = live_grid.update(model.grid, action)
+      #(Model(..model, grid: room), effect.map(fx, GridMsg))
+    }
     GameMsg(game.SignIn) -> update(model, LoginFormToggled)
     GameMsg(game.Created(id, ok)) -> #(
       model,
@@ -1934,7 +1946,7 @@ fn save_article(model: Model, id: String) -> #(Model, Effect(Msg)) {
   }
 }
 
-// Games own their connections. Local Grid needs no socket at all.
+// Games manage their own connections.
 fn ensure_site_socket(model: Model) -> #(Model, Effect(Msg)) {
   case model.site_ws_started, model.route, model.session {
     True, _, _
@@ -2265,6 +2277,10 @@ fn update_navigation(model: Model, uri: Uri) -> #(Model, Effect(Msg)) {
   let model =
     Model(..model, chat_join:, profile_menu_open: False, notice: Ready)
   case route {
+    routes.Grid -> {
+      let #(room, fx) = live_grid.enter(model.grid)
+      #(Model(..model, route:, grid: room), effect.map(fx, GridMsg))
+    }
     routes.Access(_) -> load_access(Model(..model, route:))
     routes.Join -> {
       let #(screen, strip) = access.invitation(model.access, uri.fragment)
@@ -2371,9 +2387,11 @@ fn page_content(page: page.Page, model: Model) -> List(Element(Msg)) {
         True -> element.map(hnefatafl.new_game(), GameMsg)
         False -> element.none()
       },
-      element.map(ui.game_card(grid_page.feature()), GridMsg),
+      element.map(ui.game_card(grid_page.feature()), fn(action) {
+        GridMsg(live_grid.Action(action))
+      }),
     ]
-    page.PageGrid -> [element.map(grid_page.view(model.grid), GridMsg)]
+    page.PageGrid -> [element.map(live_grid_page.view(model.grid), GridMsg)]
     page.PageHnefatafl(id, tab) ->
       case model.session {
         session.Pending -> view_loading()
@@ -4844,7 +4862,9 @@ fn view_ui_components(
         ]),
       ]),
     ]),
-    element.map(ui.game_card(grid_page.feature()), GridMsg),
+    element.map(ui.game_card(grid_page.feature()), fn(action) {
+      GridMsg(live_grid.Action(action))
+    }),
     html.section([attr.class("my-6 space-y-3")], [
       ui.flex_between(
         html.h2([attr.class("text-lg font-semibold")], [html.text("Board tools")]),
@@ -5543,9 +5563,9 @@ fn init(_) -> #(Model, Effect(Msg)) {
   }
   let route = routes.from_uri(uri)
   let access = access.empty(result.unwrap(uri.origin(uri), ""))
-  // Only the invitation form needs its one-use fragment.
+  // Keep invitation fragments out of generated navigation links.
   let base_uri = case route {
-    routes.Join | routes.ChatRoom(..) -> uri.Uri(..uri, fragment: None)
+    routes.Join | routes.ChatRoom(..) | routes.Grid -> uri.Uri(..uri, fragment: None)
     _ -> uri
   }
 
@@ -5557,7 +5577,7 @@ fn init(_) -> #(Model, Effect(Msg)) {
       route:,
       dashboard_initial: None,
       game: game.Model(..game_page(uri), auth: session.Pending),
-      grid: grid.init(),
+      grid: live_grid.init(),
       lobby: lobby.init(),
       session: session.Pending,
       session_generation: 0,

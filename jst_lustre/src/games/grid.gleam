@@ -115,6 +115,11 @@ pub type Layer {
   Conduits
 }
 
+/// Read-only telemetry accompanying an authoritative live snapshot.
+pub type Telemetry {
+  Telemetry(values: Dict(Int, Int), flows: Dict(#(Int, Int), Int), locked: Bool)
+}
+
 pub type Model {
   Model(
     start: Board,
@@ -126,6 +131,7 @@ pub type Model {
     feedback: String,
     rules_open: Bool,
     confirming: Bool,
+    live: Option(Telemetry),
   )
 }
 
@@ -412,6 +418,13 @@ pub fn stored(model: Model, id: Int) -> Int {
 
 /// Signed flow along a line as placed. New lines conduct after handoff.
 pub fn current(model: Model, l: Link) -> Int {
+  case model.live {
+    Some(data) -> dict.get(data.flows, #(l.a, l.b)) |> result.unwrap(0)
+    None -> local_current(model, l)
+  }
+}
+
+fn local_current(model: Model, l: Link) -> Int {
   let board = model.plan.board
   case owner(board, l) {
     Some(side) -> {
@@ -436,6 +449,13 @@ pub fn current(model: Model, l: Link) -> Int {
 /// Drawing here is an alternative to drawing elsewhere. These amounts
 /// share the same core and capacitors and are never added together.
 pub fn available(model: Model, id: Int) -> Int {
+  case model.live {
+    Some(data) -> dict.get(data.values, id) |> result.unwrap(0)
+    None -> local_available(model, id)
+  }
+}
+
+fn local_available(model: Model, id: Int) -> Int {
   let board = model.plan.board
   let n = node(board, id)
   case pending(board, id) {
@@ -637,7 +657,54 @@ fn start_turn(board: Board, turn: Int, rules: Bool, layer: Layer) -> Model {
     }
     False -> board
   }
-  Model(board, turn, fresh(board, side), [], Idle, layer, "", rules, False)
+  Model(
+    board,
+    turn,
+    fresh(board, side),
+    [],
+    Idle,
+    layer,
+    "",
+    rules,
+    False,
+    None,
+  )
+}
+
+/// Keep interaction and drag state while replacing authoritative game data.
+/// Local routing is used for previews only. No project advances here.
+pub fn observe(
+  model: Model,
+  board: Board,
+  side: Side,
+  telemetry: Telemetry,
+) -> Model {
+  let supply = resolve(board)
+  let plan =
+    Plan(board, budget(board, side, supply), supply, None, board.projects)
+  let selected = case model.selected {
+    Focus(id) | Pulling(id, _) | Linking(id) ->
+      case dict.has_key(board.nodes, id) {
+        True -> model.selected
+        False -> Idle
+      }
+    Wire(a, b) ->
+      case line(board, a, b) {
+        Ok(_) -> model.selected
+        Error(_) -> Idle
+      }
+    Clash(index) if index >= 0 ->
+      case index < list.length(supply.crossings) {
+        True -> model.selected
+        False -> Idle
+      }
+    _ -> model.selected
+  }
+  let turn = case side {
+    Teal -> 1
+    Pink -> 2
+  }
+  Model(..model, start: board, turn:, plan:, selected:, live: Some(telemetry))
 }
 
 /// Each player starts with a single core producing four energy per turn.
@@ -677,10 +744,14 @@ pub fn online(model: Model, id: Int) -> Bool {
 
 /// Construction may tap power provisionally assigned to another project.
 pub fn build_power(model: Model, id: Int) -> Int {
-  power.available(
-    budget(model.plan.board, active(model), model.plan.supply),
-    id,
-  )
+  case model.live {
+    Some(_) -> available(model, id)
+    None ->
+      power.available(
+        budget(model.plan.board, active(model), model.plan.supply),
+        id,
+      )
+  }
 }
 
 /// Work assigned on this turn, after automatic redistribution.
@@ -697,10 +768,24 @@ pub fn assigned(model: Model, p: Project) -> Int {
 
 /// Nodes that can share construction power, even if it is all assigned.
 pub fn feeders(model: Model) -> List(Node) {
-  let live =
-    power.reachable(budget(model.plan.board, active(model), model.plan.supply))
-  dict.values(model.start.nodes)
-  |> list.filter(fn(n) { online(model, n.id) && set.contains(live, n.id) })
+  let nodes = dict.values(model.start.nodes)
+  case model.live {
+    Some(_) ->
+      list.filter(nodes, fn(n) {
+        online(model, n.id) && available(model, n.id) > 0
+      })
+    None -> {
+      let live =
+        power.reachable(budget(
+          model.plan.board,
+          active(model),
+          model.plan.supply,
+        ))
+      list.filter(nodes, fn(n) {
+        online(model, n.id) && set.contains(live, n.id)
+      })
+    }
+  }
 }
 
 fn distance(a: Point, b: Point) -> Float {
@@ -727,7 +812,7 @@ fn nearest(model: Model, p: Point) -> Result(Int, String) {
     })
   case sources {
     [n, ..] -> Ok(n.id)
-    [] -> Error("No powered node can build this turn.")
+    [] -> Error("No powered node can build right now.")
   }
 }
 
@@ -807,7 +892,7 @@ fn proposal(
             _, True, _, _ ->
               Error("Finish the first conduit before connecting here.")
             _, _, True, _ -> Error("Start attacks at a powered junction.")
-            _, _, _, 0 -> Error("No energy can reach the source this turn.")
+            _, _, _, 0 -> Error("No energy can reach this source.")
             _, _, _, _ ->
               Ok(Proposal(
                 a,

@@ -1046,8 +1046,10 @@ async function gridGame(browser) {
     const end = button(page, "End turn");
     const junction = page.getByRole("button", { name: /^Teal junction 3/ });
     await page.goto(path);
-    await visible(page, "Teal’s turn");
+    await button(page, "Play computer").waitFor();
     await page.reload();
+    await button(page, "Local turns").click();
+    await visible(page, "Teal’s turn");
     await tray.waitFor();
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     const box = await page.locator("#grid-field").boundingBox();
@@ -1207,8 +1209,106 @@ async function gridGame(browser) {
   console.log("PASS Grid capacitors, shared builds, unrestricted range, crossings, blackout, core upgrade, junction attacks, Flow, retrace, touch, mouse, keyboard, history, sign-in and restart");
 }
 
+async function gridLive(browser) {
+  const page = await browser.newPage({ baseURL, viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.setDefaultTimeout(10000);
+  try {
+    await page.goto("/games/grid");
+    await button(page, "Play computer").tap();
+    await visible(page, "You play Teal");
+    const field = await page.locator("#grid-field").boundingBox();
+    const core = page.getByRole("button", { name: /^Teal core 1/ });
+    const teal = page.getByRole("button", { name: /^Teal junction/ }).first();
+    const pink = page.getByRole("button", { name: /^Pink junction/ }).first();
+    const area = await core.boundingBox();
+    const session = await page.context().newCDPSession(page);
+    const touch = (type, point) => session.send("Input.dispatchTouchEvent", { type, touchPoints: point ? [point] : [] });
+    await touch("touchStart", { x: area.x + area.width / 2, y: area.y + area.height / 2 });
+    await touch("touchMove", { x: field.x + field.width * 0.3, y: field.y + field.height / 2 });
+    await page.locator(".grid-ghost").waitFor();
+    // Hold the gesture through a server snapshot.
+    await page.getByText(/^4:5\d$/).waitFor();
+    await touch("touchEnd");
+    await session.detach();
+    await teal.waitFor();
+    await pink.waitFor();
+    await core.tap();
+    await page.getByRole("checkbox", { name: /^Upgrade to 8/ }).tap();
+    await visible(page, "Core offline");
+    await page.reload();
+    await visible(page, "You play Teal");
+    await teal.waitFor();
+    await pink.waitFor();
+    await button(page, "Resign match").tap();
+    await button(page, "Resign").tap();
+    await visible(page, "Pink wins");
+    await button(page, "Play again").tap();
+    await visible(page, "You play Teal");
+    assert.equal(await teal.count(), 0);
+    await button(page, "Resign match").tap();
+    await button(page, "Resign").tap();
+    await button(page, "Back to setup").tap();
+    assert.deepEqual(errors, []);
+    console.log("PASS Grid live touch, computer, clock, upgrade, refresh and rematch");
+    await gridPrivate(browser, page);
+  } finally {
+    await page.close();
+  }
+}
+
+async function gridPrivate(browser, host) {
+  const guest = await browser.newPage({ baseURL });
+  const spectator = await browser.newPage({ baseURL });
+  guest.setDefaultTimeout(12000);
+  spectator.setDefaultTimeout(12000);
+  try {
+    await button(host, "Invite a friend").click();
+    await visible(host, "Waiting for a player");
+    const playerLink = await host.getByLabel("Player link", { exact: true }).inputValue();
+    const watchLink = await host.getByLabel("Spectator link", { exact: true }).inputValue();
+    await guest.goto(playerLink);
+    await button(guest, "Join match").click();
+    await visible(guest, "You play Pink");
+    await visible(host, "You play Teal");
+    await spectator.goto(watchLink);
+    await button(spectator, "Watch match").click();
+    await visible(spectator, "Spectating");
+    assert.equal(await button(spectator, "Resign match").count(), 0);
+    const field = await guest.locator("#grid-field").boundingBox();
+    const core = await guest.getByRole("button", { name: /^Pink core 2/ }).boundingBox();
+    await guest.mouse.move(core.x + core.width / 2, core.y + core.height / 2);
+    await guest.mouse.down();
+    await guest.mouse.move(field.x + field.width * 0.63, field.y + field.height / 2, { steps: 8 });
+    await guest.mouse.up();
+    const pink = page => page.getByRole("button", { name: /^Pink junction/ }).first();
+    await Promise.all([host, spectator, guest].map(page => pink(page).waitFor()));
+    await guest.reload();
+    await visible(guest, "You play Pink");
+    await pink(guest).waitFor();
+    await button(host, "Resign match").click();
+    await button(host, "Resign").click();
+    await Promise.all([host, spectator, guest].map(page => visible(page, "Pink wins")));
+    await button(host, "Play again").click();
+    await visible(host, "Waiting for the other player.");
+    await button(guest, "Play again").click();
+    await visible(host, "You play Teal");
+    await visible(guest, "You play Pink");
+    await visible(spectator, "Spectating");
+    await button(guest, "Resign match").click();
+    await button(guest, "Resign").click();
+    await visible(host, "Teal wins");
+    console.log("PASS Grid private match, spectator, Pink reconnect, synced order and rematch");
+  } finally {
+    await guest.close();
+    await spectator.close();
+  }
+}
+
 async function run(browser) {
   await gridGame(browser);
+  await gridLive(browser);
   const admin = await browser.newContext({ baseURL });
   await registerMembers(browser, admin);
   await dashboardNavigation(admin);
