@@ -50,6 +50,7 @@ pub type Route {
   About
   DjotDemo
   Games
+  Grid
   Hnefatafl
   GameRoom(room: String, tab: GameTab, replay: Replay)
 
@@ -159,6 +160,7 @@ pub fn from_uri(uri: Uri) -> Route {
     ["about"] -> About
     ["djot-demo"] -> DjotDemo
     ["games"] -> Games
+    ["games", "grid"] -> Grid
     ["games", "hnefatafl"] -> Hnefatafl
     ["games", "hnefatafl", room] -> {
       let panel = case tab {
@@ -260,6 +262,7 @@ pub fn to_string(route: Route) -> String {
     ArticleEdit(id) -> "/article/" <> uri.percent_encode(id) <> "/edit"
     DjotDemo -> "/djot-demo"
     Games -> "/games"
+    Grid -> "/games/grid"
     Hnefatafl -> "/games/hnefatafl"
     GameRoom(room, tab, replay) ->
       "/games/hnefatafl/"

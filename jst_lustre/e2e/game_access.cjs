@@ -1035,7 +1035,367 @@ async function dashboardNavigation(admin) {
   console.log("PASS Phos and Debug navigation, filters, trace history and top-level Home");
 }
 
+// Both inputs resolve positions against the responsive field, never screen pixels.
+async function gridGame(browser) {
+  const path = "/games/grid";
+  for (const mobile of [true, false]) {
+    const viewport = mobile ? { width: 390, height: 844 } : { width: 1280, height: 800 };
+    const page = await browser.newPage({ baseURL, viewport, isMobile: mobile, hasTouch: mobile });
+    page.setDefaultTimeout(7500);
+    const tray = button(page, "Drag a node onto the field");
+    const end = button(page, "End turn");
+    const junction = page.getByRole("button", { name: /^Teal junction 3/ });
+    await page.goto(path);
+    await button(page, "Play computer").waitFor();
+    await page.reload();
+    await button(page, "Local turns").click();
+    await visible(page, "Teal’s turn");
+    await tray.waitFor();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    const box = await page.locator("#grid-field").boundingBox();
+    const tool = await tray.boundingBox();
+    const home = page.getByRole("button", { name: /^Teal core 1/ });
+    assert.ok(mobile ? tool.y >= box.y + box.height : tool.x + tool.width <= box.x);
+    async function pull(source, dest) {
+      const area = await source.boundingBox();
+      const start = { x: area.x + area.width / 2, y: area.y + area.height / 2 };
+      if (mobile) {
+        const session = await page.context().newCDPSession(page);
+        const touch = (type, point) => session.send("Input.dispatchTouchEvent", { type, touchPoints: point ? [point] : [] });
+        await touch("touchStart", start);
+        await touch("touchMove", dest);
+        await page.locator(".grid-ghost").waitFor();
+        await touch("touchEnd");
+        await session.detach();
+      } else {
+        await page.mouse.move(start.x, start.y);
+        await page.mouse.down();
+        await page.mouse.move(dest.x, dest.y, { steps: 6 });
+        await page.locator(".grid-ghost").waitFor();
+        await page.mouse.up();
+      }
+    }
+    const at = (x, y) => mobile
+      ? { x: box.x + box.width * y / 720, y: box.y + box.height * (1 - x / 960) }
+      : { x: box.x + box.width * x / 960, y: box.y + box.height * y / 720 };
+    const display = text => page.getByText(text, { exact: true }).waitFor();
+    await display("4 / 4");
+    const dest = at(278, 360);
+    await pull(tray, dest);
+    await junction.waitFor();
+    const node = await junction.boundingBox();
+    assert.ok(Math.abs(node.x + node.width / 2 - dest.x) < 2);
+    assert.ok(Math.abs(node.y + node.height / 2 - dest.y) < 2);
+    await visible(page, "assigned this turn.");
+    await button(page, "Undo").click();
+    await junction.waitFor({ state: "detached" });
+    await pull(home, at(636, 150));
+    await junction.waitFor();
+    const placed = await junction.boundingBox();
+    assert.ok(Math.abs(placed.x + placed.width / 2 - at(636, 150).x) < 2);
+    assert.ok(await tray.isEnabled());
+    await visible(page, "4 assigned this turn.");
+    await pull(home, at(636, 560));
+    const other = page.getByRole("button", { name: /^Teal junction 4/ });
+    await other.waitFor();
+    await visible(page, "2 assigned this turn.");
+    await junction.click();
+    await visible(page, "2 assigned this turn.");
+    await button(page, "Undo").click();
+    await other.waitFor({ state: "detached" });
+    await end.click();
+    await display("Turn 2");
+    const rival = page.getByRole("button", { name: /^Pink core 2/ });
+    // The local view turns around for the other seat.
+    await pull(rival, at(960 - 298, 720 - 141));
+    await page.getByRole("button", { name: /^Pink junction 4/ }).waitFor();
+    for (const n of [3, 4, 5]) {
+      await end.click();
+      await display("Turn " + n);
+    }
+    await display("3 / 4");
+    const crossing = page.getByRole("button", { name: /^Crossing 1 · 1 energy cancelled/ });
+    await crossing.click();
+    await button(page, "Switch off").click();
+    await visible(page, "Crossing inactive.");
+    await button(page, "Undo").click();
+    await display("3 / 4");
+    for (const name of ["Conduits", "Flow", "Available"]) assert.equal(await button(page, name).count(), 0);
+    await button(page, "Match menu").click();
+    await button(page, "Restart game").click();
+    await button(page, "Restart").press("Enter");
+    await display("Turn 1");
+
+    if (mobile) await rival.tap();
+    else await rival.click();
+    await visible(page, "Pink core · 60 HP");
+    await rival.press("Enter");
+    await tray.press("Enter");
+    await page.locator(".grid-ghost").waitFor();
+    await tray.press("ArrowDown");
+    await tray.press("Enter");
+    await junction.waitFor();
+
+    await end.click();
+    await visible(page, "Pink’s turn");
+    const requests = [];
+    page.on("request", r => requests.push(r.url()));
+    await button(page, "Match menu").click();
+    await page.getByRole("link", { name: "‹ Games" }).click();
+    if (!mobile) {
+      await page.locator("nav button").first().click();
+      await login(page, "johan-st");
+      assert.equal(page.url(), baseURL + "/games");
+      requests.length = 0;
+    }
+    await page.getByRole("link", { name: /Play Grid/ }).press("Enter");
+    await visible(page, "Pink’s turn");
+    await page.goBack();
+    await page.waitForURL(baseURL + "/games");
+    await page.goForward();
+    await visible(page, "Pink’s turn");
+    assert.deepEqual(requests, []);
+    assert.equal(await button(page, "Close menu").count(), 0);
+    await end.click();
+    await visible(page, "Turn 3");
+    await display("4 / 4");
+    await end.click();
+    await visible(page, "Turn 4");
+    await page.getByRole("button", { name: /^Teal junction 3 · 1 available here · 5 HP/ }).waitFor();
+    await end.click();
+    await visible(page, "Turn 5");
+    assert.equal(await junction.locator('circle[pathLength="200"]').count(), 0);
+    if (mobile) await junction.tap();
+    else await junction.click();
+    const upgrade = button(page, "Upgrade Output");
+    assert.equal(await upgrade.count(), 0);
+    await button(page, "Shooter 3").click();
+    await page.getByRole("button", { name: /^Teal shooter 3/ }).waitFor();
+    await button(page, "Undo").click();
+    await junction.waitFor();
+    const enemy = await rival.boundingBox();
+    await pull(home, { x: enemy.x + enemy.width / 2, y: enemy.y + enemy.height / 2 });
+    await page.locator(".grid-ghost").waitFor({ state: "detached" });
+    await visible(page, "Conduits only connect your nodes.");
+    if (mobile) await home.tap();
+    else await home.click();
+    await upgrade.click();
+    await page.getByRole("button", { name: /^Teal core 1 · offline/ }).waitFor();
+    await visible(page, "Core offline");
+    assert.ok(await tray.isDisabled());
+    await button(page, "Close selection").click();
+    await home.press("Enter");
+    await button(page, "Stop upgrade").waitFor();
+    await end.click();
+    await visible(page, "Turn 6");
+    await page.getByRole("button", { name: /^Teal junction 3 · 0 available here/ }).waitFor();
+    await end.click();
+    await home.press("Enter");
+    await button(page, "Stop upgrade").click();
+    await button(page, "Close selection").click();
+    await display("6.92 / 6.92");
+    const target = await junction.boundingBox();
+    await pull(home, { x: target.x + target.width / 2, y: target.y + target.height / 2 });
+    await page.getByRole("button", { name: /Conduit 1–3 · capacity 1 · upgrading · closed/ }).waitFor();
+    await end.click();
+    const upgraded = page.getByRole("button", { name: /Conduit 1–3 · capacity [56]\.\d+ · upgrading/ });
+    await upgraded.waitFor();
+    await end.click();
+    await upgraded.click();
+    await button(page, "Stop upgrade").click();
+    await button(page, "Close selection").click();
+    await pull(junction, at(620, 150));
+    await visible(page, "assigned this turn.");
+    await button(page, "Undo").click();
+    await junction.click();
+    await button(page, "Accumulator 2").click();
+    await end.click();
+    await end.click();
+    await end.click();
+    await end.click();
+    const bank = page.getByRole("button", { name: /^Teal accumulator 3 .*2 of 2 stored/ });
+    await bank.waitFor();
+    assert.equal(await bank.locator('circle[pathLength="200"]').count(), 1);
+    await bank.click();
+    await button(page, "Convert").click();
+    await button(page, "Shield 2").click();
+    await end.click();
+    await end.click();
+    await page.getByRole("button", { name: /^Teal shield 3/ }).click();
+    await button(page, "Destroy").click();
+    await button(page, "Destroy now").click();
+    await page.getByRole("button", { name: /^Conduit/ }).waitFor({ state: "detached" });
+    await button(page, "Undo").click();
+    await page.getByRole("button", { name: /^Teal shield 3/ }).waitFor();
+
+    await button(page, "Match menu").click();
+    await button(page, "Restart game").click();
+    await button(page, "Restart").press("Enter");
+    await visible(page, "Turn 1");
+    await page.close();
+  }
+  console.log("PASS Grid accumulators, conversion, destruction, shared builds, unrestricted range, crossings, blackout, core upgrade, shooter install, flow, retrace, touch, mouse, keyboard, history, sign-in and restart");
+}
+
+async function gridLive(browser) {
+  const page = await browser.newPage({ baseURL, viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.setDefaultTimeout(10000);
+  try {
+    await page.goto("/games/grid");
+    await button(page, "Play computer").tap();
+    await visible(page, "You play Teal");
+    const field = await page.locator("#grid-field").boundingBox();
+    const core = page.getByRole("button", { name: /^Teal core 1/ });
+    const teal = page.getByRole("button", { name: /^Teal junction/ }).first();
+    const pink = page.getByRole("button", { name: /^Pink (junction|shield)/ }).first();
+    const area = await core.boundingBox();
+    const session = await page.context().newCDPSession(page);
+    const touch = (type, point) => session.send("Input.dispatchTouchEvent", { type, touchPoints: point ? [point] : [] });
+    await touch("touchStart", { x: area.x + area.width / 2, y: area.y + area.height / 2 });
+    await touch("touchMove", { x: field.x + field.width * 0.25, y: field.y + field.height * (1 - 114 / 960) });
+    await page.locator(".grid-ghost").waitFor();
+    // Hold the gesture while the computer places its first junction.
+    await pink.waitFor();
+    await visible(page, "⚡ / 8s");
+    assert.equal(await page.getByRole("meter", { name: "Teal core health" }).getAttribute("aria-valuemax"), "60");
+    assert.equal(await page.getByText(/^\d+:\d\d$/).count(), 0);
+    await touch("touchEnd");
+    await session.detach();
+    await teal.waitFor();
+    const quick = page.getByRole("group", { name: "Fit new junction" });
+    await quick.waitFor();
+    await page.getByRole("button", { name: /^Teal junction .*building/ }).waitFor();
+    await teal.tap();
+    await button(page, "Shield 2").waitFor();
+    await quick.waitFor({state:"detached"});
+    for (const [width, height] of [[844, 390], [568, 320], [320, 568], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      const landscape = width > height;
+      const arena = await page.locator("#grid-arena").boundingBox();
+      const bounds = await page.locator("#grid-field").boundingBox();
+      assert.equal(arena.width, width);
+      assert.equal(arena.height, height);
+      const n = await teal.boundingBox();
+      const x = landscape ? 114 / 960 : 0.25;
+      const y = landscape ? 0.25 : 1 - 114 / 960;
+      assert.ok(Math.abs(n.x + n.width / 2 - bounds.x - bounds.width * x) < 3);
+      assert.ok(Math.abs(n.y + n.height / 2 - bounds.y - bounds.height * y) < 3);
+      const left = await button(page, "Shooter 3").boundingBox();
+      const right = await button(page, "Shield 2").boundingBox();
+      const bottom = await button(page, "Accumulator 2").boundingBox();
+      assert.ok(left.x < right.x && left.y < bottom.y);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight && scrollY === 0));
+    }
+    await button(page, "Shield 2").tap();
+    const guard = page.getByRole("button", { name: /^Teal shield/ });
+    await guard.waitFor();
+    await page.getByRole("button", { name: /^Conduit 1–.*dots 1\/1/ }).waitFor();
+    await core.tap();
+    await button(page, "Upgrade Output").tap();
+    await visible(page, "Core offline");
+    await visible(page, "Stop to supply the grid");
+    await button(page, "Stop upgrade").waitFor();
+    await page.reload();
+    await visible(page, "You play Teal");
+    await guard.waitFor();
+    await pink.waitFor();
+    await core.tap();
+    await button(page, "Stop upgrade").tap();
+    await button(page, "Upgrade Output").waitFor();
+    await button(page, "Boost +4").tap();
+    await visible(page,"Boost active");
+    await page.getByRole("button", { name: /^Teal core 1 · 8.* per 8s/ }).waitFor({ timeout: 14000 });
+    await button(page, "Match menu").tap();
+    await button(page, "Resign match").tap();
+    await button(page, "Resign").tap();
+    await visible(page, "Pink wins");
+    await button(page, "Play again").tap();
+    await page.getByText("Pink wins", { exact: true }).waitFor({ state: "detached" });
+    await visible(page, "You play Teal");
+    assert.equal(await guard.count(), 0);
+    await button(page, "Match menu").tap();
+    await button(page, "Resign match").tap();
+    await button(page, "Resign").tap();
+    await button(page, "Back to setup").tap();
+    assert.deepEqual(errors, []);
+    console.log("PASS Grid full-screen rotation, radial menu, live touch, computer, power, upgrade, refresh and rematch");
+    await gridPrivate(browser, page);
+  } finally {
+    await page.close();
+  }
+}
+
+async function gridPrivate(browser, host) {
+  const guest = await browser.newPage({ baseURL });
+  const spectator = await browser.newPage({ baseURL });
+  guest.setDefaultTimeout(12000);
+  spectator.setDefaultTimeout(12000);
+  try {
+    await button(host, "Invite a friend").click();
+    await visible(host, "Waiting for a player");
+    const playerLink = await host.getByLabel("Player link", { exact: true }).inputValue();
+    const watchLink = await host.getByLabel("Spectator link", { exact: true }).inputValue();
+    await guest.goto(playerLink);
+    await button(guest, "Join match").click();
+    await visible(guest, "You play Pink");
+    await visible(host, "You play Teal");
+    await spectator.goto(watchLink);
+    await button(spectator, "Watch match").click();
+    await visible(spectator, "Spectating");
+    assert.equal(await button(spectator, "Resign match").count(), 0);
+    const field = await guest.locator("#grid-field").boundingBox();
+    const core = await guest.getByRole("button", { name: /^Pink core 2/ }).boundingBox();
+    await guest.mouse.move(core.x + core.width / 2, core.y + core.height / 2);
+    await guest.mouse.down();
+    await guest.mouse.move(field.x + field.width * 0.37, field.y + field.height / 2, { steps: 8 });
+    // A snapshot that adds an enemy node must not reassign the button
+    // currently holding Pink's pointer capture.
+    await guest.locator(".grid-ghost").waitFor();
+    const hostField = await host.locator("#grid-field").boundingBox();
+    const teal = await host.getByRole("button", { name: /^Teal core 1/ }).boundingBox();
+    await host.mouse.move(teal.x + teal.width / 2, teal.y + teal.height / 2);
+    await host.mouse.down();
+    await host.mouse.move(hostField.x + hostField.width / 2, hostField.y + hostField.height * 0.65, { steps: 6 });
+    await host.mouse.up();
+    await guest.getByRole("button", { name: /^Teal junction/ }).waitFor();
+    await guest.mouse.up();
+    const pink = page => page.getByRole("button", { name: /^Pink junction/ }).first();
+    await Promise.all([host, spectator, guest].map(page => pink(page).waitFor()));
+    const fit = guest.getByRole("group", {name:"Fit new junction"});
+    await button(fit,"Shooter 3").click();
+    const planned = page => page.getByRole("button", { name: /^Pink shooter/ });
+    await Promise.all([host, spectator, guest].map(page => planned(page).waitFor()));
+    await host.getByRole("button", {name: /^Pink shooter .*building/}).waitFor();
+    await guest.reload();
+    await visible(guest, "You play Pink");
+    await planned(guest).waitFor();
+    await button(host, "Match menu").click();
+    await button(host, "Resign match").click();
+    await button(host, "Resign").click();
+    await Promise.all([host, spectator, guest].map(page => visible(page, "Pink wins")));
+    await button(host, "Play again").click();
+    await visible(host, "Waiting for the other player.");
+    await button(guest, "Play again").click();
+    await host.getByText("Pink wins", { exact: true }).waitFor({ state: "detached" });
+    await visible(host, "You play Teal");
+    await visible(guest, "You play Pink");
+    await visible(spectator, "Spectating");
+    await button(guest, "Match menu").click();
+    await button(guest, "Resign match").click();
+    await button(guest, "Resign").click();
+    await visible(host, "Teal wins");
+    console.log("PASS Grid quick fit during construction, private match, spectator, Pink reconnect, synced order and rematch");
+  } finally {
+    await guest.close();
+    await spectator.close();
+  }
+}
+
 async function run(browser) {
+  await gridGame(browser);
+  await gridLive(browser);
   const admin = await browser.newContext({ baseURL });
   await registerMembers(browser, admin);
   await dashboardNavigation(admin);

@@ -9,6 +9,127 @@ gleam test
 
 ```
 
+## Grid prototype
+
+Open `/games/grid` and choose **Play computer** to start as Teal, or
+**Invite a friend** to share a private Pink seat. Guests can play without
+an account. The host can share a separate read-only spectator link.
+The match starts once both players have joined. Refreshing the same tab
+reconnects to your seat while the match continues.
+
+### Real time
+
+The board fills the viewport. The active side starts at the bottom in
+portrait and at the left in landscape. Rotation only changes the camera.
+The game keeps the same 960 × 720 coordinates, distances and simulation state.
+Spectators see Teal's perspective.
+
+Pull from a powered site or the **+** handle to build a junction. Connect
+friendly sites by dragging one to another. A new junction costs 10 dots
+plus one per 10 units of conduit, rounded up. Construction has no range
+limit. Ten dots make one energy. A core starts at 40 dots per eight seconds.
+
+After dragging, tap **Shooter**, **Shield** or **Accumulator** in the bottom
+bar to choose a device in advance. You can also tap an unfinished junction
+to open its radial menu. The device starts drawing power only when the line
+and junction are complete. Ignore the choices to keep a plain junction.
+Tap a shooter to see its range and
+target. Tap an enemy in range to give it priority and tap that target again
+to return to automatic aim. **Actions** opens the shooter's radial menu.
+Use **Convert** to replace a device for the new device's build cost.
+The node keeps its upgrades and goes offline until paid. An accumulator
+spends its own charge first. **Destroy** asks for confirmation before
+removing a friendly site, its conduits and any dependent unfinished junctions.
+Cores cannot be dismantled.
+
+| Site | Build cost | Operation | Continuous upgrade |
+| --- | ---: | --- | --- |
+| Core | Starting site | Produces 4 energy per cycle initially | More generation with diminishing returns |
+| Junction | 1 plus conduit | Relays power | Durability |
+| Shooter | 3 | Nearest enemy in any direction within 200 units. One dot per 45° or part of a turn, then 1 energy per shot | One more unit of range per dot |
+| Shield | 2 | A wall extends 100 units to either side. Each dot stops 3 hostile dots. Blocking a shot costs 1.25 energy | Each dot extends both ends by one unit |
+| Accumulator | 2 | Stores 2 energy initially and supplies other work | Each dot adds one dot of storage |
+| Conduit | Length in dots | Shares one slot across both directions initially | Each dot increases throughput in proportion to the line's length |
+
+Choose **Upgrade** on a site or line. Retracing a line also starts its
+upgrade. The site goes offline and accepts a share of power until you tap
+**Stop upgrade**. Every payment improves it immediately and the gain is
+permanent. There is no cap or upgrade timer. A core uses its entire output
+internally. Accumulators can keep the rest of the network running.
+For an investment of E energy, core output per cycle is √(16 + 8E).
+Non-core sites also gain half a hit point per energy invested.
+
+**Boost** is a live shortcut for a continuous upgrade. It automatically
+resumes service after the core gains 4 output per cycle or the conduit
+doubles its current capacity, including fractional capacity. Tap the site
+or line and choose **Stop upgrade** to finish earlier. The computer uses
+these same orders. Boost shares available energy and never grants free work.
+
+- Numbers show local supply, except for cores showing production and
+  accumulators showing stored energy. Gold rings show how full each
+  accumulator is. An orange arc shows work on the current shot. That
+  work cannot power other tasks and is lost when the target changes.
+- Conduit labels show moving dots over capacity. The whole part limits
+  the number of dots in transit and the fraction speeds up trips. A
+  basic trip takes at least 0.8 seconds and covers up to 60 map units
+  per tick. A dot waiting to hop holds its slot. Shorter hops can improve
+  throughput. While upgrading, both directions close. Dots already inside
+  the line fund the upgrade and either end can supply it.
+- A live conduit crossing costs each side 1 energy and 1 slot per cycle.
+  Tap the crossing to switch a line. Construction, upgrades, shots and
+  shield resets share reachable power one dot at a time. Only accumulators
+  collect surplus. All other unused generation dissipates.
+- A powered shield can intercept three dots across all hostile lines
+  before it needs a dot to reset. A dashed wall is offline. Excess dots
+  pass through. Shoot the emitter directly to bypass its own wall.
+- Each unblocked hit takes 1 HP. Both sides fire before damage resolves.
+  Five hits capture a basic junction, stripping its old equipment, charge,
+  upgrades and lines. Cores are unarmed and have 60 HP. Simultaneous core
+  losses are a draw. Matches have no deadline.
+- **Menu** includes rules, the host's spectator link, resignation and
+  navigation. Live matches continue while you browse.
+
+The [Go owner](../server/games/grid/service.go) advances each live room
+in 160 ms ticks. It publishes snapshots over NATS after each simulation
+step and accepted player order. [The gateway](../server/web/grid.go) authenticates
+the WebSocket. The browser sends intentions and interpolates movement.
+JetStream keeps the latest checkpoint, command log and results for up to
+24 hours. A room with no connected clients can release its worker after three
+minutes. Resuming restores the checkpoint and simulates up to ten minutes
+of missed play. Preview uses the machine's local storage, so a redeploy can clear it.
+
+From `server/`, run `go test ./games/grid/...` for simulation, replay and
+worker recovery tests. Set `GRID_DUELS=1` and run
+`go test -count=1 -v ./games/grid/rules -run TestDuelBalance` for 1,000
+seeded bot matches in mirrored pairs. The harness reports time to first shot,
+match duration, accepted orders per player per minute, seat results and games
+still running after 12 minutes. One order can involve several taps.
+
+### Local turns
+
+Choose **Local turns** for two people sharing a device. This version stays
+in the Lustre model while you navigate. Reload to return to setup.
+
+The board uses the same gestures, prices, damage and ranges. On a
+keyboard, focus **+**, press Enter, move with the arrows and press Enter
+again to place a junction. The arrows follow screen orientation.
+
+Power is allocated once per turn. Each slot carries up to 10 dots per
+turn in this mode. Travel resolves at handoff. **Undo** restores the
+previous plan. Switch lines before placing orders. **End turn** applies
+the power spent on upgrades, completes funded builds, charges accumulators,
+resolves shots and hands the board to the other player. Shields pay for
+interceptions on the owner's next turn. Upgrade mode stays on across turns.
+
+The [power model](src/games/grid/power.gleam) uses integer hundredths
+for generation, loads and flow. Junctions conserve current. A conduit
+has a shared rating in either direction. Opposing currents at crossings
+are explicit loads and reserve capacity before construction. The model
+assumes a common voltage and omits resistance and voltage drop.
+
+Run `gleam test` for [worked examples](test/grid_test.gleam) of the
+[rules](src/games/grid.gleam), including crossings, rerouting and capture.
+
 ## Navigation
 
 | Action | Address and browser history |

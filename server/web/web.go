@@ -65,6 +65,9 @@ func New(ctx context.Context, nc *nats.Conn, jwtSecret string, l *jst_log.Logger
 	management.inviteLog = l.WithBreadcrumb("invitation")
 	bridge.articles, bridge.management = articleRepo, management
 	updates := newGameUpdates()
+	if err := (gameBoundary{management, nc, jwtSecret}).gridRoutes(ctx, s.mux); err != nil {
+		return nil, err
+	}
 	if err := (gameBoundary{management, nc, jwtSecret}).routes(ctx, s.mux, updates); err != nil {
 		return nil, err
 	}

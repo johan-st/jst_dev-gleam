@@ -4,6 +4,8 @@ import article.{type Article, ArticleV1}
 import article_feed
 import birl
 import games/board
+import games/grid
+import games/grid_live as live_grid
 import games/hnefatafl as game
 import games/lobby
 import gleam/dict.{type Dict}
@@ -57,6 +59,8 @@ import view/page/article_list
 import view/page/chat_index
 import view/page/chat_room
 import view/page/debug as page_debug
+import view/page/grid as grid_page
+import view/page/grid_live as live_grid_page
 import view/page/hnefatafl
 import view/page/index
 import view/page/profile_notifications as alerts
@@ -103,6 +107,7 @@ pub opaque type Samples {
     search: String,
     public_account: Bool,
     choice: Bool,
+    cell_selected: Bool,
     choice_sound: Bool,
     act: Bool,
     can_delegate: Bool,
@@ -137,6 +142,7 @@ fn initial_samples() -> Samples {
     search: "",
     public_account: True,
     choice: True,
+    cell_selected: False,
     choice_sound: True,
     act: False,
     can_delegate: False,
@@ -206,6 +212,7 @@ type Model {
     route: Route,
     dashboard_initial: Option(String),
     game: game.Model,
+    grid: live_grid.Model,
     lobby: lobby.Model,
     session: Session,
     session_generation: Int,
@@ -282,6 +289,7 @@ pub type Msg {
   SessionBound(Int, Msg)
   AccessMsg(access.Msg)
   GameMsg(game.Msg)
+  GridMsg(live_grid.Msg)
   LobbyMsg(lobby.Msg)
   LocationChanged(uri: Uri)
   Navigate(uri: Uri)
@@ -408,6 +416,16 @@ fn update_site(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     || session.permissions(model.session) != session.permissions(next.session)
     || session.wide(model.session) != session.wide(next.session)
     || { model.session != session.Pending && next.session == session.Pending }
+  let clear_grid = changed && model.session != session.Pending
+  let #(next, effects) = case
+    clear_grid || { model.route == routes.Grid && next.route != routes.Grid }
+  {
+    True -> {
+      let #(room, fx) = live_grid.leave(next.grid, clear_grid)
+      #(Model(..next, grid: room), effect.batch([effects, effect.map(fx, GridMsg)]))
+    }
+    False -> #(next, effects)
+  }
   let #(next, effects) = case changed {
     True -> {
       let close = stop_site_socket(model.site_socket)
@@ -709,6 +727,10 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           }),
         ]),
       )
+    }
+    GridMsg(action) -> {
+      let #(room, fx) = live_grid.update(model.grid, action)
+      #(Model(..model, grid: room), effect.map(fx, GridMsg))
     }
     GameMsg(game.SignIn) -> update(model, LoginFormToggled)
     GameMsg(game.Created(id, ok)) -> #(
@@ -1922,11 +1944,12 @@ fn save_article(model: Model, id: String) -> #(Model, Effect(Msg)) {
   }
 }
 
-// Game links use their own socket until the first non-game route.
+// Games manage their own connections.
 fn ensure_site_socket(model: Model) -> #(Model, Effect(Msg)) {
   case model.site_ws_started, model.route, model.session {
     True, _, _
     | _, routes.Games, _
+    | _, routes.Grid, _
     | _, routes.Hnefatafl, _
     | _, routes.GameRoom(..), _
     | _, _, session.Pending
@@ -2252,6 +2275,10 @@ fn update_navigation(model: Model, uri: Uri) -> #(Model, Effect(Msg)) {
   let model =
     Model(..model, chat_join:, profile_menu_open: False, notice: Ready)
   case route {
+    routes.Grid -> {
+      let #(room, fx) = live_grid.enter(model.grid)
+      #(Model(..model, route:, grid: room), effect.map(fx, GridMsg))
+    }
     routes.Access(_) -> load_access(Model(..model, route:))
     routes.Join -> {
       let #(screen, strip) = access.invitation(model.access, uri.fragment)
@@ -2280,6 +2307,13 @@ fn view(model: Model) -> Element(Msg) {
       kv_url: model.short_url_kv,
     )
   case page, session.permission_any(model.session, ["phos.view"]) {
+    page.PageGrid, _
+      if model.grid.phase == live_grid.Live || model.grid.phase == live_grid.Local
+    -> html.main([
+      mouse.navigation("mousedown", Navigate),
+      mouse.navigation("click", Navigate),
+      attr.class("fixed inset-0 h-dvh bg-zinc-900 text-zinc-100"),
+    ], [element.map(live_grid_page.view(model.grid), GridMsg)])
     page.PageDashboard(_), True ->
       html.main([attr.class("fixed inset-0")], [
         page_debug.phos_frame(model.session, model.dashboard_initial),
@@ -2296,7 +2330,8 @@ fn view_site(page: page.Page, model: Model) -> Element(Msg) {
   }
   // The board and trace waterfall use the available width on large screens.
   let layout = case page {
-    page.PageHnefatafl(..) -> "hf-game py-4"
+    page.PageGrid -> "grid-page py-4"
+    page.PageHnefatafl(..) -> "game-page py-4"
     page.PageDebug(_) -> page_debug.layout(model.session)
     _ -> "max-w-screen-md py-6 sm:py-8 md:py-10"
   }
@@ -2357,7 +2392,11 @@ fn page_content(page: page.Page, model: Model) -> List(Element(Msg)) {
         True -> element.map(hnefatafl.new_game(), GameMsg)
         False -> element.none()
       },
+      element.map(ui.game_card(grid_page.feature()), fn(action) {
+        GridMsg(live_grid.Action(action))
+      }),
     ]
+    page.PageGrid -> [element.map(live_grid_page.view(model.grid), GridMsg)]
     page.PageHnefatafl(id, tab) ->
       case model.session {
         session.Pending -> view_loading()
@@ -4828,6 +4867,50 @@ fn view_ui_components(
         ]),
       ]),
     ]),
+    element.map(ui.game_card(grid_page.feature()), fn(action) {
+      GridMsg(live_grid.Action(action))
+    }),
+    html.section([attr.class("my-6 space-y-3")], [
+      ui.flex_between(
+        html.h2([attr.class("text-lg font-semibold")], [html.text("Board tools")]),
+        ui.close_button("Clear selection", SampleChanged(fn(s) { Samples(..s, cell_selected: False) })),
+      ),
+      ui.help_text("Try the node tool with a pointer or keyboard. Gold rings show full and half charge. The second node is disabled."),
+      ui.choice_strip("Board tool state", [
+        #("Idle", !samples.cell_selected, SampleChanged(fn(s) { Samples(..s, cell_selected: False) })),
+        #("Selected", samples.cell_selected, SampleChanged(fn(s) { Samples(..s, cell_selected: True) })),
+      ]),
+      ui.radial_menu("Junction actions", [
+        ui.radial_action("Shooter", "3", grid_page.device_icon(grid.Shooter), ui.ColorOrange, True, SampleChanged(fn(s) { Samples(..s, cell_selected: True) })),
+        ui.radial_action("Shield", "2", grid_page.device_icon(grid.Shield), ui.ColorTeal, False, NoOp),
+        ui.radial_action("Connect", "", element.none(), ui.ColorNeutral, True, SampleChanged(fn(s) { Samples(..s, cell_selected: True) })),
+      ], SampleChanged(fn(s) { Samples(..s, cell_selected: False) })),
+      html.div([attr.class("w-28")], [
+        ui.board_tool(
+          "Select node tool", ui.ColorTeal, False, samples.cell_selected,
+          SampleChanged(fn(s) { Samples(..s, cell_selected: !s.cell_selected) }),
+          [mouse.primary_down(SampleChanged(fn(s) {
+            Samples(..s, cell_selected: !s.cell_selected)
+          }))],
+          [html.text("Node")],
+        ),
+      ]),
+      html.div([attr.class("grid grid-cols-2 w-28 bg-zinc-950/40")], [
+        ui.board_cell(
+          "Teal node", samples.cell_selected, False,
+          SampleChanged(fn(s) { Samples(..s, cell_selected: !s.cell_selected) }),
+          True,
+          [mouse.primary_down(SampleChanged(fn(s) {
+            Samples(..s, cell_selected: !s.cell_selected)
+          }))],
+          grid_page.piece(grid.Teal, "2", False, grid.storage_limit),
+        ),
+        ui.board_cell(
+          "Pink node", False, True, NoOp, False, [],
+          grid_page.piece(grid.Pink, "1", False, grid.unit),
+        ),
+      ]),
+    ]),
     sample_panel,
     // Form Components Section
     html.section([attr.class("space-y-6")], [
@@ -5112,7 +5195,7 @@ fn view_ui_components(
         ),
         ui.disclosure(
           "Plain details",
-          ui.Plain("hf-rules text-sm leading-relaxed space-y-3 text-zinc-400"),
+          ui.Plain("game-rules text-sm leading-relaxed space-y-3 text-zinc-400"),
           samples.plain_expanded,
           SampleChanged(fn(s) {
             Samples(..s, plain_expanded: !s.plain_expanded)
@@ -5491,9 +5574,9 @@ fn init(_) -> #(Model, Effect(Msg)) {
   }
   let route = routes.from_uri(uri)
   let access = access.empty(result.unwrap(uri.origin(uri), ""))
-  // Only the invitation form needs its one-use fragment.
+  // Keep invitation fragments out of generated navigation links.
   let base_uri = case route {
-    routes.Join | routes.ChatRoom(..) -> uri.Uri(..uri, fragment: None)
+    routes.Join | routes.ChatRoom(..) | routes.Grid -> uri.Uri(..uri, fragment: None)
     _ -> uri
   }
 
@@ -5505,6 +5588,7 @@ fn init(_) -> #(Model, Effect(Msg)) {
       route:,
       dashboard_initial: None,
       game: game.Model(..game_page(uri), auth: session.Pending),
+      grid: live_grid.init(),
       lobby: lobby.init(),
       session: session.Pending,
       session_generation: 0,

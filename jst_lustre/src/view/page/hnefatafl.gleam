@@ -224,29 +224,16 @@ pub fn games(
 
 /// The short rules preview links to setup without creating an empty room.
 pub fn new_game() -> Element(game.Msg) {
-  ui.card("hnefatafl", [
-    h.a([a.href(routes.to_string(routes.Hnefatafl)), a.class("hf-feature")], [
-      h.div([a.class("space-y-4")], [
-        h.div([], [
-          h.h2([a.class("text-2xl font-semibold")], [text("Hnefatafl")]),
-          h.p([a.class("font-light italic text-zinc-400")], [
-            text("Viking chess"),
-          ]),
-        ]),
-        h.div([a.class("flex gap-2")], [
-          ui.status_badge("1–2 players", ui.ColorTeal),
-          ui.status_badge("9 × 9", ui.ColorNeutral),
-        ]),
-        h.p([a.class("text-zinc-300")], [
-          text("Guide the king to the edge or command the army closing in."),
-        ]),
-        h.span([a.class("hf-link inline-block")], [text("Start a game →")]),
-      ]),
-      h.div([a.class("hf-mini"), a.attribute("aria-hidden", "true")], [
-        board.preview(),
-      ]),
-    ]),
-  ])
+  ui.game_card(ui.GameCard(
+    route: routes.Hnefatafl,
+    title: "Hnefatafl",
+    subtitle: "Viking chess",
+    players: "1–2 players",
+    detail: "9 × 9",
+    description: "Guide the king to the edge or command the army closing in.",
+    link: "Start a game →",
+    preview: board.preview(),
+  ))
 }
 
 fn side_button(
@@ -1389,7 +1376,7 @@ fn room_view(
           element.map(setup(model), map),
           ui.disclosure(
             "How to play",
-            ui.Plain("hf-rules mt-4"),
+            ui.Plain("game-rules mt-4"),
             model.rules_open,
             map(game.ToggleRules),
             [instructions()],
@@ -1429,6 +1416,6 @@ fn room_view(
           }
       },
     ),
-    h.div([a.class("hf-play")], [element.map(surface, map), sidebar]),
+    h.div([a.class("game-play")], [element.map(surface, map), sidebar]),
   ])
 }

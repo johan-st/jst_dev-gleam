@@ -1373,6 +1373,20 @@ pub fn modal_backdrop(onclose: msg) -> Element(msg) {
   )
 }
 
+/// Close a selection or dialog with a labeled, keyboard-accessible target.
+pub fn close_button(label: String, onclose: msg) -> Element(msg) {
+  html.button(
+    [
+      attr.class("shrink-0 min-w-11 min-h-11 text-zinc-400 hover:text-zinc-200 transition-colors text-2xl"),
+      attr.type_("button"),
+      event.on_click(onclose),
+      attr.attribute("aria-label", label),
+      attr.title(label),
+    ],
+    [html.text("×")],
+  )
+}
+
 pub fn modal(
   title: String,
   content: List(Element(msg)),
@@ -1400,17 +1414,7 @@ pub fn modal(
               html.h2([attr.class("text-xl font-semibold text-zinc-100 min-w-0 [overflow-wrap:anywhere]")], [
                 html.text(title),
               ]),
-              html.button(
-                [
-                  attr.class(
-                    "text-zinc-400 hover:text-zinc-200 transition-colors text-2xl",
-                  ),
-                  attr.type_("button"),
-                  event.on_click(onclose),
-                  attr.attribute("aria-label", "Close modal"),
-                ],
-                [html.text("×")],
-              ),
+              close_button("Close modal", onclose),
             ],
           ),
           // Content
@@ -1761,6 +1765,227 @@ pub fn sound_toggle(label: String, enabled: Bool, toggle: msg) -> Element(msg) {
         [svg.path([attr.attribute("d", "M3 9h4l5-5v16l-5-5H3z" <> icon)])],
       ),
     ],
+  )
+}
+
+/// A game directory entry with a non-interactive preview of the board.
+pub type GameCard(msg) {
+  GameCard(
+    route: Route,
+    title: String,
+    subtitle: String,
+    players: String,
+    detail: String,
+    description: String,
+    link: String,
+    preview: Element(msg),
+  )
+}
+
+/// Keep the entire entry a single link for keyboard and mouse navigation.
+pub fn game_card(game: GameCard(msg)) -> Element(msg) {
+  card(string.lowercase(game.title), [
+    html.a(
+      [attr.href(routes.to_string(game.route)), attr.class("game-feature")],
+      [
+        html.div([attr.class("space-y-4")], [
+          html.div([], [
+            html.h2([attr.class("text-2xl font-semibold")], [
+              html.text(game.title),
+            ]),
+            html.p([attr.class("font-light italic text-zinc-400")], [
+              html.text(game.subtitle),
+            ]),
+          ]),
+          html.div([attr.class("flex flex-wrap gap-2")], [
+            status_badge(game.players, ColorTeal),
+            status_badge(game.detail, ColorNeutral),
+          ]),
+          html.p([attr.class("text-zinc-300")], [html.text(game.description)]),
+          html.span([attr.class("game-link inline-block")], [
+            html.text(game.link),
+          ]),
+        ]),
+        html.div(
+          [attr.class("game-mini"), attr.attribute("aria-hidden", "true")],
+          [game.preview],
+        ),
+      ],
+    ),
+  ])
+}
+
+/// Local display choices for a single surface. The selected choice stays
+/// focusable and exposes its state to assistive technology.
+pub fn choice_strip(
+  label: String,
+  choices: List(#(String, Bool, msg)),
+) -> Element(msg) {
+  html.div(
+    [
+      attr.role("group"),
+      attr.attribute("aria-label", label),
+      attr.class("flex w-full"),
+    ],
+    list.map(choices, fn(option) {
+      let #(title, selected, action) = option
+      html.button(
+        [
+          attr.type_("button"),
+          attr.attribute("aria-pressed", case selected {
+            True -> "true"
+            False -> "false"
+          }),
+          attr.class(
+            "flex-1 min-w-0 h-11 text-sm font-semibold border-b-2 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-teal-400 "
+            <> case selected {
+              True -> "text-pink-400 border-pink-600 bg-pink-500/10"
+              False -> "text-zinc-400 border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
+            },
+          ),
+          event.on_click(action),
+        ],
+        [html.text(title)],
+      )
+    }),
+  )
+}
+
+/// Two or three actions around a central dismiss button. The clipping
+/// follows the visible sectors so adjacent controls cannot steal a tap.
+pub fn radial_menu(
+  label: String,
+  options: List(Element(msg)),
+  close: msg,
+) -> Element(msg) {
+  html.div(
+    [
+      attr.class("ui-radial"),
+      attr.role("group"),
+      attr.attribute("aria-label", label),
+      attr.attribute("data-count", int.to_string(list.length(options))),
+    ],
+    list.append(
+      list.map(options, fn(content) {
+        html.div([attr.class("ui-sector")], [content])
+      }),
+      [
+        html.div([attr.class("ui-hub")], [
+          close_button("Close selection", close),
+        ]),
+      ],
+    ),
+  )
+}
+
+/// A keyboard and touch action for a radial menu, with an optional cost.
+pub fn radial_action(
+  label: String,
+  hint: String,
+  icon: Element(msg),
+  color: Color,
+  enabled: Bool,
+  action: msg,
+) -> Element(msg) {
+  let state = case enabled {
+    True -> ButtonStateNormal
+    False -> ButtonStateDisabled
+  }
+  html.button(
+    [
+      attr.type_("button"),
+      attr.disabled(!enabled),
+      attr.class(
+        "flex flex-col items-center justify-center gap-0.5 w-full h-full text-xs font-semibold focus-visible:ring-inset focus-visible:ring-2 focus-visible:ring-white "
+        <> button_colors(color, state),
+      ),
+      event.on_click(action),
+    ],
+    [
+      icon,
+      html.span([], [html.text(label)]),
+      case hint {
+        "" -> element_none()
+        _ ->
+          html.span([attr.class("font-mono text-zinc-200")], [html.text(hint)])
+      },
+    ],
+  )
+}
+
+/// A pointer tool with an equivalent keyboard action. Limit touch capture
+/// to the handle so scrolling still works on the rest of the page.
+pub fn board_tool(
+  label: String,
+  color: Color,
+  disabled: Bool,
+  selected: Bool,
+  action: msg,
+  handlers: List(attr.Attribute(msg)),
+  content: List(Element(msg)),
+) -> Element(msg) {
+  let state = case disabled {
+    True -> ButtonStateDisabled
+    False -> ButtonStateNormal
+  }
+  html.button(
+    [
+      attr.type_("button"),
+      attr.attribute("data-ui", "board-tool"),
+      attr.attribute("aria-label", label),
+      attr.attribute("aria-pressed", case selected {
+        True -> "true"
+        False -> "false"
+      }),
+      attr.disabled(disabled),
+      attr.title(label),
+      attr.class(
+        "flex w-full items-center justify-center gap-2 min-h-14 p-2 text-sm font-medium border-l-4 select-none touch-none enabled:cursor-grab enabled:active:cursor-grabbing focus-visible:outline-teal-300 aria-pressed:ring-1 aria-pressed:ring-inset aria-pressed:ring-current "
+        <> button_colors(color, state),
+      ),
+      mouse.keyboard_click(action),
+      ..handlers
+    ],
+    content,
+  )
+}
+
+/// A board target with a native keyboard action. Custom pointer handlers
+/// own the tap, leaving click for keyboard activation alone.
+pub fn board_cell(
+  label: String,
+  selected: Bool,
+  disabled: Bool,
+  action: msg,
+  draggable: Bool,
+  pointer: List(attr.Attribute(msg)),
+  piece: Element(msg),
+) -> Element(msg) {
+  let gesture = case draggable {
+    False -> "touch-manipulation enabled:cursor-pointer"
+    True -> "touch-none enabled:cursor-grab enabled:active:cursor-grabbing"
+  }
+  let handlers = case pointer {
+    [] -> [event.on_click(action)]
+    _ -> [mouse.keyboard_click(action), ..pointer]
+  }
+  html.button(
+    [
+      attr.type_("button"),
+      attr.attribute("data-ui", "board-cell"),
+      attr.attribute("aria-label", label),
+      attr.attribute("aria-pressed", case selected {
+        True -> "true"
+        False -> "false"
+      }),
+      attr.title(label),
+      attr.disabled(disabled),
+      attr.class(
+        "relative grid w-full aspect-square min-w-0 rounded-full place-items-center disabled:cursor-default enabled:hover:bg-zinc-500/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-300 aria-pressed:ring-2 aria-pressed:ring-orange-300 " <> gesture,
+      ),
+      ..handlers
+    ],
+    [piece],
   )
 }
 

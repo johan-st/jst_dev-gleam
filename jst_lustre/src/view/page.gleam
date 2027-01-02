@@ -21,6 +21,7 @@ pub type Page {
   // Home/Index page
   PageIndex
   PageGames
+  PageGrid
   PageHnefatafl(room: String, tab: routes.GameTab)
 
   // Article-related page
@@ -86,6 +87,7 @@ pub fn from_route(
   case route {
     routes.Index -> PageIndex
     routes.Games -> PageGames
+    routes.Grid -> PageGrid
     routes.Hnefatafl -> PageHnefatafl("", routes.GameLog)
     routes.GameRoom(id, tab, _) -> PageHnefatafl(id, tab)
     routes.Articles -> {
