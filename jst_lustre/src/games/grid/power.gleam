@@ -137,3 +137,27 @@ pub fn draw(net: Circuit, targets: List(Int), demand: Int) -> #(Circuit, Int) {
 pub fn available(net: Circuit, id: Int) -> Int {
   draw(net, [id], remaining(net)).1
 }
+
+/// Feed a crossing from the nearest reachable end. Reserving one lane
+/// reduces the residual in both directions. The caller commits both sides
+/// together, so an unpowered or already busy line cannot drain its rival.
+pub fn intercept(
+  net: Circuit,
+  a: Int,
+  b: Int,
+  unit: Int,
+) -> Result(Circuit, Nil) {
+  let forward = capacity(net, a, b)
+  let reverse = capacity(net, b, a)
+  case forward >= unit && reverse >= unit {
+    False -> Error(Nil)
+    True -> {
+      let limited =
+        net |> put(a, b, forward - unit) |> put(b, a, reverse - unit)
+      case draw(limited, [a, b], unit) {
+        #(paid, sent) if sent == unit -> Ok(paid)
+        _ -> Error(Nil)
+      }
+    }
+  }
+}

@@ -106,6 +106,7 @@ pub opaque type Samples {
     public_account: Bool,
     choice: Bool,
     cell_selected: Bool,
+    grid_layer: grid.Layer,
     choice_sound: Bool,
     act: Bool,
     can_delegate: Bool,
@@ -141,6 +142,7 @@ fn initial_samples() -> Samples {
     public_account: True,
     choice: True,
     cell_selected: False,
+    grid_layer: grid.Available,
     choice_sound: True,
     act: False,
     can_delegate: False,
@@ -4849,6 +4851,9 @@ fn view_ui_components(
         ui.close_button("Clear selection", SampleChanged(fn(s) { Samples(..s, cell_selected: False) })),
       ),
       ui.help_text("Try the node tool with a pointer or keyboard. The second node is disabled."),
+      ui.choice_strip("Map numbers", grid_page.layers(samples.grid_layer, fn(layer) {
+        SampleChanged(fn(s) { Samples(..s, grid_layer: layer) })
+      })),
       html.div([attr.class("w-28")], [
         ui.board_tool(
           "Select node tool", ui.ColorTeal, False, samples.cell_selected,
@@ -4863,13 +4868,14 @@ fn view_ui_components(
         ui.board_cell(
           "Teal node", samples.cell_selected, False,
           SampleChanged(fn(s) { Samples(..s, cell_selected: !s.cell_selected) }),
+          True,
           [mouse.primary_down(SampleChanged(fn(s) {
             Samples(..s, cell_selected: !s.cell_selected)
           }))],
           grid_page.piece(grid.Teal, "4", False),
         ),
         ui.board_cell(
-          "Pink node", False, True, NoOp, [],
+          "Pink node", False, True, NoOp, False, [],
           grid_page.piece(grid.Pink, "2", False),
         ),
       ]),

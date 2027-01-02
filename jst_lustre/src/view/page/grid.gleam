@@ -1,5 +1,5 @@
 //// Free placement on a single responsive field, shared by touch, pointer
-//// and keyboard. SVG draws range and current. Native buttons select devices.
+//// and keyboard. SVG draws construction and current. Native buttons select devices.
 
 import games/grid.{
   type Model, type Msg, type Point, type Side, Pink, Point, Teal,
@@ -13,6 +13,7 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/set
+import gleam/string
 import lustre/attribute.{type Attribute, attribute as attr} as a
 import lustre/element.{type Element}
 import lustre/element/html.{text} as h
@@ -46,6 +47,17 @@ fn num(i: Int) -> String {
   int.to_string(i)
 }
 
+// Energy is measured in hundredths. Keep whole output and capacities short.
+fn energy(amount: Int) -> String {
+  let whole = num(amount / grid.unit)
+  case amount % grid.unit {
+    0 -> whole
+    n if n < 10 -> whole <> ".0" <> num(n)
+    n if n % 10 == 0 -> whole <> "." <> num(n / 10)
+    n -> whole <> "." <> num(n)
+  }
+}
+
 fn percent(i: Int, size: Int) -> String {
   float.to_string(int.to_float(i * 100) /. int.to_float(size)) <> "%"
 }
@@ -58,8 +70,9 @@ fn position(p: Point) -> Attribute(msg) {
 }
 
 /// Round and octagonal terminals distinguish the players. A double
-/// outline marks the original generator. The number is energy per turn.
+/// outline marks the original generator. The selected layer determines the number.
 pub fn piece(side: Side, level: String, core: Bool) -> Element(msg) {
+  let chars = string.length(level)
   let shape = case side {
     Teal -> "M50 14a36 36 0 1 1 0 72a36 36 0 1 1 0-72Z"
     Pink -> "M37 15H63L85 37V63L63 85H37L15 63V37Z"
@@ -102,7 +115,15 @@ pub fn piece(side: Side, level: String, core: Bool) -> Element(msg) {
           attr("y", "52"),
           attr("text-anchor", "middle"),
           attr("dominant-baseline", "middle"),
-          attr("font-size", "39"),
+          attr("font-size", case chars {
+            n if n >= 3 -> "31"
+            _ -> "39"
+          }),
+          case chars >= 4 {
+            True -> attr("textLength", "61")
+            False -> a.none()
+          },
+          attr("lengthAdjust", "spacingAndGlyphs"),
           a.class("font-mono font-semibold fill-zinc-100"),
         ],
         level,
@@ -111,52 +132,33 @@ pub fn piece(side: Side, level: String, core: Bool) -> Element(msg) {
   )
 }
 
-fn range(n: grid.Node, strong: Bool) -> Element(msg) {
-  svg.circle([
-    attr("cx", num(n.at.x)),
-    attr("cy", num(n.at.y)),
-    attr("r", num(grid.reach)),
-    a.class(ink(n.owner)),
-    attr("fill", "currentColor"),
-    attr("fill-opacity", case strong {
-      True -> ".065"
-      False -> ".015"
-    }),
-    attr("stroke", "currentColor"),
-    attr("stroke-width", "2"),
-    attr("stroke-dasharray", "9 8"),
-    attr("stroke-opacity", case strong {
-      True -> ".7"
-      False -> ".22"
-    }),
-  ])
+/// The catalog and the live board share the same layer selector.
+pub fn layers(
+  layer: grid.Layer,
+  change: fn(grid.Layer) -> msg,
+) -> List(#(String, Bool, msg)) {
+  [
+    #("Available", layer == grid.Available, change(grid.Available)),
+    #("Production", layer == grid.Output, change(grid.Output)),
+    #("Conduits", layer == grid.Conduits, change(grid.Conduits)),
+  ]
 }
 
-fn ranges(model: Model) -> List(Element(Msg)) {
-  case model.selected {
-    grid.Linking(id) | grid.Pulling(id, _) -> [
-      range(grid.node(model.start, id), True),
-    ]
-    grid.Focus(id) -> {
-      let n = grid.node(model.plan.board, id)
-      let active =
-        grid.online(model, id) && power.available(model.plan.net, id) > 0
-      [range(n, active)]
-    }
-    grid.Wire(..) -> []
-    _ -> {
-      let live = grid.feeders(model)
-      let other = case grid.active(model) {
-        Teal -> 1
-        Pink -> 0
-      }
-      let faint = case model.turn <= 2 {
-        True -> [range(grid.node(model.start, other), False)]
-        False -> []
-      }
-      list.append(faint, list.map(live, range(_, True)))
-    }
+fn legend(model: Model) -> Element(Msg) {
+  let side = grid.active(model)
+  let other = case side {
+    Teal -> Pink
+    Pink -> Teal
   }
+  let #(left, right) = case model.layer {
+    grid.Available -> #("can spend here", "can defend here")
+    grid.Output -> #("per turn", "per turn")
+    grid.Conduits -> #("line capacity", "line capacity")
+  }
+  h.div([a.class("flex justify-between gap-1 text-xs sm:text-sm")], [
+    h.span([a.class(ink(side))], [text(name(side) <> " " <> left)]),
+    h.span([a.class(ink(other))], [text(name(other) <> " " <> right)]),
+  ])
 }
 
 fn path(from: Point, to: Point) -> String {
@@ -170,79 +172,75 @@ fn path(from: Point, to: Point) -> String {
   <> num(to.y)
 }
 
-// A free placement can land directly on a line label, or two lines can
-// cross at their midpoints. Bend the newer line to keep both targets usable.
+// Conduits must stay straight so visible crossings match the rules.
+// Move the button along the segment, leaving nodes and crossings clear.
 type Trace {
-  Trace(link: grid.Link, center: Point)
+  Trace(link: grid.Link, center: Point, projected: Int, limited: Bool)
 }
 
-fn traces(board: grid.Board) -> List(Trace) {
+fn traces(model: Model, route: Option(grid.Delivery)) -> List(Trace) {
+  let board = model.plan.board
   let nodes = dict.values(board.nodes)
+  let crosses = model.plan.supply.crossings
   use placed, l <- list.fold_right(board.links, [])
   let a = grid.node(board, l.a).at
   let b = grid.node(board, l.b).at
-  let mid = Point({ a.x + b.x } / 2, { a.y + b.y } / 2)
-  let dx = b.x - a.x
-  let dy = b.y - a.y
-  let length = int.max(int.absolute_value(dx), int.absolute_value(dy))
-  let x = dy * 80 / length
-  let y = dx * 80 / length
-  let options = [mid, Point(mid.x + x, mid.y - y), Point(mid.x - x, mid.y + y)]
+  let at = fn(p) {
+    Point(a.x + { b.x - a.x } * p / 100, a.y + { b.y - a.y } * p / 100)
+  }
+  let options = list.map([50, 35, 65, 25, 75, 15, 85, 10, 90], at)
   let clear =
     list.find(options, fn(p) {
-      p.x >= 40
-      && p.x <= grid.width - 40
-      && p.y >= 40
-      && p.y <= grid.height - 40
-      && !list.any(nodes, fn(n) {
-        n.id != l.a && n.id != l.b && grid.distance2(p, n.at) < 70 * 70
-      })
+      !list.any(nodes, fn(n) { grid.distance2(p, n.at) < 52 * 52 })
+      && !list.any(crosses, fn(c) { grid.distance2(p, c.at) < 60 * 60 })
       && !list.any(placed, fn(t: Trace) {
-        grid.distance2(p, t.center) < 60 * 60
+        grid.distance2(p, t.center) < 52 * 52
       })
     })
   let center = case clear {
     Ok(p) -> p
-    Error(_) -> mid
+    Error(_) -> at(50)
   }
-  [Trace(l, center), ..placed]
+  let #(projected, limited) = case route {
+    Some(d) -> #(grid.routed(model, d, l), grid.bottleneck(model, d, l))
+    None -> #(0, False)
+  }
+  [Trace(l, center, projected, limited), ..placed]
 }
 
 fn wire(model: Model, trace: Trace) -> Element(Msg) {
-  let Trace(l, center) = trace
+  let l = trace.link
   let board = model.plan.board
   let a = grid.node(board, l.a)
   let b = grid.node(board, l.b)
+  let cap = grid.capacity(model, l)
   let flow = grid.current(model, l)
-  let #(from, to) = case flow < 0 {
-    True -> #(b.at, a.at)
-    False -> #(a.at, b.at)
+  let motion = case trace.projected {
+    0 -> flow
+    _ -> trace.projected
   }
-  // The quadratic's halfway point must coincide with the capacity button.
-  let cx = 2 * center.x - { from.x + to.x } / 2
-  let cy = 2 * center.y - { from.y + to.y } / 2
-  let d =
-    "M"
-    <> num(from.x)
-    <> " "
-    <> num(from.y)
-    <> "Q"
-    <> num(cx)
-    <> " "
-    <> num(cy)
-    <> " "
-    <> num(to.x)
-    <> " "
-    <> num(to.y)
-  let color = case model.selected == grid.Wire(l.a, l.b), a.owner == b.owner {
-    True, _ -> "text-zinc-100"
-    _, False -> "text-orange-300"
-    _, _ -> ink(a.owner)
+  let d = case motion < 0 {
+    True -> path(b.at, a.at)
+    False -> path(a.at, b.at)
   }
+  let selected = model.selected == grid.Wire(l.a, l.b)
+  let color = case
+    selected,
+    trace.limited,
+    a.owner == b.owner,
+    grid.paused(board, l)
+  {
+    True, _, _, _ -> "text-zinc-100"
+    _, _, _, True -> "text-zinc-500"
+    _, True, _, _ -> "text-orange-300"
+    _, _, False, _ -> "text-violet-300"
+    _, _, True, _ -> ink(a.owner)
+  }
+
   let progress = case grid.project(board, l.a, l.b) {
     Error(_) -> element.none()
     Ok(p) -> {
-      let done = grid.progress(board, l, p)
+      let done = grid.progress(p)
       let reverse = case flow < 0 {
         True -> p.from == l.a
         False -> p.from == l.b
@@ -264,21 +262,29 @@ fn wire(model: Model, trace: Trace) -> Element(Msg) {
     svg.path([attr("d", d), attr("stroke-width", "15"), attr("opacity", ".16")]),
     svg.path([
       attr("d", d),
-      attr("stroke-width", num(int.min(l.rating + 3, 10))),
-      attr("opacity", ".8"),
-      attr("stroke-dasharray", case l.rating {
+      attr("stroke-width", num(int.min(cap / grid.unit + 3, 10))),
+      attr("opacity", case cap, motion {
+        0, _ -> ".5"
+        _, 0 -> ".72"
+        _, _ -> "1"
+      }),
+      attr("stroke-dasharray", case cap {
         0 -> "6 7"
         _ -> "none"
       }),
     ]),
     progress,
-    case flow {
+    case motion {
       0 -> element.none()
       _ ->
         svg.path([
           attr("d", d),
           attr("stroke-width", "7"),
           a.class("grid-flow stroke-zinc-50"),
+          attr("opacity", case trace.projected {
+            0 -> ".9"
+            _ -> ".62"
+          }),
         ])
     },
   ])
@@ -297,12 +303,36 @@ fn pointer_line(model: Model) -> Element(Msg) {
     grid.Aim(p) | grid.Pulling(_, p) ->
       case preview(model, p) {
         Ok(q) ->
-          svg.path([
-            attr("d", path(grid.node(model.start, q.from).at, q.at)),
-            attr("stroke-dasharray", "10 8"),
-            attr("stroke-width", "4"),
-            attr("stroke", "currentColor"),
-            a.class(ink(grid.active(model))),
+          svg.g([], [
+            svg.path([
+              attr("d", path(grid.node(model.start, q.from).at, q.at)),
+              attr("stroke-dasharray", "10 8"),
+              attr("stroke-width", "4"),
+              attr("stroke", "currentColor"),
+              a.class(ink(grid.active(model))),
+            ]),
+            ..list.map(grid.crossings_ahead(model, q), fn(at) {
+              svg.g(
+                [
+                  attr(
+                    "transform",
+                    "translate(" <> num(at.x) <> " " <> num(at.y) <> ")",
+                  ),
+                ],
+                [
+                  svg.circle([
+                    attr("r", "23"),
+                    a.class("fill-zinc-950 stroke-orange-300"),
+                    attr("stroke-width", "3"),
+                  ]),
+                  svg.path([
+                    attr("d", "M-10 -10L10 10M10 -10L-10 10"),
+                    attr("stroke-width", "6"),
+                    a.class("stroke-orange-300"),
+                  ]),
+                ],
+              )
+            })
           ])
         _ -> element.none()
       }
@@ -331,10 +361,7 @@ fn sketch(model: Model, mini: Bool, lines: List(Trace)) -> Element(Msg) {
         )
       })
   }
-  let circles = case mini || grid.won(model.start) {
-    True -> []
-    False -> ranges(model)
-  }
+
   h.svg(
     [
       attr("viewBox", "0 0 " <> num(grid.width) <> " " <> num(grid.height)),
@@ -355,7 +382,6 @@ fn sketch(model: Model, mini: Bool, lines: List(Trace)) -> Element(Msg) {
         a.class("stroke-zinc-600"),
       ]),
       ..list.flatten([
-        circles,
         labels,
         list.map(lines, wire(model, _)),
         [pointer_line(model)],
@@ -386,6 +412,17 @@ fn terminal(
   }
   let upgrading = set.contains(model.plan.upgrades, n.id)
   let building = grid.pending(model.plan.board, n.id)
+  let local = case mini {
+    True -> grid.production(n.level)
+    False -> grid.available(model, n.id)
+  }
+  let value = case model.layer, upgrading, building {
+    _, True, _ -> "Ⅱ"
+    _, _, True -> "…"
+    grid.Available, _, _ -> energy(local)
+    grid.Output, _, _ -> energy(grid.production(n.level))
+    grid.Conduits, _, _ -> ""
+  }
   let title =
     name(n.owner)
     <> " "
@@ -393,23 +430,20 @@ fn terminal(
     <> " "
     <> num(n.id + 1)
     <> " · "
-    <> num(n.level)
+    <> energy(grid.production(n.level))
     <> " per turn"
     <> case upgrading, building {
       True, _ -> " · offline"
       _, True -> " · building"
-      _, _ -> ""
+      _, _ ->
+        case n.owner == grid.active(model) {
+          True -> " · " <> energy(local) <> " available here"
+          False -> " · " <> energy(local) <> " defense"
+        }
     }
-  let token =
-    piece(
-      n.owner,
-      case upgrading {
-        True -> "Ⅱ"
-        False -> num(n.level)
-      },
-      grid.core(n.id),
-    )
-  let drag = case !mini && !locked && grid.online(model, n.id) {
+  let token = piece(n.owner, value, grid.core(n.id))
+
+  let drag = case !mini && !locked {
     True -> [
       pointer("pointerdown", Some(n.id)),
       pointer("pointermove", Some(n.id)),
@@ -418,24 +452,22 @@ fn terminal(
     ]
     False -> []
   }
-  let enabled = case model.selected {
-    grid.Linking(id) -> grid.in_range(grid.node(model.start, id).at, n.at)
-    _ -> True
-  }
+
   pin(n.at, False, case mini {
     True -> token
     False ->
       ui.board_cell(
         title,
         here,
-        locked || !enabled,
+        locked,
         grid.Pick(n.id),
+        grid.online(model, n.id),
         drag,
         h.span(
           [
             a.classes([
               #("block w-full", True),
-              #("opacity-40", !enabled || upgrading || building),
+              #("opacity-60", upgrading || building),
               #("rounded-full ring-1 ring-orange-300", upgrading || building),
             ]),
           ],
@@ -446,16 +478,25 @@ fn terminal(
 }
 
 fn rating(model: Model, trace: Trace, locked: Bool) -> Element(Msg) {
-  let Trace(l, center) = trace
-  let a = grid.node(model.plan.board, l.a)
-  let b = grid.node(model.plan.board, l.b)
+  let l = trace.link
+  let board = model.plan.board
   let selected = model.selected == grid.Wire(l.a, l.b)
-  let #(value, suffix) = case grid.project(model.plan.board, l.a, l.b) {
+  let cap = grid.capacity(model, l)
+  let paused = grid.paused(board, l)
+  let #(value, suffix) = case grid.project(board, l.a, l.b) {
     Ok(p) -> {
-      let progress = num(p.total - p.left) <> "/" <> num(p.total)
-      #(progress, " · building " <> progress)
+      let progress = num(grid.progress(p)) <> "%"
+      let mark = case p.left {
+        0 -> "✓"
+        _ -> progress
+      }
+      #(mark, " · building " <> progress)
     }
-    Error(_) -> #(num(l.rating), "")
+    Error(_) ->
+      case paused {
+        True -> #("Ⅱ", " · switched off")
+        False -> #(energy(cap), " · " <> energy(cap) <> " usable")
+      }
   }
   let label =
     "Conduit "
@@ -465,19 +506,23 @@ fn rating(model: Model, trace: Trace, locked: Bool) -> Element(Msg) {
     <> " · capacity "
     <> num(l.rating)
     <> suffix
-  let color = case a.owner == b.owner {
-    True -> ink(a.owner)
-    False -> "text-orange-300"
+  let color = case
+    grid.owner(board, l),
+    trace.limited || cap != l.rating * grid.unit
+  {
+    _, True -> "text-orange-300"
+    Some(side), _ -> ink(side)
+    None, _ -> "text-violet-300"
   }
-  pin(
-    center,
-    True,
-    ui.board_cell(
-      label,
-      selected,
-      locked,
-      grid.PickLink(l.a, l.b),
-      [],
+  let show =
+    model.layer == grid.Conduits
+    || l.rating == 0
+    || paused
+    || selected
+    || trace.limited
+    || grid.project(board, l.a, l.b) != Error(Nil)
+  let badge = case show {
+    True ->
       h.span(
         [
           a.class(
@@ -486,16 +531,86 @@ fn rating(model: Model, trace: Trace, locked: Bool) -> Element(Msg) {
           ),
         ],
         [text(value)],
+      )
+    False ->
+      h.span(
+        [
+          a.class(
+            "w-[max(5px,1cqw)] aspect-square rounded-full bg-current ring-1 ring-zinc-950 "
+            <> color,
+          ),
+        ],
+        [],
+      )
+  }
+  pin(
+    trace.center,
+    True,
+    ui.board_cell(
+      label,
+      selected,
+      locked,
+      grid.PickLink(l.a, l.b),
+      False,
+      [],
+      badge,
+    ),
+  )
+}
+
+fn crossing(
+  model: Model,
+  c: grid.Crossing,
+  index: Int,
+  locked: Bool,
+) -> Element(Msg) {
+  let #(tone, label) = case c.live {
+    True -> #(
+      "text-orange-300 border-orange-300",
+      "1 energy cancelled on each side",
+    )
+    False -> #("text-zinc-400 border-zinc-500", "no cancellation")
+  }
+  pin(
+    c.at,
+    True,
+    ui.board_cell(
+      "Crossing " <> num(index + 1) <> " · " <> label,
+      model.selected == grid.Clash(index),
+      locked,
+      grid.InspectClash(index),
+      False,
+      [],
+      h.span(
+        [
+          a.class(
+            "grid place-items-center w-[max(18px,4.2cqw)] aspect-square rounded-full bg-zinc-950 border text-[max(15px,3cqw)] font-bold leading-none "
+            <> tone,
+          ),
+        ],
+        [text("×")],
       ),
     ),
   )
+}
+
+fn duration(turns: Int) -> String {
+  case turns {
+    1 -> "1 turn"
+    _ -> num(turns) <> " turns"
+  }
 }
 
 fn ghost(model: Model) -> Element(Msg) {
   case model.selected {
     grid.Aim(p) | grid.Pulling(_, p) -> {
       let #(at, valid, junction, cost) = case preview(model, p) {
-        Ok(q) -> #(q.at, True, q.junction, num(q.cost) <> " energy")
+        Ok(q) -> #(
+          q.at,
+          True,
+          q.junction,
+          energy(q.cost) <> " · " <> duration(grid.turns(model, q)),
+        )
         _ -> #(p, False, True, "")
       }
       let clamped =
@@ -523,8 +638,14 @@ fn ghost(model: Model) -> Element(Msg) {
                 [
                   a.classes([
                     #(
-                      "absolute text-xs whitespace-nowrap bg-zinc-900 text-zinc-100 px-1.5 py-0.5 left-1/2 -translate-x-1/2",
+                      "absolute text-xs whitespace-nowrap bg-zinc-900 text-zinc-100 px-1.5 py-0.5",
                       True,
+                    ),
+                    #("left-0", at.x < 185),
+                    #("right-0", at.x > grid.width - 185),
+                    #(
+                      "left-1/2 -translate-x-1/2",
+                      at.x >= 185 && at.x <= grid.width - 185,
                     ),
                     #("bottom-full mb-1", at.y > 130),
                     #("top-full mt-1", at.y <= 130),
@@ -600,7 +721,7 @@ fn tray(model: Model, locked: Bool) -> Element(Msg) {
       [
         h.span([a.class("block w-10 shrink-0")], [piece(side, "+", False)]),
         h.span([], [text("Node")]),
-        h.span([a.class("text-xs text-zinc-300")], [text("1–2 energy")]),
+        h.span([a.class("text-xs text-zinc-300")], [text("Drag to build")]),
       ],
     ),
   ])
@@ -610,10 +731,24 @@ fn field(model: Model, mini: Bool) -> Element(Msg) {
   let locked =
     grid.won(model.start) || model.confirming || model.plan.overload != None
   let board = model.plan.board
-  let lines = traces(board)
+  let route = case model.selected, locked {
+    grid.Focus(id), False ->
+      case grid.pending(board, id) || set.contains(model.plan.upgrades, id) {
+        False -> Some(grid.delivery(model, id))
+        True -> None
+      }
+    _, _ -> None
+  }
+  let lines = traces(model, route)
   let tools = case mini {
     True -> []
-    False -> list.map(lines, rating(model, _, locked))
+    False ->
+      list.append(
+        list.map(lines, rating(model, _, locked)),
+        list.index_map(model.plan.supply.crossings, fn(c, i) {
+          crossing(model, c, i, locked)
+        }),
+      )
   }
   let nodes =
     dict.values(board.nodes) |> list.map(terminal(model, _, mini, locked))
@@ -652,7 +787,15 @@ fn field(model: Model, mini: Bool) -> Element(Msg) {
     )
   case mini {
     True -> surface
-    False -> h.div([a.class("grid-bench")], [tray(model, locked), surface])
+    False ->
+      h.div([a.class("grid-bench")], [
+        h.div([a.class("grid-layers")], [
+          ui.choice_strip("Map numbers", layers(model.layer, grid.ShowLayer)),
+        ]),
+        tray(model, locked),
+        surface,
+        h.div([a.class("grid-legend")], [legend(model)]),
+      ])
   }
 }
 
@@ -675,6 +818,7 @@ pub fn feature() -> ui.GameCard(Msg) {
         grid.Link(4, 5, 1),
       ],
       [],
+      set.new(),
     )
   let demo = grid.Model(..start, start: board, plan: grid.fresh(board, Teal))
   ui.GameCard(
@@ -705,6 +849,10 @@ fn action(model: Model, label: String, msg: Msg) -> Element(Msg) {
   )
 }
 
+fn clash_count(model: Model) -> Int {
+  model.plan.supply.crossings |> list.filter(fn(c) { c.live }) |> list.length
+}
+
 fn hint(model: Model) -> String {
   case model.feedback, model.selected {
     message, _ if message != "" -> message
@@ -712,25 +860,63 @@ fn hint(model: Model) -> String {
       case preview(model, p) {
         Ok(q) -> {
           let what = case q.junction, q.rating {
-            True, _ -> "Build junction and line"
-            _, 1 -> "Connect nodes"
-            _, _ -> "Raise capacity to " <> num(q.rating)
+            True, _ -> "Junction"
+            _, 1 -> "Connect"
+            _, _ -> "Capacity " <> num(q.rating)
           }
-          what <> " · " <> num(q.cost) <> " energy"
+          let sites = list.length(grid.crossings_ahead(model, q))
+          let warning = case sites {
+            0 -> ""
+            1 -> " · 1 opposing crossing"
+            n -> " · " <> num(n) <> " opposing crossings"
+          }
+          what
+          <> " · "
+          <> energy(q.cost)
+          <> " energy · "
+          <> duration(grid.turns(model, q))
+          <> " · "
+          <> energy(grid.available(model, q.from))
+          <> " available here"
+          <> warning
         }
         Error(reason) -> reason
       }
     _, grid.Linking(_) ->
-      "Select a node in range. Following an existing line doubles its capacity."
-    _, grid.Focus(_) | _, grid.Wire(..) -> ""
+      "Select any other node. Repeating an existing path doubles its capacity."
+    _, grid.Focus(_) | _, grid.Wire(..) | _, grid.Clash(_) -> ""
     _, _ ->
-      case model.plan.construction, power.remaining(model.plan.net) {
-        [_, ..], 0 ->
-          "Construction used this turn’s energy. End turn to continue."
-        _, 0 -> "All energy used. End your turn to hand over."
-        _, _ ->
-          "Pull from your node to build. Pull along a conduit to upgrade it. Tap a node to manage it."
+      case
+        clash_count(model),
+        power.remaining(model.plan.net),
+        model.plan.construction
+      {
+        n, 0, _ if n > 0 ->
+          "No free energy. Tap × on the map to inspect a crossing or switch off your line."
+        _, 0, [_, ..] ->
+          "Construction used your remaining energy. End turn to continue."
+        _, 0, _ -> "All energy used. End your turn to hand over."
+        _, _, _ ->
+          "Pull from a node to build. Tap a node to see its supply routes or upgrade it."
       }
+  }
+}
+
+fn spending(model: Model) -> Element(Msg) {
+  let cancelled = clash_count(model)
+  let spent =
+    grid.output(model, grid.active(model))
+    - power.remaining(model.plan.net)
+    - cancelled
+    * grid.unit
+  case cancelled, spent {
+    0, 0 -> element.none()
+    0, _ -> ui.help_text(energy(spent) <> " spent this turn")
+    n, 0 -> ui.help_text(num(n) <> " cancelled at crossings")
+    n, _ ->
+      ui.help_text(
+        num(n) <> " cancelled at crossings · " <> energy(spent) <> " spent",
+      )
   }
 }
 
@@ -772,7 +958,7 @@ fn controls(model: Model) -> Element(Msg) {
       [
         attr("aria-live", "polite"),
         attr("aria-atomic", "true"),
-        a.class("space-y-3 pt-2"),
+        a.class("space-y-2"),
       ],
       [
         ui.flex_between(
@@ -784,9 +970,9 @@ fn controls(model: Model) -> Element(Msg) {
           False ->
             h.div([a.class("space-y-1")], [
               ui.flex_between(
-                h.span([a.class("text-sm")], [text("Energy available")]),
+                h.span([a.class("text-sm")], [text("Network remaining")]),
                 h.span([a.class("font-mono " <> ink(side))], [
-                  text(num(left) <> " / " <> num(total)),
+                  text(energy(left) <> " / " <> energy(total)),
                 ]),
               ),
               h.div([a.class("h-1 bg-zinc-700")], [
@@ -798,6 +984,7 @@ fn controls(model: Model) -> Element(Msg) {
                   [],
                 ),
               ]),
+              spending(model),
             ])
         },
         case prompt {
@@ -808,7 +995,7 @@ fn controls(model: Model) -> Element(Msg) {
     ),
     case model.selected {
       grid.Idle -> element.none()
-      _ -> h.div([a.class("mt-3")], [inspector(model)])
+      _ -> h.div([a.class("mt-1")], [inspector(model)])
     },
     h.div([a.class("mt-3 grid grid-flow-col auto-cols-fr gap-3")], buttons),
   ])
@@ -820,10 +1007,7 @@ fn details(
   actions: List(Element(Msg)),
 ) -> Element(Msg) {
   h.div([a.class("space-y-2")], [
-    ui.flex_between(
-      h.h3([a.class("font-semibold")], [text(title)]),
-      ui.close_button("Close selection", grid.Cancel),
-    ),
+    selected_heading(title),
     ui.help_text(description),
     case actions {
       [] -> element.none()
@@ -833,11 +1017,83 @@ fn details(
 }
 
 fn work_status(p: grid.Project) -> String {
-  let progress = num(p.total - p.left) <> " / " <> num(p.total) <> " energy"
+  let progress =
+    energy(p.total - p.left) <> " of " <> energy(p.total) <> " energy"
   case p.left {
     0 -> progress <> " · Online next turn."
-    _ -> progress <> " · Work continues on the builder’s next turn."
+    _ -> progress <> " · " <> energy(p.left) <> " left to build."
   }
+}
+
+fn selected_heading(title: String) -> Element(Msg) {
+  ui.flex_between(
+    h.h3([a.class("font-semibold")], [text(title)]),
+    ui.close_button("Close selection", grid.Cancel),
+  )
+}
+
+fn comparison(
+  side: Side,
+  label: String,
+  amount: Int,
+  maximum: Int,
+) -> Element(Msg) {
+  h.div([a.class("space-y-1 text-sm " <> ink(side))], [
+    ui.flex_between(
+      h.span([], [text(label)]),
+      h.strong([a.class("font-mono")], [text(energy(amount))]),
+    ),
+    h.div([a.class("h-1 bg-zinc-700")], [
+      h.div(
+        [
+          a.class("h-full bg-current"),
+          a.style([#("width", percent(amount, maximum))]),
+        ],
+        [],
+      ),
+    ]),
+  ])
+}
+
+fn target_actions(model: Model, n: grid.Node, title: String) -> Element(Msg) {
+  let defense = grid.defense(model, n.id)
+  let cost = defense + grid.unit
+  let d = grid.delivery(model, n.id)
+  let short = cost - d.amount
+  let reached = d.amount
+  let maximum = int.max(cost, reached)
+  let limited = list.any(model.start.links, grid.bottleneck(model, d, _))
+  let reason = case short, limited, reached {
+    s, _, _ if s <= 0 ->
+      "You can beat the defense by 1. End the turn after overloading."
+    _, True, _ -> "Widen an orange line or add a route."
+    _, _, 0 -> "Connect a powered node to this target."
+    _, _, _ -> "Add production or free up power to attack."
+  }
+  let gap = case short > 0 {
+    True ->
+      "Need " <> energy(cost) <> " to capture. " <> energy(short) <> " short. "
+    False -> ""
+  }
+  h.div([a.class("space-y-2")], [
+    selected_heading(title),
+    comparison(grid.active(model), "You can deliver", reached, maximum),
+    comparison(n.owner, name(n.owner) <> " defense", defense, maximum),
+    h.p([a.class("text-sm text-zinc-300")], [
+      h.strong([a.class("text-zinc-100")], [text(gap)]),
+      text(reason),
+    ]),
+    case short > 0 {
+      True -> element.none()
+      False ->
+        ui.button_on_click(
+          "Overload · " <> energy(cost),
+          ui.ColorOrange,
+          ui.ButtonStateNormal,
+          grid.Overload,
+        )
+    },
+  ])
 }
 
 fn node_actions(model: Model, id: Int) -> Element(Msg) {
@@ -849,62 +1105,46 @@ fn node_actions(model: Model, id: Int) -> Element(Msg) {
     _, _ -> "generator"
   }
   let upgrading = set.contains(model.plan.upgrades, id)
+  let local = grid.available(model, id)
+  let produced = energy(grid.production(n.level))
   let title =
     name(n.owner)
     <> " "
     <> kind
     <> case upgrading {
       True -> " · offline"
-      False -> " · " <> num(n.level) <> " / turn"
+      False -> " · " <> produced <> " / turn"
     }
-  let available = power.available(model.plan.net, id)
   case
     list.find(board.projects, fn(p) { p.junction && p.to == id }),
     n.owner == grid.active(model)
   {
     Ok(p), _ -> details("Building junction", work_status(p), [])
-    _, False -> {
-      let defense = grid.defense(model, id)
-      let cost = defense + 1
-      details(
-        title,
-        "Defense "
-          <> num(defense)
-          <> " · You can deliver "
-          <> num(available)
-          <> ".",
-        [
-          ui.button_on_click(
-            "Overload · " <> num(cost),
-            ui.ColorOrange,
-            state(available >= cost),
-            grid.Overload,
-          ),
-        ],
-      )
-    }
+    _, False -> target_actions(model, n, title)
     _, True -> {
       let can = grid.can_upgrade(model, id)
       let fixed = grid.core(id) || n.level == grid.max_level
       let info = case upgrading, fixed, can {
         True, _, _ ->
           "No generation or relay this turn. Produces "
-          <> num(n.level + 1)
+          <> energy(grid.production(n.level + 1))
           <> " next turn."
-        _, True, _ -> "Fixed output. Can draw " <> num(available) <> " here."
-        _, _, True -> "Upgrading stops generation and relay for this turn."
+        _, True, _ -> energy(local) <> " available here. Output is fixed."
+        _, _, True ->
+          energy(local) <> " available here. Upgrading takes this node offline."
         _, _, False ->
-          "The rest of the network must supply "
+          energy(local)
+          <> " available here. The other nodes must supply "
           <> num(n.level + 1)
-          <> " while this node is offline."
+          <> " for this upgrade."
       }
       let checkbox = case fixed {
         True -> element.none()
         False ->
           ui.form_checkbox(
             "Upgrade to "
-              <> num(n.level + 1)
-              <> " · "
+              <> energy(grid.production(n.level + 1))
+              <> " / turn · "
               <> num(n.level + 1)
               <> " energy",
             "grid-upgrade",
@@ -913,7 +1153,7 @@ fn node_actions(model: Model, id: Int) -> Element(Msg) {
             grid.CheckUpgrade,
           )
       }
-      let connect = case !upgrading && available > 0 {
+      let connect = case !upgrading && local > 0 {
         True -> ui.quiet_action("Connect", "Connect", grid.BeginLink)
         False -> element.none()
       }
@@ -922,30 +1162,84 @@ fn node_actions(model: Model, id: Int) -> Element(Msg) {
   }
 }
 
+fn switch(model: Model, l: grid.Link) -> Element(Msg) {
+  let board = model.plan.board
+  let off = grid.paused(board, l)
+  case
+    grid.owner(board, l) == Some(grid.active(model)) && l.rating > 0,
+    grid.can_switch(model, l)
+  {
+    False, _ -> element.none()
+    True, False -> ui.help_text("Switch lines before giving orders.")
+    True, True ->
+      ui.button_on_click(
+        case off {
+          True -> "Switch on"
+          False -> "Switch off"
+        },
+        ui.ColorNeutral,
+        ui.ButtonStateNormal,
+        grid.ToggleLine(l.a, l.b),
+      )
+  }
+}
+
+fn crossing_actions(model: Model, index: Int) -> Element(Msg) {
+  let assert Ok(c) = list.first(list.drop(model.plan.supply.crossings, index))
+  let l = grid.crossing_line(c, grid.active(model))
+  let label = case c.live {
+    True -> "1 energy cancelled per side"
+    False -> "Crossing inactive"
+  }
+  let explanation = case c.live {
+    True -> "The two currents cancel. Both lines lose 1 capacity."
+    False -> "Both lines need power and a free lane to cancel."
+  }
+  let capacity = fn(l) {
+    energy(grid.capacity(model, l)) <> " / " <> num(l.rating)
+  }
+  details(
+    label,
+    explanation
+      <> " Teal "
+      <> capacity(c.teal)
+      <> " · Pink "
+      <> capacity(c.pink)
+      <> " usable.",
+    [switch(model, l)],
+  )
+}
+
 fn wire_actions(model: Model, a: Int, b: Int) -> Element(Msg) {
   let board = model.plan.board
   let assert Ok(l) = grid.line(board, a, b)
   let flow = int.absolute_value(grid.current(model, l))
+  let usable = grid.capacity(model, l)
   let title = "Conduit · capacity " <> num(l.rating)
   case grid.project(board, a, b) {
     Ok(p) ->
-      details(
-        title <> " → " <> num(int.max(1, l.rating * 2)),
-        work_status(p),
-        [],
-      )
+      details(title <> " → " <> num(int.max(1, l.rating * 2)), work_status(p), [
+        switch(model, l),
+      ])
     Error(_) -> {
-      let buttons = case grid.redraw(model, a, b) {
-        Ok(q) -> [action(model, "Upgrade · " <> num(q.cost), grid.Upgrade)]
-        Error(_) -> []
+      let upgrade = case grid.redraw(model, a, b) {
+        Ok(q) -> action(model, "Upgrade · " <> energy(q.cost), grid.Upgrade)
+        Error(_) -> element.none()
       }
-      details(
-        title,
-        "Flow this turn "
-          <> num(flow)
-          <> ". Pull between the endpoints to double capacity.",
-        buttons,
-      )
+      let info = case grid.paused(board, l), usable < l.rating * grid.unit {
+        True, _ -> "Switched off. Power cannot cross this line."
+        _, True ->
+          energy(l.rating * grid.unit - usable)
+          <> " cancelled at crossings. "
+          <> energy(usable - flow)
+          <> " remaining."
+        _, _ ->
+          energy(flow)
+          <> " flowing · "
+          <> energy(usable - flow)
+          <> " remaining."
+      }
+      details(title, info, [upgrade, switch(model, l)])
     }
   }
 }
@@ -959,12 +1253,14 @@ fn inspector(model: Model) -> Element(Msg) {
     _, grid.Focus(id) -> node_actions(model, id)
     _, grid.Linking(_) | _, grid.Aim(_) | _, grid.Pulling(..) ->
       ui.quiet_action("Cancel", "Cancel placement", grid.Cancel)
+    _, grid.Clash(index) -> crossing_actions(model, index)
+
     _, grid.Wire(a, b) -> wire_actions(model, a, b)
     _, grid.Idle ->
       h.div([a.class("space-y-2")], [
         h.h3([a.class("font-semibold")], [text("Overload the opposing core")]),
         ui.help_text(
-          "Connect to an enemy node and deliver more power than its network can supply.",
+          "Deliver 1 more than its defense to win. Nodes share power, so their available amounts change together.",
         ),
       ])
   }
@@ -972,12 +1268,13 @@ fn inspector(model: Model) -> Element(Msg) {
 
 fn rules(model: Model) -> Element(Msg) {
   let paragraphs = [
-    "Take turns on this device. Each core makes 1 energy per turn. Unused energy disappears.",
-    "Pull from a powered node. Release on open ground for a junction, or on another node to connect. The endpoint stops at the 240-unit range limit.",
-    "One energy builds the junction and up to 160 units of line. Longer lines need 2. Unfinished work draws available power at the start of your turns. Orange lines show progress. Completed work goes online next turn.",
-    "Pull between the same endpoints again to double capacity from 1 to 2, 4, 8 and beyond. Each extra lane takes work. The old capacity stays active during construction. Separate paths add capacity. Crossing lines stay separate.",
-    "Tap a node and check Upgrade. Level 0 relays power. Levels 1–5 generate that much per turn. The rest of the network must supply the new level while the node is offline. Uncheck to cancel. × closes the selection.",
-    "Either side can attack over a connecting line. Select the enemy node and deliver more than its network can supply there. A capture cuts its old lines and resets it to level 0. Take the enemy core to win.",
+    "Take turns on this device. The goal is to overload the other core. Each core produces 4 per turn. Unused power expires.",
+    "Available shows the most you could spend at each of your nodes right now and the maximum defense at each enemy node. These amounts share the same supply. Tap a node to preview its routes. Orange numbers mark full lines.",
+    "Pull from a node to build anywhere. A line costs 0.01 energy per map unit, including its endpoint. The preview shows the price and estimated turns at current supply. Orange shows construction progress. Unfinished lines draw from the source on your turns, oldest first. Finished work activates next turn.",
+    "Conduits start at 1 per turn. Pull along the same path again to double capacity to 2, 4, 8 and beyond. Each extra lane costs the length of the route. A line keeps its old capacity during upgrades.",
+    "Teal energy and Pink anti-energy cancel at an orange ×. Each powered crossing uses 1 energy and 1 capacity from both networks each turn. The oldest routes get priority. Tap × to inspect it. Switch off your line before giving orders to stop the drain. Gray crossings are inactive.",
+    "Friendly crossings and violet attack lines do not cancel. Connect to an enemy node, then deliver 1 more than its defense to capture it. A captured generator becomes a junction and loses its old supply lines.",
+    "Production shows what each node makes. Junctions produce 0. Each level adds 4, up to 20. Tap a node and check Upgrade. The other nodes must supply the new level in energy while this node is offline. Uncheck to cancel. × closes the selection.",
     "The Node tool chooses the nearest powered source. Press Enter, move with arrows, then press Enter again. Use Connect for an existing destination. Undo reverses your last action. Refresh starts a new match.",
   ]
 
@@ -1001,7 +1298,7 @@ fn network(model: Model, side: Side) -> Element(Msg) {
     name(side),
     name(side) <> " generation",
     grid.active(model) == side,
-    Some(num(grid.output(model, side)) <> " / turn"),
+    Some(energy(grid.output(model, side)) <> " / turn"),
   )
 }
 

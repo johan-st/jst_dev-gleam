@@ -1815,6 +1815,42 @@ pub fn game_card(game: GameCard(msg)) -> Element(msg) {
   ])
 }
 
+/// Local display choices for a single surface. The selected choice stays
+/// focusable and exposes its state to assistive technology.
+pub fn choice_strip(
+  label: String,
+  choices: List(#(String, Bool, msg)),
+) -> Element(msg) {
+  html.div(
+    [
+      attr.role("group"),
+      attr.attribute("aria-label", label),
+      attr.class("flex w-full"),
+    ],
+    list.map(choices, fn(option) {
+      let #(title, selected, action) = option
+      html.button(
+        [
+          attr.type_("button"),
+          attr.attribute("aria-pressed", case selected {
+            True -> "true"
+            False -> "false"
+          }),
+          attr.class(
+            "flex-1 min-w-0 h-11 text-sm font-semibold border-b-2 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-teal-400 "
+            <> case selected {
+              True -> "text-pink-400 border-pink-600 bg-pink-500/10"
+              False -> "text-zinc-400 border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
+            },
+          ),
+          event.on_click(action),
+        ],
+        [html.text(title)],
+      )
+    }),
+  )
+}
+
 /// A pointer tool with an equivalent keyboard action. Limit touch capture
 /// to the handle so scrolling still works on the rest of the page.
 pub fn board_tool(
@@ -1852,19 +1888,24 @@ pub fn board_tool(
   )
 }
 
-/// A board target with a native keyboard action. A draggable target supplies
-/// its own tap and pointer handlers so releasing a drag cannot also click it.
+/// A board target with a native keyboard action. Custom pointer handlers
+/// own the tap, leaving click for keyboard activation alone.
 pub fn board_cell(
   label: String,
   selected: Bool,
   disabled: Bool,
   action: msg,
-  drag: List(attr.Attribute(msg)),
+  draggable: Bool,
+  pointer: List(attr.Attribute(msg)),
   piece: Element(msg),
 ) -> Element(msg) {
-  let #(gesture, handlers) = case drag {
-    [] -> #("touch-manipulation enabled:cursor-pointer", [event.on_click(action)])
-    _ -> #("touch-none enabled:cursor-grab enabled:active:cursor-grabbing", [mouse.keyboard_click(action), ..drag])
+  let gesture = case draggable {
+    False -> "touch-manipulation enabled:cursor-pointer"
+    True -> "touch-none enabled:cursor-grab enabled:active:cursor-grabbing"
+  }
+  let handlers = case pointer {
+    [] -> [event.on_click(action)]
+    _ -> [mouse.keyboard_click(action), ..pointer]
   }
   html.button(
     [

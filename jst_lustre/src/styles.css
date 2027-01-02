@@ -61,10 +61,12 @@ select[data-ui="select"]:disabled { @apply cursor-not-allowed text-zinc-400; }
 .grid-bench {
   display: grid;
   grid-template-columns: 80px minmax(0, 1fr);
-  grid-template-areas: "tray field";
+  grid-template-areas: ". layers" "tray field" ". legend";
   align-items: center;
-  gap: .75rem;
+  gap: .5rem .75rem;
 }
+.grid-layers { grid-area: layers; }
+.grid-legend { grid-area: legend; }
 .grid-dock { grid-area: tray; }
 .grid-field {
   grid-area: field;
@@ -93,14 +95,14 @@ select[data-ui="select"]:disabled { @apply cursor-not-allowed text-zinc-400; }
 @media (max-width: 820px), (pointer: coarse) {
   .grid-bench {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: "field" "tray";
+    grid-template-areas: "layers" "field" "tray" "legend";
   }
 }
 @media (max-width: 820px) {
   .grid-page { max-width: 680px; }
   /* Keep the field still when drag hints replace a taller inspector on a
      scrolled phone. Otherwise the page can shrink under the pointer. */
-  .grid-actions { min-height: 22rem; }
+  .grid-actions { min-height: 23rem; }
 }
 @media (max-width: 360px) {
   .grid-actions { min-height: 25rem; }

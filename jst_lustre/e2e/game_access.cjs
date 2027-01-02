@@ -1073,22 +1073,51 @@ async function gridGame(browser) {
         await page.mouse.up();
       }
     }
-    const dest = { x: box.x + box.width * 0.294, y: box.y + box.height * 0.433 };
+    const at = (x, y) => ({ x: box.x + box.width * x / 960, y: box.y + box.height * y / 720 });
+    const display = text => page.getByText(text, { exact: true }).waitFor();
+    await display("4 / 4");
+    const dest = at(278, 360);
     await pull(tray, dest);
-
     await junction.waitFor();
     const node = await junction.boundingBox();
     assert.ok(Math.abs(node.x + node.width / 2 - dest.x) < 2);
     assert.ok(Math.abs(node.y + node.height / 2 - dest.y) < 2);
+    await page.getByText(/^2\.3\d \/ 4$/).waitFor();
+    await button(page, "Undo").click();
+    await junction.waitFor({ state: "detached" });
+    await pull(home, at(636, 150));
+    await junction.waitFor();
+    const placed = await junction.boundingBox();
+    assert.ok(Math.abs(placed.x + placed.width / 2 - at(636, 150).x) < 2);
     assert.ok(await tray.isDisabled());
+    await end.click();
+    await display("Turn 2");
+    const rival = page.getByRole("button", { name: /^Pink core 2/ });
+    await pull(rival, at(298, 141));
+    await page.getByRole("button", { name: /^Pink junction 4/ }).waitFor();
+    for (const n of [3, 4, 5]) {
+      await end.click();
+      await display("Turn " + n);
+    }
+    await display("3 / 4");
+    const crossing = page.getByRole("button", { name: /^Crossing 1 · 1 energy cancelled/ });
+    await crossing.click();
+    await button(page, "Switch off").click();
+    await display("4 / 4");
     await button(page, "Undo").click();
-    await junction.waitFor({ state: "detached" });
-    await pull(home, { x: box.x + box.width * 0.75, y: box.y + box.height / 2 });
-    await page.getByRole("button", { name: /Conduit 1–3 · capacity 0 · building 1\/2/ }).waitFor();
-    const clamped = await junction.boundingBox();
-    assert.ok(Math.abs(clamped.x + clamped.width / 2 - (box.x + box.width * 354 / 960)) < 2);
-    await button(page, "Undo").click();
-    await junction.waitFor({ state: "detached" });
+    await display("3 / 4");
+    for (const name of ["Conduits", "Production", "Available"]) {
+      await button(page, name).press("Enter");
+      await page.getByRole("button", { name, exact: true, pressed: true }).waitFor();
+    }
+    await button(page, "Restart game").click();
+    await button(page, "Restart").press("Enter");
+    await display("Turn 1");
+
+    if (mobile) await rival.tap();
+    else await rival.click();
+    await visible(page, "Need 5 to capture. 5 short.");
+    await button(page, "Close selection").click();
     await tray.press("Enter");
     await page.locator(".grid-ghost").waitFor();
     await tray.press("ArrowDown");
@@ -1117,10 +1146,10 @@ async function gridGame(browser) {
     await visible(page, "Turn 3");
     if (mobile) await junction.tap();
     else await junction.click();
-    const upgrade = page.getByRole("checkbox", { name: /^Upgrade to 1/ });
+    const upgrade = page.getByRole("checkbox", { name: /^Upgrade to 4/ });
     await upgrade.check();
     await page.getByRole("button", { name: /^Teal junction 3 .*offline/ }).waitFor();
-    assert.ok(await tray.isDisabled());
+    await display("3 / 4");
     await button(page, "Close selection").click();
     await upgrade.waitFor({ state: "detached" });
     await junction.press("Enter");
@@ -1129,10 +1158,10 @@ async function gridGame(browser) {
     await end.click();
     await visible(page, "Turn 4");
     await end.click();
-    await visible(page, "2 / 2");
-    const generator = await page.getByRole("button", { name: /^Teal generator 3 · 1/ }).boundingBox();
+    await display("8 / 8");
+    const generator = await page.getByRole("button", { name: /^Teal generator 3 · 4 per turn · 5 available here/ }).boundingBox();
     await pull(home, { x: generator.x + generator.width / 2, y: generator.y + generator.height / 2 });
-    await page.getByRole("button", { name: /Conduit 1–3 · capacity 1 · building 1\/1/ }).waitFor();
+    await page.getByRole("button", { name: /Conduit 1–3 · capacity 1 · building 100%/ }).waitFor();
     await end.click();
     await page.getByRole("button", { name: /Conduit 1–3 · capacity 2/ }).waitFor();
 
@@ -1141,7 +1170,7 @@ async function gridGame(browser) {
     await visible(page, "Turn 1");
     await page.close();
   }
-  console.log("PASS Grid clamped placement, touch, mouse, keyboard, history, sign-in, offline upgrade, retrace and restart");
+  console.log("PASS Grid unrestricted placement, crossing, local power, touch, mouse, keyboard, history, sign-in, offline upgrade, retrace and restart");
 }
 
 async function run(browser) {
