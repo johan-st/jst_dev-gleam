@@ -49,7 +49,7 @@ fn batteries(m: Model, ids: List(Int)) -> Model {
     Board(
       ..m.start,
       devices: list.fold(ids, m.start.devices, fn(devices, id) {
-        dict.insert(devices, id, grid.Accumulator)
+        dict.insert(devices, id, grid.trained(grid.Accumulator))
       }),
     )
   grid.Model(..m, start: b, plan: grid.fresh(b, Teal))
@@ -163,9 +163,15 @@ pub fn continuous_work_is_shared_with_construction_and_preserved_test() {
   let active = ready |> update(Pick(2)) |> update(CheckUpgrade(False))
   grid.online(active, 2) |> should.be_true
   let gun = active |> update(Install(Shooter)) |> next
-  grid.reach(grid.node(gun.start, 2)) |> should.equal(216)
+  grid.reach(gun.start, 2) |> should.equal(200)
   let changed = gun |> update(Pick(2)) |> update(Install(Shield)) |> next
-  grid.span(grid.node(changed.start, 2)) |> should.equal(116)
+  grid.span(changed.start, 2) |> should.equal(100)
+  grid.reach(changed.start, 2) |> should.equal(200)
+  let bank =
+    changed |> update(Pick(2)) |> update(Install(grid.Accumulator)) |> next
+  grid.reach(bank.start, 2) |> should.equal(200)
+  grid.span(bank.start, 2) |> should.equal(100)
+  grid.storage_size(bank.start, 2) |> should.equal(200)
   let removed =
     changed
     |> update(Pick(2))
@@ -181,19 +187,35 @@ pub fn equal_upgrade_gains_double_the_bill_test() {
   |> should.equal([400, 800, 1200, 1600])
   let n = Node(2, Teal, Point(314, 360), 1800)
   grid.max_hp(n) |> should.equal(9)
-  grid.reach(n) |> should.equal(280)
-  grid.span(n) |> should.equal(180)
-  let m = network([n], [Link(0, 2, 1)]) |> batteries([2])
-  grid.storage_size(m.start, 2) |> should.equal(1000)
+  let m = network([n], [Link(0, 2, 1)])
+  grid.reach(m.start, 2) |> should.equal(0)
+  grid.span(m.start, 2) |> should.equal(0)
+  grid.storage_size(m.start, 2) |> should.equal(0)
+  let b =
+    Board(
+      ..m.start,
+      devices: dict.from_list([#(2, grid.Skills(300, 600, 200))]),
+    )
+  grid.reach(b, 2) |> should.equal(200)
+  grid.span(b, 2) |> should.equal(100)
+  grid.storage_size(b, 2) |> should.equal(200)
+  let weak = Board(..b, debt: dict.from_list([#(2, 375)]))
+  grid.span(weak, 2) |> should.equal(58)
+  let empty = Board(..b, debt: dict.from_list([#(2, 600)]))
+  grid.span(empty, 2) |> should.equal(0)
+  grid.wall_hit(empty, n, Point(114, 360), Point(846, 360))
+  |> should.equal(None)
 }
 
 pub fn every_dot_extends_stats_test() {
   let n = Node(2, Teal, Point(314, 360), 10)
-  grid.span(n) |> should.equal(101)
-  grid.reach(n) |> should.equal(201)
   grid.production(10) |> should.equal(410)
-  let m = network([n], [Link(0, 2, 1)]) |> batteries([2])
-  grid.storage_size(m.start, 2) |> should.equal(210)
+  let m = network([n], [Link(0, 2, 1)])
+  let b =
+    Board(..m.start, devices: dict.from_list([#(2, grid.Skills(10, 30, 10))]))
+  grid.reach(b, 2) |> should.equal(41)
+  grid.span(b, 2) |> should.equal(12)
+  grid.storage_size(b, 2) |> should.equal(12)
   let t = grid.Tech(..grid.tech(), fractions: dict.from_list([#(#(0, 2), 10)]))
   grid.width_of(Board(..m.start, tech: t), Link(0, 2, 1)) |> should.equal(106)
 }
@@ -491,12 +513,13 @@ pub fn walls_share_one_budget_and_leave_stored_charge_alone_test() {
     network(
       [
         Node(2, Teal, Point(660, 360), 0),
-        Node(3, Pink, Point(480, 372), 0),
+        Node(3, Pink, Point(480, 325), 0),
         Node(4, Teal, Point(660, 244), 0),
       ],
       [Link(0, 2, 2), Link(4, 0, 2), Link(1, 3, 1)],
     )
-  let b = Board(..m.start, devices: dict.from_list([#(3, Shield)]))
+  let b =
+    Board(..m.start, devices: dict.from_list([#(3, grid.Skills(0, 300, 0))]))
   let m = grid.Model(..m, start: b, plan: grid.fresh(b, Teal))
   let m = batteries(m, [2, 4])
   grid.stopped(m, Link(0, 2, 2)) |> should.equal(150)
@@ -507,13 +530,14 @@ pub fn walls_share_one_budget_and_leave_stored_charge_alone_test() {
   let after = update(m, EndTurn)
   grid.stored(after, 2) |> should.equal(50)
   grid.stored(after, 4) |> should.equal(50)
+  grid.span(after.start, 3) |> should.equal(0)
   grid.stored(after, 3) |> should.equal(0)
 
   let b =
     Board(
       ..b,
       links: [Link(0, 2, 4), Link(1, 3, 1)],
-      devices: dict.insert(b.devices, 2, Shooter),
+      devices: dict.insert(b.devices, 2, grid.trained(Shooter)),
       tech: grid.Tech(..grid.tech(), priority: dict.from_list([#(2, 1)])),
     )
   let m = grid.Model(..m, start: b, plan: grid.fresh(b, Teal))
@@ -530,7 +554,8 @@ pub fn a_cut_supply_only_loses_new_work_and_undo_restores_the_preview_test() {
       [Node(2, Teal, Point(660, 360), 0), Node(3, Pink, Point(480, 440), 0)],
       [Link(0, 2, 2), Link(1, 3, 1)],
     )
-  let b = Board(..m.start, devices: dict.from_list([#(3, Shield)]))
+  let b =
+    Board(..m.start, devices: dict.from_list([#(3, grid.trained(Shield))]))
   let m = grid.Model(..m, start: b, plan: grid.fresh(b, Teal))
   let work = m |> update(Pick(2)) |> update(Install(Shooter))
   let assert [p] = work.plan.board.projects
@@ -550,7 +575,10 @@ pub fn a_shield_generator_can_be_hit_directly_test() {
   let b =
     Board(
       ..m.start,
-      devices: dict.from_list([#(2, Shooter), #(3, Shield)]),
+      devices: dict.from_list([
+        #(2, grid.trained(Shooter)),
+        #(3, grid.trained(Shield)),
+      ]),
       links: [Link(0, 2, 1), Link(1, 3, 2)],
     )
   let m = grid.Model(..m, start: b, plan: grid.fresh(b, Teal))
@@ -573,7 +601,11 @@ pub fn a_wall_blocks_one_shot_before_the_next_hits_its_target_test() {
   let b =
     Board(
       ..m.start,
-      devices: dict.from_list([#(2, Shooter), #(3, Shooter), #(5, Shield)]),
+      devices: dict.from_list([
+        #(2, grid.trained(Shooter)),
+        #(3, grid.trained(Shooter)),
+        #(5, grid.trained(Shield)),
+      ]),
       links: [Link(0, 2, 1), Link(0, 3, 1), Link(1, 4, 1), Link(1, 5, 2)],
       tech: grid.Tech(
         ..grid.tech(),
@@ -602,7 +634,10 @@ pub fn upgrading_the_core_keeps_capacitors_live_test() {
       ..m.start,
       nodes: dict.insert(m.start.nodes, 3, Node(3, Teal, Point(510, 360), 0)),
       links: [Link(0, 2, 2), Link(2, 3, 2)],
-      devices: dict.from_list([#(2, Shooter), #(3, grid.Accumulator)]),
+      devices: dict.from_list([
+        #(2, grid.trained(Shooter)),
+        #(3, grid.trained(grid.Accumulator)),
+      ]),
       charge: dict.from_list([#(3, 200)]),
     )
   let m = grid.Model(..m, start: b, plan: grid.fresh(b, Teal))
@@ -613,7 +648,8 @@ pub fn upgrading_the_core_keeps_capacitors_live_test() {
 
 pub fn active_devices_and_construction_share_a_bottleneck_test() {
   let m = network([Node(2, Teal, Point(660, 360), 0)], [Link(0, 2, 2)])
-  let b = Board(..m.start, devices: dict.from_list([#(2, Shooter)]))
+  let b =
+    Board(..m.start, devices: dict.from_list([#(2, grid.trained(Shooter))]))
   let m = grid.Model(..m, start: b, plan: grid.fresh(b, Teal))
   grid.feed(m.plan.board, 2) |> should.equal(200)
   let work = update(m, Release(2, Point(460, 110)))
@@ -638,9 +674,9 @@ pub fn shields_can_block_during_a_core_upgrade_test() {
       nodes: dict.insert(m.start.nodes, 4, Node(4, Teal, Point(194, 558), 0)),
       links: [Link(0, 2, 1), Link(1, 3, 1), Link(2, 4, 2)],
       devices: dict.from_list([
-        #(2, Shield),
-        #(3, Shooter),
-        #(4, grid.Accumulator),
+        #(2, grid.trained(Shield)),
+        #(3, grid.trained(Shooter)),
+        #(4, grid.trained(grid.Accumulator)),
       ]),
       charge: dict.from_list([#(4, 125)]),
       tech: grid.Tech(..grid.tech(), priority: dict.from_list([#(3, 0)])),

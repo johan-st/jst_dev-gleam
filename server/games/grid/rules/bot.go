@@ -46,19 +46,19 @@ func (s *State) Bot(side, seed int) (Command, bool) {
 			pending = true
 			continue
 		}
-		if n.Device == Shield {
+		if n.Barrier > 0 && n.Attack == 0 {
 			guard = true
 			if path.Rating < 2 {
 				defense = n
 			}
 			continue
 		}
-		if n.Device == Shooter {
+		if n.Attack > 0 {
 			guns++
 			if path.Rating < 4 {
 				reinforce = n
 			}
-		} else if !s.eligible(n, enemy) {
+		} else if dist2(*n, *enemy) > ShooterRange*ShooterRange {
 			base = n
 		} else {
 			front = n

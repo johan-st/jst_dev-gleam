@@ -16,7 +16,7 @@ func feeder(x, rating int) State {
 
 func TestDotArrivesOnlyAfterFlight(t *testing.T) {
 	s := feeder(314, 1)
-	s.Nodes[2].Device = Accumulator
+	s.Nodes[2].Bank = AccumulatorCost
 	advance(&s, 2)
 	if len(s.Dots) != 1 || s.Dots[0].Amount != 10 || s.Dots[0].End != 7 || s.Snapshot().Lines[0].Used != 1 {
 		t.Fatal("one occupied slot", s)
@@ -30,7 +30,7 @@ func TestDotArrivesOnlyAfterFlight(t *testing.T) {
 		t.Fatal("ten received dots must equal one energy", s)
 	}
 	far := feeder(714, 1)
-	far.Nodes[2].Device = Accumulator
+	far.Nodes[2].Bank = AccumulatorCost
 	advance(&far, 52)
 	if far.Nodes[2].Charge != 50 || len(far.Dots) != 1 {
 		t.Fatal("a long trip did not hold the slot", far)
@@ -40,7 +40,7 @@ func TestDotArrivesOnlyAfterFlight(t *testing.T) {
 func TestWidenClosesBothDirectionsAndCostsDots(t *testing.T) {
 	for _, reverse := range []bool{false, true} {
 		s := feeder(314, 1)
-		s.Nodes[2].Device = Accumulator
+		s.Nodes[2].Bank = AccumulatorCost
 		advance(&s, 2)
 		a, b := 0, 2
 		if reverse {
@@ -74,7 +74,7 @@ func TestWidenClosesBothDirectionsAndCostsDots(t *testing.T) {
 func TestRelayHoldsSlotUntilNextHopAndRestoresInFlight(t *testing.T) {
 	s := feeder(274, 2)
 	s.NextID = 4
-	s.Nodes = append(s.Nodes, Node{ID: 3, X: 710, Y: 360, Device: Shooter})
+	s.Nodes = append(s.Nodes, Node{ID: 3, X: 710, Y: 360, Attack: ShooterCost})
 	s.Lines = append(s.Lines, Line{A: 2, B: 3, Rating: 1})
 	advance(&s, 12)
 	if len(s.Dots) != 3 || s.Nodes[3].Charge != 0 {
@@ -140,7 +140,7 @@ func TestCoreConsumesGeneratedDots(t *testing.T) {
 
 func TestDestroyedPathCannotDeliver(t *testing.T) {
 	s := feeder(314, 2)
-	s.Nodes[2].Device = Accumulator
+	s.Nodes[2].Bank = AccumulatorCost
 	advance(&s, 4)
 	s.remove(2)
 	advance(&s, 10)

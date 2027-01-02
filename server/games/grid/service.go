@@ -152,6 +152,7 @@ func (s *service) open(msg *nats.Msg) {
 			respond(msg, api.Reply{Err: "This match is unavailable."})
 			return
 		}
+		m.State.RestoreCapabilities()
 		m.rev = entry.Revision()
 		if m.ready() {
 			// Bound catch-up work after an outage without ending a long game.

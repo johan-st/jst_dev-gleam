@@ -83,7 +83,7 @@ pub type Device {
   Accumulator
 }
 
-/// Cost to install at a completed junction, in hundredths of an energy unit.
+/// A single tap orders a fixed spend. Hold gestures have no fixed cost.
 pub fn device_cost(device: Device) -> Int {
   case device {
     Shooter -> 300
@@ -91,21 +91,55 @@ pub fn device_cost(device: Device) -> Int {
   }
 }
 
-/// Width and length are world coordinates. The camera rotates both axes.
-pub const shooter_range = 200
-
-pub const wall_span = 100
-
 pub const interception = 3
 
-/// Upgrading a shooter extends its firing radius.
-pub fn reach(n: Node) -> Int {
-  shooter_range + gain(n.invest) / dot_energy
+/// Payment totals. The field stores its remaining interception budget
+/// in thirds of a hundredth, so even a partial hit can shorten it.
+pub type Skills {
+  Skills(attack: Int, barrier: Int, bank: Int)
 }
 
-/// A shield extends on both sides of the emitter.
-pub fn span(n: Node) -> Int {
-  wall_span + gain(n.invest) / dot_energy
+/// A new junction has no equipment or charge.
+pub fn empty_skills() -> Skills {
+  Skills(0, 0, 0)
+}
+
+/// Commit only energy delivered to this particular capability.
+pub fn invest(s: Skills, device: Device, paid: Int) -> Skills {
+  case device {
+    Shooter -> Skills(..s, attack: s.attack + paid)
+    Shield -> Skills(..s, barrier: s.barrier + paid * interception)
+    Accumulator -> Skills(..s, bank: s.bank + paid)
+  }
+}
+
+/// One standard payment for an illustration or fixture.
+pub fn trained(kind: Device) -> Skills {
+  invest(empty_skills(), kind, device_cost(kind))
+}
+
+/// Permanent work and current shield charge at a site.
+pub fn skills(b: Board, id: Int) -> Skills {
+  let s = result.unwrap(dict.get(b.devices, id), empty_skills())
+  Skills(..s, barrier: int.max(0, s.barrier - owed(b, id)))
+}
+
+/// Every forty extra units of reach double the next equal bill.
+pub fn reach(b: Board, id: Int) -> Int {
+  float.round(
+    40.0 *. log2(1.0 +. 31.0 *. int.to_float(skills(b, id).attack) /. 300.0),
+  )
+}
+
+/// Both ends of the wall shrink as it spends its charge.
+pub fn span(b: Board, id: Int) -> Int {
+  let assert Ok(scale) = float.power(2.0, 2.5)
+  float.round(
+    40.0
+    *. log2(
+      1.0 +. { scale -. 1.0 } *. int.to_float(skills(b, id).barrier) /. 600.0,
+    ),
+  )
 }
 
 /// Distance towards the opponent is positive in either seat.
@@ -118,13 +152,14 @@ pub fn forward(side: Side) -> Int {
 
 /// One endpoint on a wall counts on its front half only. Compare the
 /// exact intersection before rounding the height for the display.
-pub fn wall_hit(g: Node, a: Point, b: Point) -> Option(Point) {
+pub fn wall_hit(board: Board, g: Node, a: Point, b: Point) -> Option(Point) {
   let sign = forward(g.owner)
   let dx = b.x - a.x
   let h = { a.y - g.at.y } * dx + { g.at.x - a.x } * { b.y - a.y }
   case
     { { a.x - g.at.x } * sign > 0 } != { { b.x - g.at.x } * sign > 0 }
-    && int.absolute_value(h) <= span(g) * int.absolute_value(dx)
+    && span(board, g.id) > 0
+    && int.absolute_value(h) <= span(board, g.id) * int.absolute_value(dx)
   {
     True -> Some(Point(g.at.x, g.at.y + h / dx))
     False -> None
@@ -161,7 +196,7 @@ pub type Board {
     paused: Set(#(Int, Int)),
     offline: Set(Side),
     charge: Dict(Int, Int),
-    devices: Dict(Int, Device),
+    devices: Dict(Int, Skills),
     damage: Dict(Int, Int),
     // Energy delivered per cycle or turn, in hundredths.
     feed: Dict(Int, Int),
@@ -181,6 +216,7 @@ pub type Tech {
     work: Dict(Int, Int),
     aim: Dict(Int, Int),
     powered: Set(Int),
+    funding: Dict(Int, Device),
   )
 }
 
@@ -194,6 +230,7 @@ pub fn tech() -> Tech {
     dict.new(),
     dict.new(),
     set.new(),
+    dict.new(),
   )
 }
 
@@ -280,9 +317,7 @@ pub type Transit {
 
 pub type Panel {
   Default
-  QuickFit
-  Actions
-  Convert
+  Targeting
   ConfirmDestroy
 }
 
@@ -311,6 +346,25 @@ pub type Telemetry {
   )
 }
 
+/// One captured pointer. Screen coordinates keep the fields upright.
+pub type Press {
+  Press(
+    token: Int,
+    id: Int,
+    a: Int,
+    b: Int,
+    x: Int,
+    y: Int,
+    left: Int,
+    top: Int,
+    down: Bool,
+    held: Bool,
+    dragging: Bool,
+    command: String,
+    renewed: Int,
+  )
+}
+
 pub type Model {
   Model(
     start: Board,
@@ -324,6 +378,7 @@ pub type Model {
     rules_open: Bool,
     confirming: Bool,
     live: Option(Telemetry),
+    press: Option(Press),
   )
 }
 
@@ -348,6 +403,12 @@ pub type Msg {
   Boost
   CheckUpgrade(Bool)
   Install(Device)
+  StopFunding
+  Pressed(Press)
+  Motion(Int, Int, Int, Point, String)
+  Lift(Int, Point)
+  Lost(Int)
+  Dwell(Int)
   Undo
   EndTurn
   ToggleRules
@@ -628,18 +689,18 @@ fn installed(board: Board, id: Int) -> Bool {
 }
 
 fn battery(b: Board, id: Int) -> Bool {
-  dict.get(b.devices, id) == Ok(Accumulator) && !disabled(b, id)
+  skills(b, id).bank > 0 && !disabled(b, id)
 }
 
-/// Only a completed accumulator has storage, including while upgrading.
+/// Storage capacity is independent of the current balance.
 pub fn storage_size(board: Board, id: Int) -> Int {
-  case
-    dict.get(board.devices, id) == Ok(Accumulator)
-    && { project(board, id, id) == Error(Nil) || upgrading(board, id, id) }
-  {
-    True -> storage_limit + gain(node(board, id).invest)
-    False -> 0
-  }
+  let assert Ok(scale) = float.square_root(2.0)
+  float.round(
+    400.0
+    *. log2(
+      1.0 +. { scale -. 1.0 } *. int.to_float(skills(board, id).bank) /. 200.0,
+    ),
+  )
 }
 
 fn storage(board: Board, id: Int) -> Int {
@@ -864,16 +925,14 @@ fn share(
     |> list.filter_map(fn(id) {
       let n = node(board, id)
       case
-        n.owner == side && installed(board, id),
-        dict.get(board.devices, id)
+        n.owner == side && installed(board, id) && skills(board, id).attack > 0
       {
-        True, Ok(Shield) -> Ok(Load(id, owed(board, id) / interception))
-        True, Ok(Shooter) ->
+        True ->
           case target(board, n) {
             Some(_) -> Ok(Load(id, power.remaining(net)))
             None -> Error(Nil)
           }
-        _, _ -> Error(Nil)
+        False -> Error(Nil)
       }
     })
   let #(net, unpaid) = split_power(net, list.append(builds, devices))
@@ -1013,6 +1072,7 @@ fn start_turn(board: Board, turn: Int, rules: Bool) -> Model {
     rules,
     False,
     None,
+    None,
   )
 }
 
@@ -1049,7 +1109,27 @@ pub fn observe(
     Teal -> 1
     Pink -> 2
   }
-  Model(..model, start: board, turn:, plan:, selected:, live: Some(telemetry))
+  let press = case model.press {
+    Some(p) ->
+      case
+        !telemetry.locked
+        && dict.has_key(board.nodes, p.a)
+        && { p.a == p.b || line(board, p.a, p.b) != Error(Nil) }
+      {
+        True -> model.press
+        False -> None
+      }
+    None -> None
+  }
+  Model(
+    ..model,
+    start: board,
+    turn:,
+    plan:,
+    selected:,
+    press:,
+    live: Some(telemetry),
+  )
 }
 
 /// Each player starts with a single core producing four energy per turn.
@@ -1466,26 +1546,15 @@ fn toggle_line(model: Model, a: Int, b: Int) -> Model {
 
 fn install(model: Model, id: Int, device: Device) -> Model {
   let b = model.plan.board
-  case
-    core(id)
-    || !online(model, id)
-    || dict.get(b.devices, id) == Ok(device)
-    || build_power(model, id) == 0
-  {
-    True -> reject(model, "Choose a powered node and a different device.")
+  case core(id) || !online(model, id) || build_power(model, id) == 0 {
+    True -> reject(model, "Choose a powered, idle junction.")
     False -> {
       let cost = device_cost(device)
-      // A project on the node itself shares power with all conduit jobs.
-      let work = Project(id, id, cost, int.max(0, cost - storage(b, id)), False)
+      let work = Project(id, id, cost, cost, False)
+      let tech =
+        Tech(..b.tech, funding: dict.insert(b.tech.funding, id, device))
       let board =
-        Board(
-          ..b,
-          devices: dict.insert(b.devices, id, device),
-          charge: dict.delete(b.charge, id),
-          debt: dict.delete(b.debt, id),
-          tech: clear_device(b.tech, id),
-          projects: list.append(model.plan.orders, [work]),
-        )
+        Board(..b, tech:, projects: list.append(model.plan.orders, [work]))
       let plan = fresh(board, active(model))
       commit(model, plan, Focus(id), "")
     }
@@ -1588,7 +1657,7 @@ fn apply_walls(plan: Plan, side: Side) -> Plan {
     dict.values(b.nodes)
     |> list.filter(fn(g) {
       g.owner != side
-      && dict.get(b.devices, g.id) == Ok(Shield)
+      && span(b, g.id) > 0
       && installed(b, g.id)
       && shield_budget(b, g.id) > 0
     })
@@ -1609,7 +1678,7 @@ fn apply_walls(plan: Plan, side: Side) -> Plan {
               let edge = #(l.a, l.b)
               case
                 dict.get(t.deliveries.flows, edge),
-                wall_hit(g, node(b, l.a).at, node(b, l.b).at)
+                wall_hit(b, g, node(b, l.a).at, node(b, l.b).at)
               {
                 Ok(flow), Some(_) if flow != 0 -> Ok(edge)
                 _, _ -> Error(Nil)
@@ -1685,11 +1754,35 @@ fn activate(plan: Plan, side: Side) -> Board {
         _, _ -> #(fractions, l)
       }
     })
+  let #(devices, funding) =
+    list.fold(board.projects, #(board.devices, board.tech.funding), fn(acc, p) {
+      let #(devices, funding) = acc
+      case
+        p.from == p.to && node(board, p.from).owner == side,
+        dict.get(funding, p.from)
+      {
+        True, Ok(kind) -> {
+          let assert Ok(before) =
+            list.find(plan.orders, fn(job) {
+              job.from == p.from && job.to == p.to
+            })
+          let s = result.unwrap(dict.get(devices, p.from), empty_skills())
+          let next = invest(s, kind, before.left - p.left)
+          let funding = case p.left {
+            0 -> dict.delete(funding, p.from)
+            _ -> funding
+          }
+          #(dict.insert(devices, p.from, next), funding)
+        }
+        _, _ -> acc
+      }
+    })
   Board(
     ..board,
     nodes:,
     links:,
-    tech: Tech(..board.tech, fractions:),
+    devices:,
+    tech: Tech(..board.tech, fractions:, funding:),
     projects: list.filter(real_orders(board, board.projects), fn(p) {
       p.left > 0
     }),
@@ -1716,7 +1809,7 @@ pub fn target(board: Board, gun: Node) -> Option(Node) {
     let d = distance2(gun.at, v.at)
     case
       v.owner != gun.owner
-      && d <= reach(gun) * reach(gun)
+      && d <= reach(board, gun.id) * reach(board, gun.id)
       && !pending(board, v.id),
       dict.get(board.tech.priority, gun.id) == Ok(v.id)
     {
@@ -1733,9 +1826,7 @@ pub fn mark(model: Model, from: Int, to: Int) -> Option(Int) {
   let gun = node(b, from)
   let v = node(b, to)
   case
-    online(model, from)
-    && dict.get(b.devices, from) == Ok(Shooter)
-    && gun.owner != v.owner
+    online(model, from) && skills(b, from).attack > 0 && gun.owner != v.owner
   {
     True ->
       case dict.get(b.tech.priority, from) == Ok(to) {
@@ -1774,10 +1865,8 @@ pub fn walls(
   dict.values(board.nodes)
   |> list.filter_map(fn(g) {
     case
-      g.owner != side
-      && dict.get(board.devices, g.id) == Ok(Shield)
-      && installed(board, g.id),
-      wall_hit(g, a, b)
+      g.owner != side && span(board, g.id) > 0 && installed(board, g.id),
+      wall_hit(board, g, a, b)
     {
       True, Some(p) -> Ok(#(g, p))
       _, _ -> Error(Nil)
@@ -1801,6 +1890,7 @@ fn clear_device(t: Tech, id: Int) -> Tech {
   Tech(
     ..t,
     priority: dict.delete(t.priority, id),
+    funding: dict.delete(t.funding, id),
     headings: dict.delete(t.headings, id),
     work: dict.delete(t.work, id),
     aim: dict.delete(t.aim, id),
@@ -1861,12 +1951,16 @@ fn owed(b: Board, id: Int) -> Int {
   result.unwrap(dict.get(b.debt, id), 0)
 }
 
-// During the opponent's turn a shield can commit its reachable supply.
-// The reset is a normal shared load on its owner's next turn.
 fn shield_budget(b: Board, id: Int) -> Int {
-  let side = node(b, id).owner
-  let amount = power.available(budget(b, side, resolve(b)), id)
-  int.max(0, amount * interception - owed(b, id))
+  skills(b, id).barrier
+}
+
+fn drain(b: Board, id: Int) -> Board {
+  let spent = int.min(shield_budget(b, id), block_cost * interception)
+  case spent > 0 {
+    False -> b
+    True -> Board(..b, debt: dict.insert(b.debt, id, owed(b, id) + spent))
+  }
 }
 
 fn intercept(b: Board, shooter: Node, victim: Node) -> Board {
@@ -1877,18 +1971,10 @@ fn intercept(b: Board, shooter: Node, victim: Node) -> Board {
       g.id != victim.id && ready(b, g.id, Shield)
     })
   case shield {
-    Ok(#(g, _)) ->
-      Board(
-        ..b,
-        debt: dict.insert(
-          b.debt,
-          g.id,
-          owed(b, g.id) + block_cost * interception,
-        ),
-      )
+    Ok(#(g, _)) -> drain(b, g.id)
     Error(_) ->
       Board(
-        ..b,
+        ..drain(b, victim.id),
         damage: dict.insert(
           b.damage,
           victim.id,
@@ -1942,9 +2028,7 @@ fn combat(board: Board, side: Side) -> Board {
     |> list.fold(board, fn(b, id) {
       let shooter = node(b, id)
       case
-        shooter.owner == side
-        && dict.get(b.devices, id) == Ok(Shooter)
-        && installed(b, id),
+        shooter.owner == side && skills(b, id).attack > 0 && installed(b, id),
         target(board, shooter)
       {
         True, Some(v) -> fire(b, shooter, v)
@@ -1961,24 +2045,18 @@ fn combat(board: Board, side: Side) -> Board {
 
 /// Operational status for local matches.
 pub fn ready(board: Board, id: Int, kind: Device) -> Bool {
-  dict.get(board.devices, id) == Ok(kind)
-  && installed(board, id)
+  installed(board, id)
   && case kind {
-    Shield -> shield_budget(board, id) >= block_cost * interception
+    Shield -> span(board, id) > 0
     Shooter -> feed(board, id) > 0
     Accumulator -> storage(board, id) > 0
   }
 }
 
-/// Powered barriers can stop hostile current until they need a reset.
+/// A charged shield needs no extra supply until refilled.
 pub fn shielding(m: Model, id: Int) -> Bool {
   let b = m.plan.board
-  case m.live {
-    None -> shield_budget(b, id) > 0
-    Some(_) ->
-      set.contains(b.tech.powered, id)
-      && owed(b, id) < dot_energy * interception
-  }
+  installed(b, id) && span(b, id) > 0
 }
 
 fn finish(model: Model) -> Model {
@@ -1987,12 +2065,12 @@ fn finish(model: Model) -> Model {
     Some(t) -> t.debt
     None -> ready.debt
   }
-  let debt =
-    dict.map_values(due, fn(id, cost) {
-      int.max(0, cost - feed(ready, id) * interception)
-    })
   let board =
-    Board(..ready, charge: dict.merge(ready.charge, next_charge(model)), debt:)
+    Board(
+      ..ready,
+      charge: dict.merge(ready.charge, next_charge(model)),
+      debt: due,
+    )
   let next = combat(board, active(model))
   let turn = case won(next) {
     True -> model.turn
@@ -2076,8 +2154,7 @@ pub fn update(model: Model, msg: Msg) -> Model {
       case dict.has_key(model.plan.board.nodes, id), selection {
         False, _ -> model
         _, Linking(a) -> connect(model, a, id)
-        _, Focus(same) if id == same -> select(model, Idle)
-        _, Focus(from) -> pick(model, from, id)
+        _, Focus(from) if model.panel == Targeting -> pick(model, from, id)
         _, _ -> select(model, Focus(id))
       }
     InspectClash(index), _, _ ->
@@ -2098,6 +2175,26 @@ pub fn update(model: Model, msg: Msg) -> Model {
       }
     Show(panel), _, Focus(_) -> Model(..model, panel:, feedback: "")
     Destroy, _, Focus(id) -> destroy(model, id)
+    StopFunding, _, Focus(id) -> {
+      let b = unspent(model.plan)
+      case
+        dict.has_key(b.tech.funding, id) && node(b, id).owner == active(model)
+      {
+        False -> model
+        True -> {
+          let tech = Tech(..b.tech, funding: dict.delete(b.tech.funding, id))
+          let board =
+            Board(
+              ..b,
+              tech:,
+              projects: list.filter(b.projects, fn(p) {
+                p.from != id || p.to != id
+              }),
+            )
+          commit(model, fresh(board, active(model)), Focus(id), "")
+        }
+      }
+    }
     CheckUpgrade(checked), _, Focus(id) -> mode(model, id, id, checked)
     Upgrade, _, Wire(a, b) ->
       mode(model, a, b, !upgrading(model.plan.board, a, b))

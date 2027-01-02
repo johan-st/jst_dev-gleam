@@ -3,6 +3,9 @@ package rules
 // A segment touching the wall at a junction crosses on its front half
 // only. Splitting a conduit at the exact wall position cannot bypass it.
 func crossesWall(g, a, b *Node) bool {
+	if g.span() == 0 {
+		return false
+	}
 	front := func(n *Node) bool {
 		if g.Side == 0 {
 			return n.X > g.X
@@ -34,7 +37,8 @@ func (s *State) touches(g *Node, d *Dot) bool {
 	return s.Tick-d.Start == max(1, (toWall+dx-1)/dx)
 }
 
-// A powered wall can stop three dots before it must pay one to reset.
+// One shield dot stops up to three hostile dots. Each interception
+// spends charge, shrinking the wall until the player feeds it again.
 // A wider line gets a single share, regardless of how many dots arrive.
 func (s *State) interdict(bin int) {
 	type crossing struct {
@@ -43,8 +47,8 @@ func (s *State) interdict(bin int) {
 	}
 	for i := range s.Nodes {
 		g := &s.Nodes[i]
-		budget := DotEnergy*Interception - g.Debt
-		if g.Device != Shield || !g.active() || !g.Powered || budget <= 0 {
+		budget := g.Barrier
+		if budget <= 0 || !g.active() {
 			continue
 		}
 		var lines []crossing
@@ -94,6 +98,6 @@ func (s *State) interdict(bin int) {
 		}
 		g.Absorbed += budget - left
 		g.Blocked[bin] += budget - left
-		g.Debt += budget - left
+		g.Barrier = left
 	}
 }

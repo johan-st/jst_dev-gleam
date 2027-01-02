@@ -11,8 +11,8 @@ func across(rating int) State {
 	s := New()
 	s.Nodes[0].Invest = 600
 	s.Nodes = append(s.Nodes,
-		Node{ID: 2, X: 660, Y: 360, Device: Shooter},
-		Node{ID: 3, Side: 1, X: 480, Y: 440, Device: Shield})
+		Node{ID: 2, X: 660, Y: 360, Attack: ShooterCost},
+		Node{ID: 3, Side: 1, X: 480, Y: 440, Barrier: ShieldCost * Interception})
 	s.Lines = []Line{{A: 0, B: 2, Rating: rating}}
 	s.NextID = 4
 	return s
@@ -22,22 +22,22 @@ func TestBarrierExchange(t *testing.T) {
 	s := across(1)
 	s.Lines = append(s.Lines, Line{A: 1, B: 3, Rating: 2})
 	advance(&s, 98)
-	if s.Nodes[1].Damage != 0 || s.Nodes[3].Charge != 0 || s.Nodes[3].Absorbed == 0 || s.Nodes[3].Debt >= 30 || s.Lines[0].Flow >= s.Nodes[3].Absorbed {
+	if s.Nodes[1].Damage != 0 || s.Nodes[3].Charge != 0 || s.Nodes[3].Absorbed == 0 || s.Nodes[3].Barrier >= ShieldCost*Interception || s.Lines[0].Flow >= s.Nodes[3].Absorbed {
 		t.Fatal("powered wall must consume hostile dots and reset", s)
 	}
 	apply(t, &s, 1, Command{Action: "switch", From: 1, To: 3})
-	advance(&s, 120)
+	advance(&s, 350)
 	if s.Nodes[1].Damage == 0 {
-		t.Fatal("cutting shield feed must reopen path", s)
+		t.Fatal("depleting a wall must reopen the path", s)
 	}
 }
 
 func TestBarrierFairSplitAndReplay(t *testing.T) {
 	s := across(2)
-	s.Nodes = append(s.Nodes, Node{ID: 4, X: 660, Y: 250})
+	s.Nodes = append(s.Nodes, Node{ID: 4, X: 660, Y: 354})
 	s.Lines = append(s.Lines, Line{A: 4, B: 0, Rating: 2}, Line{A: 1, B: 3, Rating: 1})
-	s.Nodes[3].Y = 380
-	s.Nodes[3].Debt = 15
+	s.Nodes[3].Y = 360
+	s.Nodes[3].Barrier = 15
 	s.Dots = []Dot{{Path: []int{0, 2}, Amount: 10, Start: -6, End: 4, Job: capacitor}, {Path: []int{0, 4}, Amount: 10, Start: -6, End: 4, Job: capacitor}}
 	replay := s.Clone()
 	s.Step()
@@ -63,7 +63,7 @@ func TestShieldOnlyPaysForHostileCurrent(t *testing.T) {
 	if s.touches(g, &d) {
 		t.Fatal("route around tip intercepted")
 	}
-	g.Invest = 10
+	g.Barrier += 30
 	if !s.touches(g, &d) {
 		t.Fatal("first investment dot must widen field")
 	}
@@ -71,14 +71,14 @@ func TestShieldOnlyPaysForHostileCurrent(t *testing.T) {
 	g.Mode = true
 	s.Dots = []Dot{d}
 	s.interdict(0)
-	if g.Debt != 0 || s.Dots[0].Amount != 10 {
+	if g.Barrier != 630 || s.Dots[0].Amount != 10 {
 		t.Fatal("upgrading wall blocked")
 	}
 }
 
 func TestBarrierLeavesPriorWork(t *testing.T) {
 	s := across(2)
-	s.Nodes[2].Device = ""
+	s.Nodes[2].Attack = 0
 	s.Lines = append(s.Lines, Line{A: 1, B: 3, Rating: 2})
 	apply(t, &s, 0, Command{Action: Shooter, From: 2})
 	s.Nodes[2].Build = 10
@@ -91,7 +91,7 @@ func TestBarrierLeavesPriorWork(t *testing.T) {
 func TestCircleAndWallGeometry(t *testing.T) {
 	for side := range 2 {
 		dir := 1 - 2*side
-		gun := Node{Side: side, X: 480, Y: 360}
+		gun := Node{Side: side, X: 480, Y: 360, Attack: ShooterCost}
 		for _, tc := range []struct {
 			x, y int
 			hit  bool
@@ -102,7 +102,7 @@ func TestCircleAndWallGeometry(t *testing.T) {
 				t.Fatal(side, tc)
 			}
 		}
-		g := Node{Side: side, X: 480, Y: 360}
+		g := Node{Side: side, X: 480, Y: 360, Barrier: 600}
 		a, b := Node{X: 240, Y: 460}, Node{X: 720, Y: 460}
 		if !crossesWall(&g, &a, &b) || !crossesWall(&g, &b, &a) {
 			t.Fatal("tip missed")

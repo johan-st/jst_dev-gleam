@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 )
@@ -11,7 +12,7 @@ func TestPriorityAndPaidTurnBehindCore(t *testing.T) {
 	s := feeder(360, 2)
 	s.Nodes = append(s.Nodes, Node{ID: 3, X: 230, Y: 360, Side: 1}, Node{ID: 4, X: 480, Y: 360, Side: 1})
 	gun := &s.Nodes[2]
-	gun.Device = Shooter
+	gun.Attack = ShooterCost
 	s.aim(gun)
 	if gun.Aim != 5 {
 		t.Fatal("nearest target", gun)
@@ -48,11 +49,39 @@ func TestPriorityAndPaidTurnBehindCore(t *testing.T) {
 	}
 }
 
+func TestRestoreSingleDeviceCheckpoint(t *testing.T) {
+	var s State
+	err := json.Unmarshal([]byte(`{"Nodes":[{"ID":0,"Mode":true},{"ID":1},
+		{"ID":2,"Device":"shooter","Build":10},
+		{"ID":3,"Device":"shield","Debt":30,"Mode":true},
+		{"ID":4,"Device":"accumulator","Invest":600,"Charge":450},
+		{"ID":5,"Mode":true}],
+		"Dots":[{"Path":[0,2],"Job":2,"Amount":10},{"Path":[0,3],"Job":-3,"Amount":10}]}`), &s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.RestoreCapabilities()
+	if !s.Nodes[0].Mode || s.Nodes[3].Mode || s.Nodes[5].Mode || s.Nodes[2].Funding != Shooter || s.Nodes[3].Barrier != 570 || s.Nodes[4].capacity() != 600 || s.Nodes[4].Charge != 450 {
+		t.Fatal("lost progress or leaked an upgrade", s.Nodes)
+	}
+	for _, d := range s.Dots {
+		s.receive(d.Path[1], d.Job, d.Amount)
+	}
+	if !s.Nodes[2].active() || s.Nodes[2].reach() != ShooterRange || s.Nodes[3].span() != ShieldRange {
+		t.Fatal("lost payments", s.Nodes)
+	}
+	s.Nodes[2].Mode, s.Nodes[2].HoldUntil, s.Nodes[2].Funding = true, 9, Shield
+	before := s.Clone()
+	s.RestoreCapabilities()
+	if !reflect.DeepEqual(before, s) {
+		t.Fatal("current checkpoint changed")
+	}
+}
+
 func TestExponentialSitePrices(t *testing.T) {
 	for i, paid := range []int{0, 600, 1800, 4200, 9000} {
-		n := Node{Invest: paid, Device: Accumulator}
-		if n.output() != (i+1)*400 || n.capacity() != Storage+i*400 ||
-			n.reach() != ShooterRange+i*40 || n.span() != ShieldRange+i*40 {
+		n := Node{Invest: paid}
+		if n.output() != (i+1)*400 {
 			t.Fatalf("cost must double with equal gains at %d: %+v", paid, n)
 		}
 	}
@@ -193,7 +222,7 @@ func TestEarlyDeviceWaitsForJunctionAndFullPayment(t *testing.T) {
 			t.Fatal("tenth dot missing")
 		}
 		advance(&s, 2*Cycle)
-		if !s.Nodes[2].active() || s.Nodes[2].Device != kind {
+		if !s.Nodes[2].active() || s.Nodes[2].Funding != "" || s.Nodes[2].Attack+s.Nodes[2].Bank+s.Nodes[2].Barrier/Interception != cost {
 			t.Fatal("queued installation did not complete", s.Nodes[2])
 		}
 		apply(t, &pending, 0, Command{Action: "destroy", From: 2})
@@ -204,43 +233,64 @@ func TestEarlyDeviceWaitsForJunctionAndFullPayment(t *testing.T) {
 	}
 }
 
-func TestEachDeliveryMakesPermanentImprovements(t *testing.T) {
-	for _, kind := range []string{"", Shooter, Shield, Accumulator} {
-		s := feeder(645, 1)
-		n := &s.Nodes[2]
-		n.Device = kind
-		if s.eligible(n, &s.Nodes[1]) {
-			t.Fatal("outside radius")
+func TestHoldRoutesOnlyPaidDotsToIndependentCapabilities(t *testing.T) {
+	s := feeder(314, 1)
+	n := s.node(2)
+	if n.span() != 0 || n.capacity() != 0 || n.reach() != 0 {
+		t.Fatal("unfunded capability", n)
+	}
+	for _, action := range []string{"hold_attack", "hold_shield", "hold_storage"} {
+		order := Command{Action: action, From: 2, To: 2}
+		if s.Apply(1, order) == nil {
+			t.Fatal("enemy held our node")
 		}
-		apply(t, &s, 0, Command{Action: "upgrade", From: 2})
-		s.receive(2, investment, DotEnergy)
-		if !s.eligible(n, &s.Nodes[1]) || n.reach() != 201 || n.span() != 101 || n.active() || n.Invest != 10 {
-			t.Fatal("first dot", n)
+		apply(t, &s, 0, order)
+		advance(&s, 5)
+	}
+	apply(t, &s, 0, Command{Action: "release", From: 2, To: 2})
+	advance(&s, 15)
+	if !n.active() || n.Attack != 10 || n.Barrier != 30 || n.Bank != 10 || n.capacity() == 0 || n.span() == 0 || n.reach() == 0 {
+		t.Fatal("release or switching redirected in-flight payments", n)
+	}
+	apply(t, &s, 0, Command{Action: "switch", From: 0, To: 2})
+	apply(t, &s, 0, Command{Action: "hold_attack", From: 2, To: 2})
+	advance(&s, holdTicks+2)
+	if n.Attack != 10 || !n.active() {
+		t.Fatal("unpowered or abandoned hold", n)
+	}
+}
+
+func TestHoldsExpireWithoutClosingOtherWork(t *testing.T) {
+	s := feeder(314, 1)
+	for _, c := range []Command{{Action: "hold_core"}, {Action: "hold_line", From: 0, To: 2}} {
+		apply(t, &s, 0, c)
+		advance(&s, 6)
+		apply(t, &s, 0, c)
+		advance(&s, 6)
+		if !s.Nodes[0].Mode && !s.Lines[0].Mode {
+			t.Fatal("lost hold before lease expired")
 		}
-		if kind == Accumulator && n.capacity() != 210 || kind != Accumulator && n.capacity() != 0 {
-			t.Fatal("only accumulators have storage", n)
+		advance(&s, holdTicks)
+		if s.Nodes[0].Mode || s.Lines[0].Mode {
+			t.Fatal("hold leaked")
 		}
-		apply(t, &s, 0, Command{Action: "resume", From: 2})
-		if !n.active() || n.Invest != 10 {
-			t.Fatal("stopped before a whole energy", n)
-		}
-		apply(t, &s, 0, Command{Action: "upgrade", From: 2})
-		advance(&s, 40*Cycle)
-		if n.active() || n.Invest < 1900 || n.Charge != 0 || s.Nodes[1].Damage != 0 {
-			t.Fatal("uncapped work must continue with device offline", n)
-		}
+	}
+	apply(t, &s, 0, Command{Action: "boost"})
+	apply(t, &s, 0, Command{Action: "release"})
+	if !s.Nodes[0].Mode {
+		t.Fatal("late release canceled independent boost")
 	}
 }
 
 func TestUpgradeAndConstructionShareEveryDot(t *testing.T) {
 	s := feeder(314, 5)
-	apply(t, &s, 0, Command{Action: "upgrade", From: 2})
+	apply(t, &s, 0, Command{Action: Shooter, From: 2})
 	apply(t, &s, 0, Command{Action: "build", From: 0, To: -1, X: 114, Y: 620})
 	advance(&s, 25)
 	construction := s.Lines[1].Cost - s.Lines[1].Left
-	paid := s.Nodes[2].Invest
+	paid := s.Nodes[2].Attack
 	for _, d := range s.Dots {
-		if d.Job == investment {
+		if d.Job == fundAttack {
 			paid += d.Amount
 		}
 	}
@@ -249,32 +299,22 @@ func TestUpgradeAndConstructionShareEveryDot(t *testing.T) {
 	}
 }
 
-func TestConversionAndDemolition(t *testing.T) {
+func TestUniversalJunctionAndDemolition(t *testing.T) {
 	s := feeder(314, 4)
-	n := &s.Nodes[2]
-	n.Device = Shooter
-	n.Invest = 70
-	n.Heading, n.Work = 270, 80
+	n := s.node(2)
+	for _, kind := range []string{Shooter, Shield, Accumulator} {
+		apply(t, &s, 0, Command{Action: kind, From: 2})
+		advance(&s, 2*Cycle)
+	}
+	if n.reach() != 200 || n.span() != 100 || n.capacity() != 200 || n.Charge != 200 {
+		t.Fatal("did not preserve abilities", n)
+	}
 	apply(t, &s, 0, Command{Action: Shield, From: 2})
-	if n.active() || n.Build != ShieldCost || n.Work != 0 || n.Heading != 0 || n.Invest != 70 {
-		t.Fatal("conversion", n)
-	}
-	if s.Apply(0, Command{Action: "upgrade", From: 2}) == nil {
-		t.Fatal("upgraded mid-installation")
-	}
-	advance(&s, Cycle)
-	apply(t, &s, 0, Command{Action: Shooter, From: 2})
-	if n.Build != ShooterCost {
-		t.Fatal("destination price")
-	}
-	advance(&s, 2*Cycle)
-	if n.Charge != 0 || n.Work != 0 || len(s.Dots) > 0 {
-		t.Fatal("an idle weapon hoarded power")
-	}
-	apply(t, &s, 0, Command{Action: Accumulator, From: 2})
-	advance(&s, 2*Cycle)
-	if n.Charge != 264 {
-		t.Fatal("storage must include prior investment", n)
+	advance(&s, 10)
+	apply(t, &s, 0, Command{Action: "stop", From: 2})
+	advance(&s, 10)
+	if n.span() <= 100 || n.reach() != 200 || n.capacity() != 200 || n.Charge != 200 {
+		t.Fatal("lost partial work", n)
 	}
 	apply(t, &s, 0, Command{Action: "build", From: 2, To: -1, X: 608, Y: 360})
 	advance(&s, 2)

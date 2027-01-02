@@ -6,7 +6,7 @@ import games/grid_live.{type Model, type Msg, Action} as live
 import gleam/dict
 import gleam/int
 import gleam/list
-import gleam/option.{Some}
+import gleam/option.{None, Some}
 import lustre/attribute as a
 import lustre/element.{type Element}
 import lustre/element/html.{text} as h
@@ -59,7 +59,7 @@ fn setup(m: Model) {
     ])
     _, _ -> #(
       "Defend your core",
-      "Drag from your core, then choose a device while the junction builds. Destroy the enemy core to win.",
+      "Drag from your core to build a node. Hold the node and slide onto Attack, Shield or Storage. Destroy the enemy core to win.",
       [
         button("Play computer", ui.ColorTeal, live.Start("solo")),
         button("Invite a friend", ui.ColorPink, live.Start("host")),
@@ -110,14 +110,12 @@ fn instructions(m: Model) {
         list.map(
           [
             "Pull a node from your core or any powered site. A junction costs 10 dots plus 1 per 10 units of conduit. 10 dots make 1 energy.",
-            "Your core starts at 4 energy every 8 seconds. Numbers show available power. An accumulator costs 2, stores spare energy and shows its charge in gold.",
-            "Tap a node or conduit to upgrade. You can stop at any point and keep your progress. The site goes offline and shares power with other work. Upgrading a core takes all its production.",
-            "Equal gains cost twice as much every +4 output or storage, +40 range or shield reach, or +2 conduit slots. The first +4 output costs 6 energy, then 12, then 24.",
-            "Boost stops automatically once core output grows by 4 or conduit capacity doubles. You can stop early and keep every gain.",
-            "Lines show moving dots and capacity. Fractions speed up travel. Retrace to upgrade. Crossings cancel 1 energy and 1 slot on each line.",
-            "A shooter costs 3. It turns to the nearest enemy in any direction. Tap it, then an enemy to lock on. Tap the target again for auto. Each 45° costs a dot. The orange arc tracks work toward a 1-energy shot.",
-            "A shield costs 2. Its wall stops 3 hostile dots per dot or a shot for 1.25 energy. Shoot the emitter directly to bypass its wall.",
-            "Convert for the new device price. Destroy removes a friendly node and its lines. Five hits remove a basic junction and its lines. Cores are unarmed and have 60 HP.",
+            "Your core supplies 4 energy every 8 seconds. Numbers on nodes show available power. A gold ring shows stored energy.",
+            "Every junction starts at zero. Hold still, slide onto a field, then keep holding to spend incoming power. Lift to stop. Paid dots finish their trip. You can grow all three capabilities on the same node.",
+            "Tap to inspect. The buttons below the map queue a fixed spend of 3 energy on attack or 2 on shield or storage. Stop early to keep partial work.",
+            "Hold a conduit to widen it or your core to raise output. They pause while upgrading. Boost restarts them automatically. Equal gains cost twice as much every +4 output or storage, +40 attack or shield reach, or +2 slots.",
+            "Attack uses 1 energy per shot and a dot per 45° turn. Aim locks a target. Shields shrink under fire. A dot of shield charge intercepts 3 enemy dots. Hits consume up to 1.25 shield energy. Empty shields block nothing.",
+            "Storage fills from spare power. Crossing conduits lose 1 slot and 1 energy each. Five hits remove a junction and its lines. Cores have 60 HP.",
           ],
           fn(t) { h.p([], [text(t)]) },
         ),
@@ -209,55 +207,197 @@ fn score(m: Model) {
   ])
 }
 
-fn action_for(m: Model) {
+fn tool(
+  label: String,
+  hint: String,
+  tone: ui.Color,
+  enabled: Bool,
+  msg: grid.Msg,
+) {
+  ui.radial_action(label, hint, element.none(), tone, enabled, Action(msg))
+}
+
+fn actions(m: Model) -> List(Element(Msg)) {
   let g = m.game
   let b = g.plan.board
+  let own = grid.active(g)
+  let cancel = tool("Back", "", ui.ColorNeutral, True, grid.Show(grid.Default))
+  let link = tool("Link", "", ui.ColorNeutral, True, grid.BeginLink)
+  let destroy =
+    tool("Destroy", "", ui.ColorRed, True, grid.Show(grid.ConfirmDestroy))
+  let back = tool("Cancel", "", ui.ColorNeutral, True, grid.Cancel)
   case g.selected {
-    grid.Clash(i) ->
-      case list.first(list.drop(g.plan.supply.crossings, i)) {
-        Ok(c) -> {
-          let l = grid.crossing_line(c, grid.active(g))
-          let label = case grid.paused(b, l) {
-            True -> "Switch on"
-            False -> "Switch off"
-          }
-          ui.quiet_action(label, label, Action(grid.ToggleLine(l.a, l.b)))
-        }
-        Error(_) -> element.none()
-      }
-    grid.Linking(_) | grid.Aim(_) ->
-      ui.quiet_action("Cancel", "Cancel placement", Action(grid.Cancel))
+    _ if m.phase == live.Live && { m.role == 2 || !m.online } -> []
     grid.Focus(id) -> {
-      let own =
-        grid.node(b, id).owner == grid.active(g)
-        && !grid.core(id)
-        && { m.phase == live.Local || m.role != 2 }
-      case own, g.panel, grid.online(g, id), dict.get(b.devices, id) {
-        False, _, _, _ | _, grid.ConfirmDestroy, _, _ -> element.none()
-        _, _, False, _ ->
-          case grid.upgrading(b, id, id) {
-            True -> element.none()
-            False ->
-              ui.quiet_action(
-                "Destroy",
-                "Destroy",
-                Action(grid.Show(grid.ConfirmDestroy)),
-              )
+      let n = grid.node(b, id)
+      let busy = grid.upgrading(b, id, id)
+      case n.owner == own, grid.core(id), g.panel {
+        False, _, _ -> []
+        _, _, grid.ConfirmDestroy -> [
+          tool("Destroy now", "", ui.ColorRed, True, grid.Destroy),
+          cancel,
+        ]
+        _, _, grid.Targeting -> [cancel]
+        _, True, _ if busy -> [
+          tool(
+            "Stop",
+            "upgrade",
+            ui.ColorOrange,
+            True,
+            grid.CheckUpgrade(False),
+          ),
+        ]
+        _, True, _ ->
+          case m.phase {
+            live.Live -> [
+              tool(
+                "Upgrade",
+                "Output",
+                ui.ColorOrange,
+                True,
+                grid.CheckUpgrade(True),
+              ),
+              tool("Boost", "+4", ui.ColorTeal, True, grid.Boost),
+              link,
+            ]
+            _ -> [
+              tool(
+                "Upgrade",
+                "Output",
+                ui.ColorOrange,
+                True,
+                grid.CheckUpgrade(True),
+              ),
+              link,
+            ]
           }
-        _, grid.Default, _, Error(_) | _, grid.Default, _, Ok(grid.Shooter) ->
-          ui.quiet_action(
-            "Actions",
-            "Node actions",
-            Action(grid.Show(grid.Actions)),
-          )
-        _, grid.Convert, _, _ ->
-          ui.quiet_action("Back", "Back", Action(grid.Show(grid.Actions)))
-        _, _, _, Ok(_) ->
-          ui.quiet_action("Connect", "Connect", Action(grid.BeginLink))
-        _, _, _, _ -> element.none()
+        _, False, _ ->
+          case dict.has_key(b.tech.funding, id), busy {
+            _, True -> []
+            True, _ -> [
+              tool("Stop", "funding", ui.ColorOrange, True, grid.StopFunding),
+              destroy,
+            ]
+            False, _ -> {
+              let enabled =
+                m.phase == live.Live
+                || { grid.online(g, id) && grid.build_power(g, id) > 0 }
+              [
+                tool(
+                  "Attack",
+                  "3 ⚡",
+                  ui.ColorOrange,
+                  enabled,
+                  grid.Install(grid.Shooter),
+                ),
+                tool(
+                  "Shield",
+                  "2 ⚡",
+                  ui.ColorTeal,
+                  enabled,
+                  grid.Install(grid.Shield),
+                ),
+                tool(
+                  "Store",
+                  "2 ⚡",
+                  ui.ColorNeutral,
+                  enabled,
+                  grid.Install(grid.Accumulator),
+                ),
+                tool(
+                  "Aim",
+                  "",
+                  ui.ColorOrange,
+                  grid.reach(b, id) > 0,
+                  grid.Show(grid.Targeting),
+                ),
+                tool(
+                  "Link",
+                  "",
+                  ui.ColorNeutral,
+                  grid.online(g, id),
+                  grid.BeginLink,
+                ),
+                destroy,
+              ]
+            }
+          }
       }
     }
-    _ -> element.none()
+    grid.Clash(i) ->
+      case list.first(list.drop(g.plan.supply.crossings, i)) {
+        Ok(c) -> [switch(m, grid.crossing_line(c, own))]
+        _ -> []
+      }
+    grid.Wire(a, z) ->
+      case grid.line(b, a, z) {
+        Ok(l) if l.rating > 0 ->
+          case grid.owner(b, l) == Some(own), grid.upgrading(b, a, z) {
+            False, _ -> []
+            True, True -> [
+              tool("Stop", "upgrade", ui.ColorOrange, True, grid.Upgrade),
+            ]
+            True, _ -> {
+              let wider =
+                tool("Upgrade", "Capacity", ui.ColorOrange, True, grid.Upgrade)
+              case m.phase {
+                live.Live -> [
+                  wider,
+                  tool("Boost", "×2", ui.ColorTeal, True, grid.Boost),
+                  switch(m, l),
+                ]
+                _ -> [wider, switch(m, l)]
+              }
+            }
+          }
+        _ -> []
+      }
+    grid.Linking(_) | grid.Aim(_) -> [back]
+    _ -> []
+  }
+}
+
+fn switch(m: Model, l: grid.Link) {
+  let label = case grid.paused(m.game.plan.board, l) {
+    True -> "Switch on"
+    False -> "Switch off"
+  }
+  tool(
+    label,
+    "",
+    ui.ColorNeutral,
+    m.phase == live.Live || grid.can_switch(m.game, l),
+    grid.ToggleLine(l.a, l.b),
+  )
+}
+
+fn holding(m: Model, p: grid.Press) {
+  let b = m.game.plan.board
+  let value = case p.command {
+    "hold_attack" -> "Attack range " <> num(grid.reach(b, p.a))
+    "hold_shield" -> "Shield width " <> num(2 * grid.span(b, p.a))
+    "hold_storage" -> "Storage capacity " <> energy(grid.storage_size(b, p.a))
+    "hold_core" ->
+      "Core output " <> energy(grid.production(grid.node(b, p.a).invest))
+    "hold_line" ->
+      case grid.line(b, p.a, p.b) {
+        Ok(l) -> "Line capacity " <> energy(grid.width_of(b, l))
+        _ -> ""
+      }
+    _ -> ""
+  }
+  case value, m.phase {
+    "", _ -> "Slide onto a field and hold\nAttack · Shield · Storage"
+    _, live.Local -> value <> "\nRelease to order this turn"
+    _, _ ->
+      value
+      <> " · Release to stop\n"
+      <> case
+        p.a == p.b && !grid.core(p.a) && grid.available(m.game, p.a) == 0
+      {
+        True -> "Waiting for power"
+        False -> "Collecting power"
+      }
   }
 }
 
@@ -281,7 +421,7 @@ fn console_text(m: Model) {
         })
       case total, reserves {
         _, v if v > 0 -> "Stored · " <> energy(v) <> " used"
-        0, _ -> "Core offline · Tap ↑ to stop"
+        0, _ -> "Core offline · Select it to stop"
         _, _ -> energy(left) <> " / " <> energy(total)
       }
     }
@@ -291,6 +431,22 @@ fn console_text(m: Model) {
 
 fn console_bar(m: Model) {
   let g = m.game
+  let held = case g.press {
+    Some(p) -> p.held
+    None -> False
+  }
+  let info = case g.press {
+    Some(p) if p.held -> holding(m, p)
+    _ -> console_text(m)
+  }
+  let controls = case held {
+    True -> []
+    False -> actions(m)
+  }
+  let inspected = case g.selected {
+    grid.Focus(_) | grid.Wire(..) | grid.Clash(_) -> True
+    _ -> False
+  }
   h.div(
     [
       a.classes([
@@ -299,36 +455,43 @@ fn console_bar(m: Model) {
       ]),
     ],
     [
-      element.map(board.tray(g), Action),
-      ..case board.quick_fit(g), m.online {
-        Some(options), True -> [element.map(options, Action)]
-        _, _ -> [
-          h.div(
-            [
-              a.class(
-                "flex-1 min-w-0 text-xs leading-[14px] sm:text-sm whitespace-pre-line text-zinc-200",
-              ),
-            ],
-            [text(console_text(m))],
-          ),
-          action_for(m),
-          case m.phase {
-            live.Local ->
-              h.div([a.class("flex items-center gap-1.5")], [
-                ui.quiet_action("Undo", "Undo", Action(grid.Undo)),
-                button(
-                  "End turn",
-                  case grid.active(g) {
-                    grid.Teal -> ui.ColorTeal
-                    grid.Pink -> ui.ColorPink
-                  },
-                  Action(grid.EndTurn),
-                ),
-              ])
-            _ -> element.none()
-          },
-        ]
-      }
+      h.div([a.class("grid-inspect")], [
+        case inspected {
+          True -> ui.close_button("Close selection", Action(grid.Cancel))
+          False -> element.map(board.tray(g), Action)
+        },
+        h.div(
+          [
+            a.class(
+              "min-w-0 flex-1 text-xs leading-[15px] sm:text-sm whitespace-pre-line text-zinc-100",
+            ),
+          ],
+          [text(info)],
+        ),
+      ]),
+      h.div(
+        [
+          a.class("grid-orders"),
+          a.role("group"),
+          a.attribute("aria-label", "Grid actions"),
+        ],
+        controls,
+      ),
+      case m.phase {
+        live.Local ->
+          h.div([a.class("grid-turn")], [
+            ui.quiet_action("Undo", "Undo", Action(grid.Undo)),
+            button(
+              "End turn",
+              case grid.active(g) {
+                grid.Teal -> ui.ColorTeal
+                grid.Pink -> ui.ColorPink
+              },
+              Action(grid.EndTurn),
+            ),
+          ])
+        _ -> element.none()
+      },
     ],
   )
 }
@@ -349,30 +512,30 @@ fn sheet(title: String, contents: List(Element(Msg)), close: Element(Msg)) {
 }
 
 fn help(m: Model) {
-  let legend = case m.phase {
-    live.Local -> "Lines show flow and capacity per turn."
+  let hold = case m.phase {
+    live.Local ->
+      "Release on a field to order work for the turn. Undo changes before ending your turn."
     _ ->
-      "Choose a device while building. Lines show dots and capacity. Boost stops at +4 output or double capacity."
+      "Stay on a field to spend incoming power. Lift to stop. Paid dots finish their trip. Hold a core or conduit to upgrade it directly."
   }
   sheet(
     "How to play",
     [
       ui.help_text(
-        "Drag to build. 10 dots = 1 energy. "
-        <> legend
-        <> " Only accumulators store power. They cost 2 and show a gold ring.",
+        "Tap to inspect. Drag from a node to build or link. Hold still, then slide to Attack, Shield or Storage. "
+        <> hold,
       ),
       ui.help_text(
-        "Retrace a line or tap Upgrade. The site goes offline until stopped. The price doubles every +4 output or storage, +40 range or shield reach, or +2 slots.",
+        "Every junction starts at zero. Tap an action below the board to spend the shown energy. You can add all three abilities to one node. Work pauses the node. Costs rise exponentially.",
       ),
       ui.help_text(
-        "Shooter · 3. Turns cost 1 dot per 45°. The orange arc tracks the next 1-energy shot. Tap a shooter, then an enemy to lock on. Tap again for auto.",
+        "Attack fires automatically. Aim marks a target. A shot costs 1 energy, each 45° turn costs one dot. 10 dots = 1 energy.",
       ),
       ui.help_text(
-        "Shield · 2. Stop 3 dots per dot or block a shot for 1.25 energy. Hit the emitter directly. Five hits remove a basic junction and its lines. Cores have 60 HP.",
+        "Charge Shield to widen the wall. Each shield dot stops 3 enemy dots. Hits consume up to 1.25 shield energy. At zero width nothing is blocked.",
       ),
       ui.help_text(
-        "Tap a node or its Actions button to upgrade, convert or destroy. Conversions cost the new device price.",
+        "Storage fills from spare power. Watch the gold ring. Five hits remove a junction and its lines. Cores have 60 HP.",
       ),
     ],
     ui.close_button("Close rules", Action(grid.ToggleRules)),

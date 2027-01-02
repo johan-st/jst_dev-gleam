@@ -95,7 +95,7 @@ func TestDevicesBuildShareAndSpendLocalCharge(t *testing.T) {
 	}
 }
 
-func TestShieldResetUsesDeliveredPower(t *testing.T) {
+func TestShotShrinksShieldAndNeedsExplicitRefill(t *testing.T) {
 	s := combat()
 	gun, guard := &s.Nodes[2], &s.Nodes[3]
 	gun.X, gun.Y = 666, 360
@@ -113,31 +113,40 @@ func TestShieldResetUsesDeliveredPower(t *testing.T) {
 	if !guard.Powered {
 		t.Fatal("installed shield failed to power up")
 	}
-	gun.Device = Shooter
+	gun.Attack = ShooterCost
 	gun.Priority = 2
 	s.aim(gun)
 	gun.Work = 200
 	s.combat()
 	last := s.Shots[len(s.Shots)-1]
-	if guard.Debt != 375 || last.Stops != [2]int{765, 0} {
+	if guard.Barrier != 225 || guard.span() >= 78 || last.Stops != [2]int{765, 0} {
 		t.Fatal("only first shot should be stopped", s)
 	}
 	apply(t, &s, 0, Command{Action: "switch", From: 0, To: 2})
 	advance(&s, 75)
-	if guard.Debt >= 30 || guard.Charge != 0 {
-		t.Fatal("shield spent delivered power on reset", guard)
+	if guard.Barrier != 225 || guard.Charge != 0 {
+		t.Fatal("shield regenerated without payment", guard)
 	}
-	apply(t, &s, 1, Command{Action: "switch", From: 1, To: 3})
-	s.Step()
-	if s.guard(gun, &s.Nodes[1]) != nil {
-		t.Fatal("powered down wall intercepted a hit")
+	apply(t, &s, 1, Command{Action: Shield, From: 3})
+	advance(&s, 2*Cycle+8)
+	if guard.Barrier != 825 || guard.span() <= 100 {
+		t.Fatal("shield could not recharge", guard)
+	}
+	// Shooting the emitter drains its field as well as damaging it.
+	gun.Priority = 4
+	s.aim(gun)
+	gun.Heading = bearing(gun, guard)
+	gun.Work = ShotCost * 3
+	s.combat()
+	if guard.Barrier != 0 || guard.span() != 0 || guard.Damage != 3 || s.guard(gun, &s.Nodes[1]) != nil {
+		t.Fatal("empty shield", guard)
 	}
 }
 
 func TestSharedSupplyAndAccumulatorBlackout(t *testing.T) {
 	s := New()
 	s.NextID = 5
-	s.Nodes = append(s.Nodes, Node{ID: 2, X: 660, Y: 360, Device: Shooter}, Node{ID: 3, X: 460, Y: 180, Device: Accumulator, Charge: 200}, Node{ID: 4, X: 480, Y: 500, Device: Shield, Build: 200})
+	s.Nodes = append(s.Nodes, Node{ID: 2, X: 660, Y: 360, Attack: ShooterCost}, Node{ID: 3, X: 460, Y: 180, Bank: AccumulatorCost, Charge: 200}, Node{ID: 4, X: 480, Y: 500, Funding: Shield, Build: 200})
 	s.Lines = []Line{{A: 0, B: 2, Rating: 8}, {A: 0, B: 4, Rating: 8}, {A: 3, B: 2, Rating: 2}}
 	apply(t, &s, 0, Command{Action: "upgrade"})
 	advance(&s, 63)
@@ -150,7 +159,7 @@ func TestPowerLimitedFire(t *testing.T) {
 	for _, rating := range []int{1, 2, 4, 8} {
 		s := New()
 		s.Nodes[0].Invest = 600
-		s.Nodes = append(s.Nodes, Node{ID: 2, X: 666, Y: 360, Device: Shooter})
+		s.Nodes = append(s.Nodes, Node{ID: 2, X: 666, Y: 360, Attack: ShooterCost})
 		s.Lines = []Line{{A: 0, B: 2, Rating: rating}}
 		advance(&s, 2*Cycle+10)
 		if s.Nodes[1].Damage != rating {
@@ -166,7 +175,7 @@ func TestPowerLimitedFire(t *testing.T) {
 
 func TestDeviceMeterTracksRealDeliveries(t *testing.T) {
 	s := New()
-	s.Nodes = append(s.Nodes, Node{ID: 2, X: 666, Y: 360, Device: Shooter})
+	s.Nodes = append(s.Nodes, Node{ID: 2, X: 666, Y: 360, Attack: ShooterCost})
 	s.Lines = []Line{{A: 0, B: 2, Rating: 1}}
 	s.NextID = 3
 	// Two construction sites and a shooter share one narrow feeder.
@@ -206,7 +215,7 @@ func TestSimultaneousShotsAndDestruction(t *testing.T) {
 	}
 	for i := range 2 {
 		n := &s.Nodes[i+2]
-		n.Device = Shooter
+		n.Attack = ShooterCost
 		s.aim(n)
 		n.Work = ShotCost
 		s.Nodes[i].Damage = CoreHP - 1
@@ -217,8 +226,8 @@ func TestSimultaneousShotsAndDestruction(t *testing.T) {
 	}
 	s = combat()
 	s.Nodes[3].Damage = JunctionHP - 1
-	s.Nodes[3].Device = Shooter
-	s.Nodes[2].Device = Shooter
+	s.Nodes[3].Attack = ShooterCost
+	s.Nodes[2].Attack = ShooterCost
 	s.Nodes[2].X = 480
 	s.Nodes[2].Y = s.Nodes[3].Y
 	s.aim(&s.Nodes[2])
@@ -234,7 +243,7 @@ func TestBothShootersDisappearOnMutualKill(t *testing.T) {
 	for i := range 2 {
 		n := &s.Nodes[i+2]
 		n.X, n.Y = 400+160*i, 360
-		n.Device = Shooter
+		n.Attack = ShooterCost
 		n.Damage = JunctionHP - 1
 		n.Priority = 4 - i
 	}
@@ -255,7 +264,7 @@ func TestBothShootersDisappearOnMutualKill(t *testing.T) {
 func TestCrossingAndSwitch(t *testing.T) {
 	s := combat()
 	for i := 2; i <= 3; i++ {
-		s.Nodes[i].Device = Accumulator
+		s.Nodes[i].Bank = AccumulatorCost
 		s.Nodes[i].Charge = Storage
 	}
 	s.Nodes[2].X = 588

@@ -49,7 +49,7 @@ func (s *State) networks(unit int) [2]network {
 		if a.Side == b.Side {
 			net := &nets[a.Side]
 			net.link(l.A, l.B, l.Rating*unit, true)
-			// A site being fitted can take delivery, but cannot relay it.
+			// An upgrading site can take delivery, but cannot relay it.
 			if !a.active() {
 				net.cap[l.A][l.B] = 0
 			}
@@ -86,7 +86,7 @@ func (n *network) intercept(l Line, unit int) bool {
 // Only accumulators contribute stored power.
 func (n *network) addCharge(s *State, side int) {
 	for _, v := range s.Nodes {
-		if v.Side == side && v.active() && v.Device == Accumulator {
+		if v.Side == side && v.active() && v.Bank > 0 {
 			n.source[v.ID] = v.Charge
 		}
 	}
