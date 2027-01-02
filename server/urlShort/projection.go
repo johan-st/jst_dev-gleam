@@ -20,11 +20,12 @@ const linkStream = "SHORT_URL_EVENTS"
 const linkPrefix = "url.events."
 
 var (
-	errHeld     = errors.New("release the moderation hold first")
-	errTaken    = errors.New("short code already exists")
-	errMissing  = errors.New("short URL not found")
-	errInactive = errors.New("short URL is inactive")
-	errInvalid  = errors.New("invalid short URL")
+	errDestinationTooLong = errors.New("short URL destination too long")
+	errHeld               = errors.New("release the moderation hold first")
+	errTaken              = errors.New("short code already exists")
+	errMissing            = errors.New("short URL not found")
+	errInactive           = errors.New("short URL is inactive")
+	errInvalid            = errors.New("invalid short URL")
 )
 
 func canonical(code string) string { return strings.ToLower(strings.TrimSpace(code)) }
@@ -244,6 +245,9 @@ func (s *ShortUrlService) create(code, target, creator string) (api.ShortUrl, er
 	return s.issue(api.ShortUrlCreateRequest{ShortCode: code, TargetURL: target, CreatedBy: creator, IssuedBy: creator})
 }
 func (s *ShortUrlService) issue(req api.ShortUrlCreateRequest) (api.ShortUrl, error) {
+	if len(req.TargetURL) > api.MaxDestinationBytes {
+		return api.ShortUrl{}, errDestinationTooLong
+	}
 	code := req.ShortCode
 	if code == "" {
 		var err error
@@ -258,6 +262,9 @@ func (s *ShortUrlService) issue(req api.ShortUrlCreateRequest) (api.ShortUrl, er
 }
 
 func (s *ShortUrlService) edit(req api.ShortUrlUpdateRequest) (api.ShortUrl, error) {
+	if len(req.TargetURL) > api.MaxDestinationBytes {
+		return api.ShortUrl{}, errDestinationTooLong
+	}
 	return s.change("Edited.v1", req.ID, "", func(u api.ShortUrl) api.ShortUrl {
 		if req.ShortCode != "" {
 			u.ShortCode = canonical(req.ShortCode)

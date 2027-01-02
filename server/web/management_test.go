@@ -136,7 +136,7 @@ func accessSiteWithContext(t *testing.T, parent context.Context) (*httpServer, M
 		t.Fatal(err)
 	}
 	t.Cleanup(repo.Close)
-	site, err := New(ctx, nc, secret, logger, repo, false, 0, "18409", nil, management)
+	site, err := New(ctx, nc, secret, logger, repo, urls, false, 0, "18409", nil, management)
 	if err != nil {
 		t.Fatal(err)
 	}

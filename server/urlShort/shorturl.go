@@ -1,6 +1,7 @@
 package urlShort
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,7 +15,8 @@ import (
 	"jst_dev/server/urlShort/api"
 )
 
-// --- SHORT URL VALUE ---
+// MaxRecordBytes includes the JSON record and JetStream concurrency headers.
+const MaxRecordBytes = 16 << 10
 
 type ShortUrlRepoValue struct {
 	api.ShortUrl
@@ -22,11 +24,14 @@ type ShortUrlRepoValue struct {
 }
 
 func (s ShortUrlRepoValue) Bytes() []byte {
-	data, err := json.Marshal(s)
-	if err != nil {
-		panic("ShortUrlRepoValue.Bytes") // TODO: evaluate this. Do I need another interface for the repo?
+	// KV stores JSON, not HTML. Keep query separators as single bytes.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(s); err != nil {
+		panic(err)
 	}
-	return data
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
 }
 
 func (s ShortUrlRepoValue) FromBytes(value []byte) (ShortUrlRepoValue, error) {
@@ -57,22 +62,35 @@ func NewShortUrlRepo(ctx context.Context, nc *nats.Conn, l *jst_log.Logger) (cor
 
 // --- SETUP ---
 
-// setupShortUrlKV initializes and returns a JetStream key-value store bucket named "url_short" for storing short URLs in JSON format.
-// The bucket is configured with a 1KB maximum value size, 1 history entry, and file storage.
-// Returns the created key-value store or an error if initialization fails.
+// Raise only the per-message limit on existing buckets. Preserve stored
+// links, history, storage settings and any larger or unlimited size.
 func setupShortUrlKV(ctx context.Context, nc *nats.Conn) (jetstream.KeyValue, error) {
 	js, err := jetstream.New(nc)
 	if err != nil {
 		return nil, fmt.Errorf("jetstream new: %w", err)
 	}
 	kv, err := js.KeyValue(ctx, "url_short")
+	if err == nil {
+		stream, err := js.Stream(ctx, "KV_url_short")
+		if err != nil {
+			return nil, err
+		}
+		cfg := stream.CachedInfo().Config
+		if cfg.MaxMsgSize > 0 && cfg.MaxMsgSize < MaxRecordBytes {
+			cfg.MaxMsgSize = MaxRecordBytes
+			if _, err := js.UpdateStream(ctx, cfg); err != nil {
+				return nil, fmt.Errorf("raise short URL record limit: %w", err)
+			}
+		}
+		return kv, nil
+	}
 	if !errors.Is(err, jetstream.ErrBucketNotFound) {
-		return kv, err
+		return nil, err
 	}
 	kv, err = js.CreateKeyValue(ctx, jetstream.KeyValueConfig{
 		Bucket:       "url_short",
 		Description:  "short url mappings",
-		MaxValueSize: 1 * 1024,         // 1 KB
+		MaxValueSize: MaxRecordBytes,
 		MaxBytes:     50 * 1024 * 1024, // 50 MB
 		History:      1,
 		Storage:      jetstream.FileStorage,

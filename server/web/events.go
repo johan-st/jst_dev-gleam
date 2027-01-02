@@ -49,6 +49,22 @@ func eventFor(ctx context.Context) *requestEvent {
 	return e
 }
 
+// Only a flushed short URL redirect records client details. Keep them on
+// the local JSON logger, separate from the attributes shared with Phos.
+func (e *requestEvent) shortURLRedirect(r *http.Request, id string, lookup time.Duration) {
+	if e == nil {
+		return
+	}
+	elapsed := time.Since(e.start)
+	const maxAgentBytes = 512
+	agent := r.UserAgent()
+	agent = strings.ToValidUTF8(agent[:min(len(agent), maxAgentBytes)], "")
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.log = e.log.With("short_url_id", id, "client_ip", clientHost(r), "user_agent", agent,
+		"lookup_ns", lookup.Nanoseconds(), "redirect_ns", elapsed.Nanoseconds())
+}
+
 // reason must be a fixed application code. Preserve the earliest failure.
 func (e *requestEvent) fail(reason string) {
 	if e == nil {

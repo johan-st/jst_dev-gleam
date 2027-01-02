@@ -29,6 +29,17 @@ func observe(ctx context.Context, subject string) func(*nats.Msg, error) {
 	}
 }
 
+// Publish passes the current trace to a one-way consumer without waiting for a reply.
+func Publish(ctx context.Context, nc *nats.Conn, subject string, data []byte) error {
+	if exporter(ctx) == nil {
+		return nc.Publish(subject, data)
+	}
+	msg := nats.NewMsg(subject)
+	msg.Data = data
+	msg.Header.Set(phos.TraceParentHeader, traceparent(ctx))
+	return nc.PublishMsg(msg)
+}
+
 // Request propagates the trace on an existing request with a fixed timeout.
 // Subjects passed to tracing must be service constants, never resource IDs.
 func Request(ctx context.Context, nc *nats.Conn, subject string, data []byte, timeout time.Duration) (reply *nats.Msg, err error) {
@@ -94,19 +105,27 @@ func ContextHandler(ctx context.Context, next func(context.Context, micro.Reques
 			next(ctx, req)
 			return
 		}
-		// A reply subject identifies a request/reply call. One-way deliveries
-		// can complete normally without ever calling Respond.
+		// A request needs a successful reply. A one-way delivery succeeds on
+		// normal return unless the consumer explicitly rejects it.
 		kind := phos.Server
 		if req.Reply() == "" {
 			kind = phos.Consumer
 		}
 		child, span := newSpan(remote(ctx, parent), req.Subject(), kind)
-		traced := &tracedRequest{Request: req, ctx: child}
+		traced := &tracedRequest{Request: req, ctx: child, success: kind == phos.Consumer}
 		completed := false
-		defer func() { finish(span, !completed || kind == phos.Server && !traced.success) }()
+		defer func() { finish(span, !completed || !traced.success) }()
 		next(child, traced)
 		completed = true
 	})
+}
+
+// MarkDeliveryFailed flags a rejected one-way delivery without sending a
+// reply or exposing service error details in the trace.
+func MarkDeliveryFailed(req micro.Request) {
+	if traced, ok := req.(*tracedRequest); ok {
+		traced.success = false
+	}
 }
 
 type tracedRequest struct {

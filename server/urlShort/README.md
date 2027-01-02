@@ -94,19 +94,29 @@ Run tests with:
 go test -v ./urlShort
 ```
 
-Tests require a NATS server running on the default URL (`nats://localhost:4222`).
+The tests start isolated NATS servers. Run `go test ./web -run TestShortURLRedirect` from `server` to check the HTTP redirects.
 
 ## Storage
 
 The service uses NATS JetStream Key-Value store with:
 - Bucket: `url_short`
 - Storage: File-based
-- Max value size: 1KB
+- Destination limit of 8,000 UTF-8 bytes
+- Record limit of 16 KiB including JSON and JetStream headers
 - Max bucket size: 50MB
 - History: 1 entries
 - Compression: disabled
 
-## TODO
+On startup the service raises smaller positive record limits in place. The NATS account needs permission to update `KV_url_short` for this upgrade. Larger and unlimited settings are preserved.
 
-- when responding and redirecting we should rely on the local shortCodes and urls to maintaion speed. We should also post a message (access log) to a topic (which is read at most once) and the reader should update the access count in the KV.
-  
+## Redirects
+
+Each server loads the committed directory before serving HTTP and follows changes on the same consumer. All three public routes resolve codes in memory. Missing or ambiguous codes return 404, disabled or suspended links return 410, and an unavailable directory returns 503 while it rebuilds.
+
+The server flushes a non-cacheable 302 before [logging the visit](../jst_log/README.md#privacy) and publishing the resolved ID and code to `svc.shorturl.urls.access`. One member of the NATS queue group increments the count by ID, even if the alias changes hands. Delivery is best effort. A missed message or failed update can leave the counter low without affecting the redirect.
+
+## Known limitations with long links
+
+- **Unicode redirects.** The 8,000-byte limit applies to the submitted UTF-8 string. Go percent-encodes non-ASCII bytes in the `Location` header. In a local test, an 8,000-byte URL containing repeated `é` characters produced a 23,956-byte header value. Node's default HTTP client rejected the redirect with `HPE_HEADER_OVERFLOW`.
+- **Records close to 16 KiB.** A long alias can leave too little room for JetStream concurrency headers, a growing counter or a change from `true` to `false`. An edit with an 8,050-byte alias and a 7,961-byte destination succeeded locally. Disabling the link and recording its ninth visit both failed with JetStream error `10054`. A near-limit record imported by the bootstrap command can fail on its first visit.
+- **Bootstrap verification.** The [browser smoke test](../../jst_lustre/e2e/bootstrap.cjs) reads only the first page of `GET /api/url`. In a local test with 50 query-heavy links, 48 fit in the first reply and two appeared on the next page. The count assertion fails before the test checks the redirects, even when all links were imported. See [list pagination](USAGE.md#list-short-urls).

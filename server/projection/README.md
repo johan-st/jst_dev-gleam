@@ -37,7 +37,7 @@ The server works with hosted or embedded JetStream. Check stream and consumer qu
 
 Hnefatafl uses the existing 128 MiB journal and a shared 64 MiB snapshot bucket. The bucket requires an additional stream. Check storage and subscription quotas before deployment. Who stores private notification preferences on each account. Only account IDs are recorded for seat notifications. Replaying a game never sends a notification.
 
-Short links stay in the existing KV bucket. Check the largest records before deploying. The 1 KiB value limit includes JetStream concurrency headers. Near-limit legacy destinations can still redirect, but edits and access counts can fail until the record is shortened or the bucket limit is raised. Empty or ambiguous aliases cannot redirect. Owners can still repair the records by ID.
+Short links stay in the existing KV bucket. At startup the service raises smaller positive message limits to 16 KiB in place, leaving room for 8,000-byte destinations, metadata and JetStream concurrency headers. Empty or ambiguous aliases cannot redirect. Owners can still repair the records by ID.
 
 See the [chat deployment notes](../../CHAT_REQUEST_FEATURE.md) for private chat migration. The permission directory uses committed-change signals. Short-link WebSockets share one KV watcher per server.
 

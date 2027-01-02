@@ -85,7 +85,7 @@ func (s *seed) prepare(owner string) error {
 		link.ID, link.CreatedBy, link.IssuedBy = uuid.NewString(), owner, owner
 		link.AccessCount = 0
 		link.CreatedAt, link.UpdatedAt = now, now
-		if len((urlShort.ShortUrlRepoValue{ShortUrl: *link}).Bytes()) > 1024 {
+		if len(link.TargetURL) > links.MaxDestinationBytes || len((urlShort.ShortUrlRepoValue{ShortUrl: *link}).Bytes()) > urlShort.MaxRecordBytes {
 			return fmt.Errorf("short link at row %d exceeds the store limit", i+1)
 		}
 	}

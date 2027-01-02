@@ -17,6 +17,7 @@ import (
 	"jst_dev/server/articles"
 	"jst_dev/server/jst_log"
 	tracing "jst_dev/server/phos/api"
+	links "jst_dev/server/urlShort/api"
 )
 
 type httpServer struct {
@@ -33,8 +34,8 @@ type httpServer struct {
 //go:embed static
 var embedded embed.FS
 
-// New initializes and returns a new httpServer instance with embedded static files and an article repository.
-func New(ctx context.Context, nc *nats.Conn, jwtSecret string, l *jst_log.Logger, articleRepo *articles.Store, dev bool, slow time.Duration, port string, dashboard *url.URL, management Management) (*httpServer, error) {
+// New serves embedded files and reads the article and short URL projections opened at startup.
+func New(ctx context.Context, nc *nats.Conn, jwtSecret string, l *jst_log.Logger, articleRepo *articles.Store, shortURLs links.Directory, dev bool, slow time.Duration, port string, dashboard *url.URL, management Management) (*httpServer, error) {
 	fs, err := fs.Sub(embedded, "static")
 	if err != nil {
 		return nil, err
@@ -75,7 +76,7 @@ func New(ctx context.Context, nc *nats.Conn, jwtSecret string, l *jst_log.Logger
 	management.routes(s.mux, nc)
 	s.mux.HandleFunc("POST /api/diagnostics", diagnostics())
 	dashboardRoutes(s.mux, dashboard, management.authorize)
-	routes(s.mux, l.WithBreadcrumb("route"), s.articleRepo, nc, s.embedFs, jwtSecret, dev, bridge, management.permissions, management.authorize, management)
+	routes(s.mux, l.WithBreadcrumb("route"), s.articleRepo, shortURLs, nc, s.embedFs, jwtSecret, dev, bridge, management.permissions, management.authorize, management)
 
 	// Apply global middleware to create the final handler
 	// note: last added is first called

@@ -52,15 +52,23 @@ func (l *chatLimits) allow(key string, burst int, interval time.Duration, now ti
 	return accepted
 }
 
-// Only used for in-memory rate limiting. Never attach the address to logs.
+// Only trust Fly's client header on Fly. Chat and diagnostics use this
+// address in memory only. Short URL redirects also log it after the 302.
 func clientHost(r *http.Request) string {
-	host, _, _ := net.SplitHostPort(r.RemoteAddr)
-	if os.Getenv("FLY_APP_NAME") != "" {
-		if addr, err := netip.ParseAddr(r.Header.Get("Fly-Client-IP")); err == nil {
-			host = addr.String()
+	if os.Getenv("FLY_APP_NAME") != "" && os.Getenv("FLY_REGION") != "local" {
+		if addr, err := netip.ParseAddr(r.Header.Get("Fly-Client-IP")); err == nil && addr.Zone() == "" {
+			return addr.String()
 		}
 	}
-	return host
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return ""
+	}
+	return addr.WithZone("").String()
 }
 
 func (b chatBoundary) allowed(r *http.Request, kind string) bool {

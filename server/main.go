@@ -261,7 +261,7 @@ func run(
 
 	// - web
 	l.Debug("http server, start")
-	httpServer, err := web.New(ctx, nc, conf.WebJwtSecret, lRoot.WithBreadcrumb("http"), articleRepo, conf.Flags.ProxyFrontend, conf.Flags.SlowSocket, conf.WebPort, dashboard, management)
+	httpServer, err := web.New(ctx, nc, conf.WebJwtSecret, lRoot.WithBreadcrumb("http"), articleRepo, shortUrlSvc, conf.Flags.ProxyFrontend, conf.Flags.SlowSocket, conf.WebPort, dashboard, management)
 	if err != nil {
 		return startupFailure("web", err)
 	}

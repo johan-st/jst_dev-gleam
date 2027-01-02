@@ -80,7 +80,8 @@ func (s *ShortUrlService) Run(ctx context.Context) error {
 			r.Offset = max(r.Offset, 0)
 			start := min(len(rows), r.Offset)
 			end := start + min(len(rows)-start, r.Limit)
-			return api.ShortUrlListResponse{ShortUrls: rows[start:end], Total: len(rows), Limit: r.Limit, Offset: r.Offset}, nil
+			page := api.ShortUrlListResponse{ShortUrls: rows[start:end], Total: len(rows), Limit: r.Limit, Offset: r.Offset}
+			return fitPage(page, s.nc.MaxPayload())
 		}),
 		api.Subj.ShortUrlAccess: handle(func(r api.ShortUrlAccessRequest) (any, error) {
 			if r.ShortCode == "" {
@@ -98,23 +99,56 @@ func (s *ShortUrlService) Run(ctx context.Context) error {
 	return nil
 }
 
+// A page of long destinations can exceed a single broker reply. Return the
+// effective limit so callers can advance their offset without skipping rows.
+func fitPage(page api.ShortUrlListResponse, maxPayload int64) (api.ShortUrlListResponse, error) {
+	remaining := maxPayload - 128 // JSON envelope and three integers
+	for i, link := range page.ShortUrls {
+		data, err := json.Marshal(link)
+		if err != nil {
+			return api.ShortUrlListResponse{}, err
+		}
+		remaining -= int64(len(data)) + 1
+		if remaining < 0 {
+			if i == 0 {
+				return api.ShortUrlListResponse{}, nats.ErrMaxPayload
+			}
+			page.ShortUrls, page.Limit = page.ShortUrls[:i], i
+			break
+		}
+	}
+	return page, nil
+}
+
 func handle[T any](call func(T) (any, error)) micro.HandlerFunc {
 	return func(req micro.Request) {
+		// Redirects publish one-way to the same queue as access requests.
+		// Keep the request/reply API for callers that need confirmation.
+		reject := func(code, message string, data []byte) {
+			if req.Reply() == "" {
+				tracing.MarkDeliveryFailed(req)
+				jst_log.Events.Warn("short_url_event_failed", "code", code)
+				return
+			}
+			_ = req.Error(code, message, data)
+		}
 		var input T
 		if err := json.Unmarshal(req.Data(), &input); err != nil {
-			_ = req.Error("INVALID_REQUEST", "invalid request", nil)
+			reject("INVALID_REQUEST", "invalid request", nil)
 			return
 		}
 		answer, err := call(input)
 		if err == nil {
-			_ = req.RespondJSON(answer)
+			if req.Reply() != "" {
+				_ = req.RespondJSON(answer)
+			}
 			return
 		}
 		code := "SERVER_ERROR"
 		var apiErr *jetstream.APIError
 		const messageExceedsMaximum = 10054 // JetStream JSStreamMessageExceedsMaximumErr
 		switch {
-		case errors.As(err, &apiErr) && apiErr.ErrorCode == messageExceedsMaximum:
+		case errors.Is(err, errDestinationTooLong), errors.As(err, &apiErr) && apiErr.ErrorCode == messageExceedsMaximum:
 			code = "LINK_TOO_LARGE"
 		case errors.Is(err, errTaken):
 			code = "SHORT_CODE_TAKEN"
@@ -127,7 +161,7 @@ func handle[T any](call func(T) (any, error)) micro.HandlerFunc {
 		case errors.Is(err, errInvalid):
 			code = "INVALID_REQUEST"
 		}
-		_ = req.Error(code, err.Error(), []byte(code))
+		reject(code, err.Error(), []byte(code))
 	}
 }
 
