@@ -19,7 +19,7 @@ import (
 	"jst_dev/server/internal/roomspace"
 )
 
-const step = 100 * time.Millisecond
+const step = rules.StepMillis * time.Millisecond
 
 type service struct {
 	ctx         context.Context
@@ -53,7 +53,10 @@ type match struct {
 
 func (m *match) ready() bool { return m.Computer || m.Players[1] != "" }
 func (m *match) frame() *api.Frame {
-	return &api.Frame{Snapshot: m.State.Snapshot(), Ready: m.ready(), Computer: m.Computer, Last: m.Last, Round: m.Round, Rematch: m.Rematch}
+	return &api.Frame{
+		Snapshot: m.State.Snapshot(), StepMillis: rules.StepMillis, CycleTicks: rules.Cycle,
+		Ready: m.ready(), Computer: m.Computer, Last: m.Last, Round: m.Round, Rematch: m.Rematch,
+	}
 }
 
 func respond(msg *nats.Msg, out api.Reply) {
@@ -363,14 +366,12 @@ func (m *match) run(sub *nats.Subscription) {
 			boundary = boundary.Add(time.Duration(steps) * step)
 			prev := m.State.Tick
 			m.advance(steps)
-			if m.State.Winner != rules.Playing || prev/50 != m.State.Tick/50 {
+			if m.State.Winner != rules.Playing || prev/rules.Cycle != m.State.Tick/rules.Cycle {
 				if err := m.save(); err != nil {
 					return
 				}
 			}
-			if m.State.Winner != rules.Playing || prev/2 != m.State.Tick/2 {
-				m.publish()
-			}
+			m.publish()
 		}
 	}
 }

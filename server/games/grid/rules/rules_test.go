@@ -263,17 +263,17 @@ func TestBotAndReplay(t *testing.T) {
 	if s.Winner != 1 || !reflect.DeepEqual(s, replay) {
 		t.Fatal(s)
 	}
-	t.Logf("Bot victory after %.1f seconds", float64(s.Tick)/10)
+	t.Logf("Bot victory after %.1f seconds", float64(s.Tick)*StepMillis/1000)
 }
 
 // The observation window only bounds tests. Unfinished games are not draws.
-const observationLimit = 12 * 60 * 10
+const observationLimit = 12 * 60 * 1000 / StepMillis
 
-type result struct{ tick, first, winner int }
+type result struct{ tick, first, winner, orders int }
 
 func duel(seed int) result {
 	s := New()
-	first := 0
+	first, orders := 0, 0
 	// Play each pair on both sides. Teal issues its command first.
 	aSeed, bSeed := seed/2, (seed/2*31+17)%131
 	if seed%2 == 1 {
@@ -282,18 +282,18 @@ func duel(seed int) result {
 	for s.Winner == Playing && s.Tick < observationLimit {
 		a, goA := s.Bot(0, aSeed)
 		b, goB := s.Bot(1, bSeed)
-		if goA {
-			_ = s.Apply(0, a)
+		if goA && s.Apply(0, a) == nil {
+			orders++
 		}
-		if goB {
-			_ = s.Apply(1, b)
+		if goB && s.Apply(1, b) == nil {
+			orders++
 		}
 		s.Step()
 		if first == 0 && len(s.Shots) > 0 {
 			first = s.Tick
 		}
 	}
-	return result{s.Tick, first, s.Winner}
+	return result{s.Tick, first, s.Winner, orders}
 }
 
 func TestDuelBalance(t *testing.T) {
@@ -316,8 +316,11 @@ func TestDuelBalance(t *testing.T) {
 	}
 	var count [3]int
 	var durations, first []int
+	var ticks, orders int
 	for range samples {
 		r := <-out
+		ticks += r.tick
+		orders += r.orders
 		if r.winner != Playing {
 			count[r.winner]++
 			durations = append(durations, r.tick)
@@ -331,8 +334,9 @@ func TestDuelBalance(t *testing.T) {
 			return 0
 		}
 		slices.Sort(values)
-		return float64(values[(len(values)-1)/2]+values[len(values)/2]) / 20
+		return float64(values[(len(values)-1)/2]+values[len(values)/2]) * StepMillis / 2000
 	}
+	t.Logf("Accepted orders per player per minute %.2f", float64(orders)*60000/float64(2*ticks*StepMillis))
 	t.Logf("%d mirrored duels: Teal %d, Pink %d, draws %d, unfinished after 12 min %d, median duration %.1fs, median first shot %.1fs, no combat %d", samples, count[0], count[1], count[2], samples-len(durations), median(durations), median(first), samples-len(first))
 }
 

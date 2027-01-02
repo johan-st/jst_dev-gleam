@@ -1258,17 +1258,18 @@ async function gridLive(browser) {
     await page.locator(".grid-ghost").waitFor();
     // Hold the gesture while the computer places its first junction.
     await pink.waitFor();
-    await visible(page, "⚡ / 5s");
+    await visible(page, "⚡ / 8s");
     assert.equal(await page.getByRole("meter", { name: "Teal core health" }).getAttribute("aria-valuemax"), "60");
     assert.equal(await page.getByText(/^\d+:\d\d$/).count(), 0);
     await touch("touchEnd");
     await session.detach();
     await teal.waitFor();
-    const completed = page.getByRole("button", { name: /^Teal junction [0-9]+ · [0-9]/ }).first();
-    await page.getByRole("button", { name: /^Conduit 1–.*dots 0\/1/ }).getByText("0/1", { exact: true }).waitFor();
-    await completed.tap();
+    const quick = page.getByRole("group", { name: "Fit new junction" });
+    await quick.waitFor();
+    await page.getByRole("button", { name: /^Teal junction .*building/ }).waitFor();
+    await teal.tap();
     await button(page, "Shield 2").waitFor();
-    await visible(page, "Choose a device");
+    await quick.waitFor({state:"detached"});
     for (const [width, height] of [[844, 390], [568, 320], [320, 568], [390, 844]]) {
       await page.setViewportSize({ width, height });
       const landscape = width > height;
@@ -1276,7 +1277,7 @@ async function gridLive(browser) {
       const bounds = await page.locator("#grid-field").boundingBox();
       assert.equal(arena.width, width);
       assert.equal(arena.height, height);
-      const n = await completed.boundingBox();
+      const n = await teal.boundingBox();
       const x = landscape ? 114 / 960 : 0.25;
       const y = landscape ? 0.25 : 1 - 114 / 960;
       assert.ok(Math.abs(n.x + n.width / 2 - bounds.x - bounds.width * x) < 3);
@@ -1290,6 +1291,7 @@ async function gridLive(browser) {
     await button(page, "Shield 2").tap();
     const guard = page.getByRole("button", { name: /^Teal shield/ });
     await guard.waitFor();
+    await page.getByRole("button", { name: /^Conduit 1–.*dots 1\/1/ }).waitFor();
     await core.tap();
     await button(page, "Upgrade Output").tap();
     await visible(page, "Core offline");
@@ -1302,6 +1304,9 @@ async function gridLive(browser) {
     await core.tap();
     await button(page, "Stop upgrade").tap();
     await button(page, "Upgrade Output").waitFor();
+    await button(page, "Boost +4").tap();
+    await visible(page,"Boost active");
+    await page.getByRole("button", { name: /^Teal core 1 · 8.* per 8s/ }).waitFor({ timeout: 14000 });
     await button(page, "Match menu").tap();
     await button(page, "Resign match").tap();
     await button(page, "Resign").tap();
@@ -1358,9 +1363,14 @@ async function gridPrivate(browser, host) {
     await guest.mouse.up();
     const pink = page => page.getByRole("button", { name: /^Pink junction/ }).first();
     await Promise.all([host, spectator, guest].map(page => pink(page).waitFor()));
+    const fit = guest.getByRole("group", {name:"Fit new junction"});
+    await button(fit,"Shooter 3").click();
+    const planned = page => page.getByRole("button", { name: /^Pink shooter/ });
+    await Promise.all([host, spectator, guest].map(page => planned(page).waitFor()));
+    await host.getByRole("button", {name: /^Pink shooter .*building/}).waitFor();
     await guest.reload();
     await visible(guest, "You play Pink");
-    await pink(guest).waitFor();
+    await planned(guest).waitFor();
     await button(host, "Match menu").click();
     await button(host, "Resign match").click();
     await button(host, "Resign").click();
@@ -1376,7 +1386,7 @@ async function gridPrivate(browser, host) {
     await button(guest, "Resign match").click();
     await button(guest, "Resign").click();
     await visible(host, "Teal wins");
-    console.log("PASS Grid private match, spectator, Pink reconnect, synced order and rematch");
+    console.log("PASS Grid quick fit during construction, private match, spectator, Pink reconnect, synced order and rematch");
   } finally {
     await guest.close();
     await spectator.close();

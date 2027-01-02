@@ -131,6 +131,9 @@ func (s *State) transport(nets *[2]network) {
 			power := s.Carry[side] + generation/Cycle
 			s.Carry[side] = power % DotEnergy
 			core.Invest += power - s.Carry[side]
+			if core.Goal > 0 && core.output() >= core.Goal {
+				core.Mode, core.Goal = false, 0
+			}
 		}
 		power := s.Carry[side] + n.source[side]
 		s.Carry[side] = power % DotEnergy
@@ -210,6 +213,9 @@ func (s *State) dispatch(side int, n *network) {
 			need := l.Left
 			if l.Mode {
 				need = unlimited
+				if l.Boost > 0 {
+					need = l.Boost
+				}
 			}
 			active = append(active, demand{l.From, l.A + l.B - l.From, need})
 		}

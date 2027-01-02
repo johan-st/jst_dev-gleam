@@ -34,10 +34,7 @@ func (s *State) setMode(n *Node, enabled bool) error {
 		return errors.New("Choose a completed node and a new mode.")
 	}
 	n.Mode = enabled
-	// Only the computer uses Goal to decide when to send a stop command.
-	if n.ID < 2 && enabled {
-		n.Goal = n.output() + 400
-	}
+	n.Goal = 0
 	if enabled {
 		n.Work = 0
 		for i := range s.Dots {
@@ -50,13 +47,17 @@ func (s *State) setMode(n *Node, enabled bool) error {
 	return nil
 }
 
-func (s *State) setLineMode(l *Line, from int, on bool) error {
+func (s *State) setLineMode(l *Line, from int, on, boost bool) error {
 	if l == nil || l.Rating == 0 || l.Mode == on {
 		return errors.New("Choose a completed conduit and a new mode.")
 	}
 	l.Mode = on
+	l.Boost = 0
 	if on {
-		l.Goal = l.Rating * 2
+		if boost {
+			// Double the actual capacity, including any fractional gain.
+			l.Boost = l.Rating*price(*s.node(l.A), *s.node(l.B), 1) + l.Invest
+		}
 		l.From = from
 		s.closeLine(l)
 	}
@@ -70,6 +71,10 @@ func (s *State) investLine(l *Line, amount int) {
 	l.Invest += amount
 	l.Rating += l.Invest / cost
 	l.Invest %= cost
+	if l.Boost > 0 {
+		l.Boost = max(0, l.Boost-amount)
+		l.Mode = l.Boost > 0
+	}
 }
 
 // lineWidth returns effective capacity in hundredths of a slot.

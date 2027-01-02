@@ -676,7 +676,7 @@ fn terminal(
         <> energy(grid.production(n.invest))
         <> case model.live {
           None -> " per turn"
-          Some(_) -> " per 5s"
+          Some(_) -> " per " <> num(grid.cycle_seconds(model)) <> "s"
         }
       _, _, _ -> ""
     }
@@ -858,7 +858,9 @@ fn rating(model: Model, trace: Trace, locked: Bool) -> Element(Msg) {
         <> slot_label(model, l)
         <> " · delivered "
         <> energy(int.absolute_value(grid.current(model, l)))
-        <> " per 5s"
+        <> " per "
+        <> num(grid.cycle_seconds(model))
+        <> "s"
     }
     <> case stopped {
       0 -> ""
@@ -1086,6 +1088,80 @@ fn action(label: String, tone: ui.Color, enabled: Bool, msg: Msg) {
   ui.radial_action(label, "", element.none(), tone, enabled, msg)
 }
 
+fn choices(m: Model, id: Int, compact: Bool) {
+  let b = m.plan.board
+  let allowed =
+    { m.live != None && grid.pending(b, id) }
+    || { grid.online(m, id) && grid.build_power(m, id) > 0 }
+  list.map([grid.Shooter, grid.Shield, grid.Accumulator], fn(device) {
+    let tone = case device {
+      grid.Shooter -> ui.ColorOrange
+      grid.Shield -> ui.ColorTeal
+      grid.Accumulator -> ui.ColorNeutral
+    }
+    ui.radial_action(
+      device_name(device),
+      energy(grid.device_cost(device)),
+      case compact {
+        True -> element.none()
+        False -> device_icon(device)
+      },
+      tone,
+      allowed && dict.get(b.devices, id) != Ok(device),
+      grid.Install(device),
+    )
+  })
+}
+
+/// Offer a device immediately after a live drop without covering the map.
+pub fn quick_fit(m: Model) -> Option(Element(Msg)) {
+  case m.selected, m.panel, locked(m) {
+    grid.Focus(id), grid.QuickFit, False -> {
+      let b = m.plan.board
+      case
+        grid.node(b, id).owner == grid.active(m) && !dict.has_key(b.devices, id)
+      {
+        True ->
+          Some(h.div(
+            [
+              a.role("group"),
+              attr("aria-label", "Fit new junction"),
+              a.class("grid flex-1 min-w-0 grid-cols-3 gap-px h-11"),
+            ],
+            choices(m, id, True),
+          ))
+        False -> None
+      }
+    }
+    _, _, _ -> None
+  }
+}
+
+// Boost is an optional shortcut. Manual upgrades remain open-ended.
+fn with_boost(
+  m: Model,
+  on: Bool,
+  gain: String,
+  first: Element(Msg),
+  last: Element(Msg),
+) {
+  case m.live, on {
+    Some(_), False -> [
+      first,
+      ui.radial_action(
+        "Boost",
+        gain,
+        element.none(),
+        color(grid.active(m)),
+        True,
+        grid.Boost,
+      ),
+      last,
+    ]
+    _, _ -> [first, last]
+  }
+}
+
 fn node_actions(m: Model, id: Int) {
   let b = m.plan.board
   let n = grid.node(b, id)
@@ -1110,26 +1186,15 @@ fn node_actions(m: Model, id: Int) {
       grid.can_upgrade(m, id),
       grid.CheckUpgrade(!upgrading),
     )
-  let choices = fn() {
-    list.map([grid.Shooter, grid.Shield, grid.Accumulator], fn(device) {
-      let tone = case device {
-        grid.Shooter -> ui.ColorOrange
-        grid.Shield -> ui.ColorTeal
-        grid.Accumulator -> ui.ColorNeutral
-      }
-      ui.radial_action(
-        device_name(device),
-        energy(grid.device_cost(device)),
-        device_icon(device),
-        tone,
-        funded && kind != Ok(device),
-        grid.Install(device),
-      )
-    })
-  }
   case n.owner == grid.active(m), grid.core(id), m.panel, kind {
     False, _, _, _ -> element.none()
-    _, True, _, _ -> wheel(n.at, "Core actions", [upgrade, connect])
+    _, True, _, _ ->
+      wheel(
+        n.at,
+        "Core actions",
+        with_boost(m, upgrading, "+4", upgrade, connect),
+      )
+    _, _, grid.QuickFit, _ -> element.none()
     _, _, grid.ConfirmDestroy, _ ->
       wheel(n.at, "Destroy node and its conduits?", [
         action("Destroy now", ui.ColorRed, True, grid.Destroy),
@@ -1137,14 +1202,15 @@ fn node_actions(m: Model, id: Int) {
       ])
     _, _, _, _ if upgrading ->
       wheel(n.at, "Upgrade actions", [upgrade, destroy])
-    _, _, grid.Convert, _ -> wheel(n.at, "Convert device", choices())
+    _, _, grid.Convert, _ ->
+      wheel(n.at, "Convert device", choices(m, id, False))
     _, _, grid.Actions, Error(_) ->
       wheel(n.at, "Node actions", [upgrade, connect, destroy])
     _, _, grid.Default, Ok(grid.Shooter) -> element.none()
     _, _, _, Error(_) ->
-      case grid.pending(b, id) {
+      case grid.pending(b, id) && m.live == None {
         True -> element.none()
-        False -> wheel(n.at, "Junction actions", choices())
+        False -> wheel(n.at, "Junction actions", choices(m, id, False))
       }
     _, _, _, Ok(_) ->
       case grid.project(b, id, id) {
@@ -1181,31 +1247,38 @@ fn radial(model: Model, lines: List(Trace)) -> Element(Msg) {
                   Some(_) -> grid.project(b, l.a, l.b) == Error(Nil)
                   None -> grid.can_switch(model, l)
                 }
-              wheel(t.center, "Conduit actions", [
-                ui.radial_action(
-                  case on {
-                    True -> "Stop"
-                    False -> "Upgrade"
-                  },
-                  case on {
-                    True -> "upgrade"
-                    False -> "Capacity"
-                  },
-                  element.none(),
-                  ui.ColorOrange,
-                  True,
-                  grid.Upgrade,
+              wheel(
+                t.center,
+                "Conduit actions",
+                with_boost(
+                  model,
+                  on,
+                  "×2",
+                  ui.radial_action(
+                    case on {
+                      True -> "Stop"
+                      False -> "Upgrade"
+                    },
+                    case on {
+                      True -> "upgrade"
+                      False -> "Capacity"
+                    },
+                    element.none(),
+                    ui.ColorOrange,
+                    True,
+                    grid.Upgrade,
+                  ),
+                  action(
+                    case grid.paused(b, l) {
+                      True -> "Switch on"
+                      False -> "Switch off"
+                    },
+                    ui.ColorNeutral,
+                    can,
+                    grid.ToggleLine(a, z),
+                  ),
                 ),
-                action(
-                  case grid.paused(b, l) {
-                    True -> "Switch on"
-                    False -> "Switch off"
-                  },
-                  ui.ColorNeutral,
-                  can,
-                  grid.ToggleLine(a, z),
-                ),
-              ])
+              )
             }
             False -> element.none()
           }
@@ -1383,7 +1456,7 @@ fn stopped_label(m: Model, amount: Int) {
 fn cycle_label(m: Model) {
   case m.live {
     None -> " this turn"
-    Some(_) -> " / 5s"
+    Some(_) -> " / " <> num(grid.cycle_seconds(m)) <> "s"
   }
 }
 
@@ -1410,7 +1483,10 @@ fn describe(m: Model, id: Int) -> String {
       "Core offline · "
       <> value
       <> cycle_label(m)
-      <> "\nStop to supply the grid"
+      <> case grid.boost(m, id, id) {
+        0 -> "\nStop to supply the grid"
+        goal -> "\nAuto restart at " <> energy(goal)
+      }
     _, True, _, _ ->
       "Upgrading · " <> label <> " " <> value <> "\n" <> local <> " · Offline"
     _, _, True, _ ->
@@ -1420,15 +1496,28 @@ fn describe(m: Model, id: Int) -> String {
       <> "\n"
       <> local
       <> case own {
-        True -> " · Upgrade pauses supply"
+        True ->
+          case m.live {
+            Some(_) -> " · Boost stops at +4"
+            None -> " · Upgrade pauses supply"
+          }
         False -> ""
       }
     grid.Convert, _, _, _ ->
       "Convert · Pay the new device cost\nOffline until built"
     _, _, _, Ok(kind) ->
-      case grid.project(b, id, id) {
-        Ok(p) -> device_name(kind) <> " · " <> progress_label(m, p)
-        Error(_) -> {
+      case
+        list.find(b.projects, fn(p) { p.junction && p.to == id }),
+        grid.project(b, id, id)
+      {
+        Ok(site), _ ->
+          "Junction · "
+          <> num(grid.progress(site))
+          <> "%\n"
+          <> device_name(kind)
+          <> " queued"
+        _, Ok(p) -> device_name(kind) <> " · " <> progress_label(m, p)
+        _, Error(_) -> {
           let detail = case kind {
             grid.Shooter -> {
               let aim = case
@@ -1458,7 +1547,7 @@ fn describe(m: Model, id: Int) -> String {
           }
           case kind, m.live, grid.target(b, n) {
             grid.Shooter, Some(_), Some(_) ->
-              energy(grid.feed(b, id) / 5) <> " ⚡/s"
+              energy(grid.feed(b, id) / grid.cycle_seconds(m)) <> " ⚡/s"
             _, _, _ -> device_name(kind)
           }
           <> " · "
@@ -1497,7 +1586,10 @@ pub fn hint(m: Model) -> String {
         Ok(l), _, True ->
           "Upgrading · Capacity "
           <> energy(grid.width_of(b, l))
-          <> "\nStop to restore flow"
+          <> case grid.boost(m, a, z) {
+            0 -> "\nStop to restore flow"
+            left -> "\nAuto restart · " <> num(grid.dots(left)) <> " dots left"
+          }
         _, Ok(p), _ -> "Conduit · " <> progress_label(m, p)
         Ok(l), _, _ -> {
           let flow = int.absolute_value(grid.current(m, l))
@@ -1509,8 +1601,9 @@ pub fn hint(m: Model) -> String {
               slot_label(m, l)
               <> " dots · "
               <> energy(flow)
-              <> " delivered / 5s"
-              <> "\nUpgrade pauses flow"
+              <> " delivered"
+              <> cycle_label(m)
+              <> "\nBoost stops at double capacity"
             0, None, _ ->
               "Flow " <> slot_label(m, l) <> " · Upgrade pauses flow"
             _, _, _ ->
@@ -1558,7 +1651,9 @@ pub fn hint(m: Model) -> String {
     _, grid.Idle -> {
       let active =
         list.filter(b.projects, fn(p) {
-          grid.node(b, p.from).owner == grid.active(m) && p.left > 0
+          grid.node(b, p.from).owner == grid.active(m)
+          && p.left > 0
+          && !{ p.from == p.to && grid.pending(b, p.from) }
         })
       let modes =
         b.tech.modes
@@ -1566,11 +1661,28 @@ pub fn hint(m: Model) -> String {
         |> list.filter(fn(p) { grid.node(b, p.0).owner == grid.active(m) })
         |> list.length
       case active, dict.size(b.nodes) {
-        _, _ if modes > 0 -> "Upgrading " <> num(modes) <> " · Tap ↑ to stop"
+        _, _ if modes > 0 -> {
+          let automatic =
+            b.tech.modes
+            |> set.to_list
+            |> list.filter(fn(pair) {
+              grid.node(b, pair.0).owner == grid.active(m)
+              && grid.boost(m, pair.0, pair.1) > 0
+            })
+            |> list.length
+          case automatic == modes {
+            True -> "Boost active · Auto restart"
+            False -> "Upgrading " <> num(modes) <> " · Tap ↑ to stop"
+          }
+        }
         [p], _ -> {
           let name = case grid.line(b, p.from, p.to) {
             Ok(l) if l.rating > 0 -> "Closed for widening"
-            Ok(_) if p.junction -> "Junction"
+            Ok(_) if p.junction ->
+              case dict.get(b.devices, p.to) {
+                Ok(d) -> "Junction → " <> device_name(d)
+                _ -> "Junction"
+              }
             Ok(_) -> "Conduit"
             _ -> "Device"
           }

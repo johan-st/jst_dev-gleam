@@ -27,9 +27,13 @@ Spectators see Teal's perspective.
 Pull from a powered site or the **+** handle to build a junction. Connect
 friendly sites by dragging one to another. A new junction costs 10 dots
 plus one per 10 units of conduit, rounded up. Construction has no range
-limit. Ten dots make one energy. A core starts at 40 dots per five seconds.
+limit. Ten dots make one energy. A core starts at 40 dots per eight seconds.
 
-Tap a junction to install a device. Tap a shooter to see its range and
+After dragging, tap **Shooter**, **Shield** or **Accumulator** in the bottom
+bar to choose a device in advance. You can also tap an unfinished junction
+to open its radial menu. The device starts drawing power only when the line
+and junction are complete. Ignore the choices to keep a plain junction.
+Tap a shooter to see its range and
 target. Tap an enemy in range to give it priority and tap that target again
 to return to automatic aim. **Actions** opens the shooter's radial menu.
 Use **Convert** to replace a device for the new device's build cost.
@@ -55,13 +59,19 @@ internally. Accumulators can keep the rest of the network running.
 For an investment of E energy, core output per cycle is √(16 + 8E).
 Non-core sites also gain half a hit point per energy invested.
 
+**Boost** is a live shortcut for a continuous upgrade. It automatically
+resumes service after the core gains 4 output per cycle or the conduit
+doubles its current capacity, including fractional capacity. Tap the site
+or line and choose **Stop upgrade** to finish earlier. The computer uses
+these same orders. Boost shares available energy and never grants free work.
+
 - Numbers show local supply, except for cores showing production and
   accumulators showing stored energy. Gold rings show how full each
   accumulator is. An orange arc shows work on the current shot. That
   work cannot power other tasks and is lost when the target changes.
 - Conduit labels show moving dots over capacity. The whole part limits
   the number of dots in transit and the fraction speeds up trips. A
-  basic trip takes at least half a second and covers up to 60 map units
+  basic trip takes at least 0.8 seconds and covers up to 60 map units
   per tick. A dot waiting to hop holds its slot. Shorter hops can improve
   throughput. While upgrading, both directions close. Dots already inside
   the line fund the upgrade and either end can supply it.
@@ -75,13 +85,13 @@ Non-core sites also gain half a hit point per energy invested.
 - Each unblocked hit takes 1 HP. Both sides fire before damage resolves.
   Five hits capture a basic junction, stripping its old equipment, charge,
   upgrades and lines. Cores are unarmed and have 60 HP. Simultaneous core
-  losses are a draw. Matches aim for about four minutes with no deadline.
+  losses are a draw. Matches have no deadline.
 - **Menu** includes rules, the host's spectator link, resignation and
   navigation. Live matches continue while you browse.
 
-The [Go owner](../server/games/grid/service.go) advances each live room at
-10 ticks per second. It publishes snapshots over NATS at 5 Hz and after
-accepted player orders. [The gateway](../server/web/grid.go) authenticates
+The [Go owner](../server/games/grid/service.go) advances each live room
+in 160 ms ticks. It publishes snapshots over NATS after each simulation
+step and accepted player order. [The gateway](../server/web/grid.go) authenticates
 the WebSocket. The browser sends intentions and interpolates movement.
 JetStream keeps the latest checkpoint, command log and results for up to
 24 hours. A room with no connected clients can release its worker after three
@@ -92,7 +102,8 @@ From `server/`, run `go test ./games/grid/...` for simulation, replay and
 worker recovery tests. Set `GRID_DUELS=1` and run
 `go test -count=1 -v ./games/grid/rules -run TestDuelBalance` for 1,000
 seeded bot matches in mirrored pairs. The harness reports time to first shot,
-match duration, seat results and games still running after 12 minutes.
+match duration, accepted orders per player per minute, seat results and games
+still running after 12 minutes. One order can involve several taps.
 
 ### Local turns
 

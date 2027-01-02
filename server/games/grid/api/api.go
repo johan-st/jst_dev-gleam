@@ -36,10 +36,11 @@ type Request struct {
 // Frame is a complete snapshot, so a slow reader may safely skip frames.
 type Frame struct {
 	rules.Snapshot
-	Ready, Computer bool
-	Last            [2]int
-	Round           int
-	Rematch         [2]bool
+	StepMillis, CycleTicks int
+	Ready, Computer        bool
+	Last                   [2]int
+	Round                  int
+	Rematch                [2]bool
 }
 
 // Reply contains private information for just the connecting player.

@@ -7,7 +7,7 @@ import gleam/dynamic/decode
 import gleam/int
 import gleam/json
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/set
 import lustre/effect.{type Effect}
 
@@ -32,6 +32,7 @@ pub type Model {
     notice: String,
     online: Bool,
     generation: Int,
+    drop: Option(grid.Point),
   )
 }
 
@@ -94,6 +95,7 @@ pub fn init() -> Model {
     "",
     False,
     0,
+    None,
   )
 }
 
@@ -159,6 +161,7 @@ type Site {
     work: Int,
     debt: Int,
     powered: Bool,
+    goal: Int,
   )
 }
 
@@ -173,6 +176,7 @@ fn node_decoder() {
   use heading <- decode.field("Heading", decode.int)
   use work <- decode.field("Work", decode.int)
   use debt <- decode.field("Debt", decode.int)
+  use goal <- decode.field("Goal", decode.int)
   use powered <- decode.field("Powered", decode.bool)
   use charge <- decode.field("Charge", decode.int)
   use device <- decode.field("Device", decode.string)
@@ -194,6 +198,7 @@ fn node_decoder() {
     work,
     debt,
     powered,
+    goal,
   ))
 }
 
@@ -202,6 +207,7 @@ fn line_decoder() {
   use b <- decode.field("B", decode.int)
   use invest <- decode.field("Invest", decode.int)
   use mode <- decode.field("Mode", decode.bool)
+  use boost <- decode.field("Boost", decode.int)
   use rating <- decode.field("Rating", decode.int)
   use flow <- decode.field("Flow", decode.int)
   use stopped <- decode.field("Stopped", decode.int)
@@ -224,10 +230,13 @@ fn line_decoder() {
     used,
     invest,
     mode,
+    boost,
   ))
 }
 
 fn decoder(role: Int) {
+  use ms <- decode.field("StepMillis", decode.int)
+  use ticks <- decode.field("CycleTicks", decode.int)
   use tick <- decode.field("Tick", decode.int)
   use winner <- decode.field("Winner", decode.int)
   use ready <- decode.field("Ready", decode.bool)
@@ -244,9 +253,10 @@ fn decoder(role: Int) {
     list.map(devices, fn(d) { #(d.node.id, d.charge) }) |> dict.from_list
   let damage =
     list.map(devices, fn(d) { #(d.node.id, d.damage) }) |> dict.from_list
-  // Scale the last second of actual deliveries to the same five-second units as line flow.
+  // Intake records the last ten ticks. Show it in the same units as line flow.
   let feed =
-    list.map(devices, fn(d) { #(d.node.id, d.feed * 5) }) |> dict.from_list
+    list.map(devices, fn(d) { #(d.node.id, d.feed * ticks / 10) })
+    |> dict.from_list
   let installed =
     list.filter_map(devices, fn(d) {
       case d.device {
@@ -353,7 +363,27 @@ fn decoder(role: Int) {
     list.map(devices, fn(d) { #(d.node.id, d.absorbed) }) |> dict.from_list
   let slots =
     list.map(wires, fn(w) { #(#({ w.0 }.a, { w.0 }.b), w.5) }) |> dict.from_list
-  let data = grid.Telemetry(values, flows, slots, stopped, absorbed, locked)
+  let boosts =
+    list.append(
+      devices
+        |> list.filter(fn(d) { d.goal > 0 })
+        |> list.map(fn(d) { #(grid.key(d.node.id, d.node.id), d.goal) }),
+      wires
+        |> list.filter(fn(w) { w.8 > 0 })
+        |> list.map(fn(w) { #(grid.key({ w.0 }.a, { w.0 }.b), w.8) }),
+    )
+    |> dict.from_list
+  let data =
+    grid.Telemetry(
+      values,
+      flows,
+      slots,
+      stopped,
+      absorbed,
+      ms * ticks / 1000,
+      boosts,
+      locked,
+    )
   let frame =
     Frame(
       tick,
@@ -400,7 +430,10 @@ fn build(m: Model, proposal: Result(grid.Proposal, String)) {
     Error(reason) -> #(Model(..m, notice: reason), effect.none())
     Ok(q) ->
       request(
-        m,
+        Model(..m, drop: case q.junction {
+          True -> Some(q.at)
+          False -> None
+        }),
         "build",
         q.from,
         case q.junction {
@@ -413,9 +446,33 @@ fn build(m: Model, proposal: Result(grid.Proposal, String)) {
   }
 }
 
+// The opponent can add a site during a drag. Wait for the accepted order
+// and match its coordinates instead of predicting the next server ID.
+fn focus_drop(game: grid.Model, drop: Option(grid.Point)) -> grid.Model {
+  case drop {
+    None -> game
+    Some(at) -> {
+      let b = game.plan.board
+      case
+        dict.values(b.nodes)
+        |> list.find(fn(n) {
+          n.at == at
+          && n.owner == grid.active(game)
+          && !grid.core(n.id)
+          && !dict.has_key(b.devices, n.id)
+        })
+      {
+        Ok(n) ->
+          grid.Model(..game, selected: grid.Focus(n.id), panel: grid.QuickFit)
+        Error(_) -> game
+      }
+    }
+  }
+}
+
 fn act(m: Model, msg: grid.Msg) {
   let g = m.game
-  let m = Model(..m, notice: "", copied: "")
+  let m = Model(..m, notice: "", copied: "", drop: None)
   case msg, g.selected {
     grid.Release(id, at), _ -> build(m, grid.preview(g, Some(id), at))
     grid.Drop(at), _ | grid.Tray, grid.Aim(at) ->
@@ -429,11 +486,33 @@ fn act(m: Model, msg: grid.Msg) {
         0,
         0,
       )
+    grid.Pick(to), grid.Focus(from) if to == from && g.panel == grid.QuickFit -> #(
+      Model(..m, game: grid.update(g, grid.Show(grid.Default))),
+      effect.none(),
+    )
     grid.Pick(to), grid.Focus(from) ->
       case grid.mark(g, from, to) {
         Some(target) -> request(m, "target", from, target, 0, 0)
         None -> #(Model(..m, game: grid.update(g, msg)), effect.none())
       }
+    grid.Boost, grid.Focus(id) ->
+      request(
+        Model(..m, game: grid.update(g, grid.Cancel)),
+        "boost",
+        id,
+        id,
+        0,
+        0,
+      )
+    grid.Boost, grid.Wire(a, b) ->
+      request(
+        Model(..m, game: grid.update(g, grid.Cancel)),
+        "boost",
+        a,
+        b,
+        0,
+        0,
+      )
     grid.CheckUpgrade(on), grid.Focus(id) ->
       request(
         Model(..m, game: grid.update(g, grid.Show(grid.Default))),
@@ -523,10 +602,10 @@ pub fn update(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       effect.from(fn(_) { close(True) }),
     )
     Status(_, "retry", note) -> #(
-      Model(..m, online: False, notice: note),
+      Model(..m, online: False, notice: note, drop: None),
       effect.none(),
     )
-    Status(_, _, note) -> #(Model(..m, notice: note), effect.none())
+    Status(_, _, note) -> #(Model(..m, notice: note, drop: None), effect.none())
     Snapshot(_, raw, role, join, watch) ->
       case json.parse(raw, decoder(role)) {
         Error(_) ->
@@ -548,12 +627,19 @@ pub fn update(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             True -> ""
             False -> m.notice
           }
+          let game = grid.observe(game, board, seat(role), data)
+          let #(game, drop) = case reset || frame.last >= m.seq {
+            True if reset -> #(game, None)
+            True -> #(focus_drop(game, m.drop), None)
+            False -> #(game, m.drop)
+          }
           #(
             Model(
               ..m,
               phase: Live,
               online: True,
-              game: grid.observe(game, board, seat(role), data),
+              game:,
+              drop:,
               frame:,
               role:,
               seq:,

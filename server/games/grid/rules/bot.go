@@ -7,21 +7,15 @@ func (s *State) Bot(side, seed int) (Command, bool) {
 		return Command{}, false
 	}
 	home, enemy := s.node(side), s.node(1-side)
+	// Boost finishes in the simulation. Human and computer players can
+	// leave the grid unattended without timing a second order.
 	if home.Mode {
-		if home.output() >= home.Goal {
-			return Command{Action: "resume", From: side}, true
-		}
 		return Command{}, false
 	}
-	for i := range s.Lines {
-		l := &s.Lines[i]
-		if !l.Mode || s.node(l.A).Side != side {
-			continue
+	for _, l := range s.Lines {
+		if l.Mode && s.node(l.A).Side == side {
+			return Command{}, false
 		}
-		if l.Rating >= max(2, l.Goal) {
-			return Command{Action: "reopen", From: l.A, To: l.B}, true
-		}
-		return Command{}, false
 	}
 	if (s.Tick-15)%(83+seed%35) != 0 {
 		return Command{}, false
@@ -45,7 +39,7 @@ func (s *State) Bot(side, seed int) (Command, bool) {
 			// Widen a crossed or starved feed before ordering more equipment.
 			check := nets[side]
 			if path.Stopped != 0 && path.Flow == 0 || check.draw(n.ID, 100) == 0 && nets[side].source[side] > 0 {
-				return Command{Action: "build", From: side, To: n.ID}, true
+				return Command{Action: "boost", From: side, To: n.ID}, true
 			}
 		}
 		if path.Left > 0 || n.Build > 0 {
@@ -81,17 +75,17 @@ func (s *State) Bot(side, seed int) (Command, bool) {
 		return Command{}, false
 	}
 	if home.output() < 800 && guard {
-		return order("upgrade", side)
+		return Command{Action: "boost", From: side, To: side}, true
 	}
 	// Match the first firing line with enough supply for the home shield.
 	if guns > 0 && defense != nil {
-		return Command{Action: "build", From: side, To: defense.ID}, true
+		return Command{Action: "boost", From: side, To: defense.ID}, true
 	}
 	if reinforce != nil {
-		return Command{Action: "build", From: side, To: reinforce.ID}, true
+		return Command{Action: "boost", From: side, To: reinforce.ID}, true
 	}
 	if home.output() < 1200 && guns >= 2 && s.Snapshot().Connected[side] >= 2 {
-		return order("upgrade", side)
+		return Command{Action: "boost", From: side, To: side}, true
 	}
 	// Spread the firing line around the opponent, without merging occupied points.
 	offsets := []int{-47, 47, 0, -36, 36, -21, 21}

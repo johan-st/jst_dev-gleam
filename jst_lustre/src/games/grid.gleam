@@ -151,7 +151,7 @@ pub type Board {
     charge: Dict(Int, Int),
     devices: Dict(Int, Device),
     damage: Dict(Int, Int),
-    // Delivered device energy per 5s cycle (or turn), in hundredths.
+    // Energy delivered per cycle or turn, in hundredths.
     feed: Dict(Int, Int),
     // Shield reset cost, in thirds of a hundredth.
     debt: Dict(Int, Int),
@@ -243,6 +243,7 @@ pub type Transit {
 
 pub type Panel {
   Default
+  QuickFit
   Actions
   Convert
   ConfirmDestroy
@@ -266,6 +267,8 @@ pub type Telemetry {
     slots: Dict(#(Int, Int), Int),
     stopped: Dict(#(Int, Int), Int),
     absorbed: Dict(Int, Int),
+    cycle_seconds: Int,
+    boosts: Dict(#(Int, Int), Int),
     locked: Bool,
   )
 }
@@ -304,6 +307,7 @@ pub type Msg {
   Show(Panel)
   Destroy
   Upgrade
+  Boost
   CheckUpgrade(Bool)
   Install(Device)
   Undo
@@ -311,6 +315,22 @@ pub type Msg {
   ToggleRules
   ConfirmRestart(Bool)
   Restart
+}
+
+/// Live rates use the simulation clock supplied with each frame.
+pub fn cycle_seconds(m: Model) -> Int {
+  case m.live {
+    Some(data) -> data.cycle_seconds
+    None -> 0
+  }
+}
+
+/// A core boost has an output target. A conduit boost has a remaining bill.
+pub fn boost(m: Model, a: Int, b: Int) -> Int {
+  case m.live {
+    Some(data) -> result.unwrap(dict.get(data.boosts, key(a, b)), 0)
+    None -> 0
+  }
 }
 
 /// Teal starts. Victory leaves the winning player on turn.
@@ -1452,7 +1472,7 @@ fn charging_circuit(plan: Plan, side: Side) -> Circuit {
   }
 }
 
-/// Energy delivered to one device per turn or five-second power cycle.
+/// Energy delivered to one device per turn or live power cycle.
 pub fn feed(board: Board, id: Int) -> Int {
   dict.get(board.feed, id) |> result.unwrap(0)
 }

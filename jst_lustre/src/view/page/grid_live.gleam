@@ -6,6 +6,7 @@ import games/grid_live.{type Model, type Msg, Action} as live
 import gleam/dict
 import gleam/int
 import gleam/list
+import gleam/option.{Some}
 import lustre/attribute as a
 import lustre/element.{type Element}
 import lustre/element/html.{text} as h
@@ -58,7 +59,7 @@ fn setup(m: Model) {
     ])
     _, _ -> #(
       "Defend your core",
-      "Tap a junction to build a shooter, shield or accumulator. Destroy the enemy core to win.",
+      "Drag from your core, then choose a device while the junction builds. Destroy the enemy core to win.",
       [
         button("Play computer", ui.ColorTeal, live.Start("solo")),
         button("Invite a friend", ui.ColorPink, live.Start("host")),
@@ -109,8 +110,9 @@ fn instructions(m: Model) {
         list.map(
           [
             "Pull a node from your core or any powered site. A junction costs 10 dots plus 1 per 10 units of conduit. 10 dots make 1 energy.",
-            "Your core starts at 4 energy every 5 seconds. Numbers show available power. An accumulator costs 2, stores spare energy and shows its charge in gold.",
+            "Your core starts at 4 energy every 8 seconds. Numbers show available power. An accumulator costs 2, stores spare energy and shows its charge in gold.",
             "Tap a node or conduit to upgrade. Each dot grows the selected stat until you tap Stop. The site goes offline and shares power with other work. Upgrading a core takes all its production.",
+            "Boost stops automatically once core output grows by 4 or conduit capacity doubles. You can stop early and keep every gain.",
             "Lines show moving dots and capacity. Fractions speed up travel. Retrace to upgrade. Crossings cancel 1 energy and 1 slot on each line.",
             "A shooter costs 3. It turns to the nearest enemy in any direction. Tap it, then an enemy to lock on. Tap the target again for auto. Each 45° costs a dot. The orange arc tracks work toward a 1-energy shot.",
             "A shield costs 2. Its wall stops 3 hostile dots per dot or a shot for 1.25 energy. Shoot the emitter directly to bypass its wall.",
@@ -196,7 +198,7 @@ fn score(m: Model) {
           ])
         _ ->
           h.div([a.class("text-[11px] font-mono text-zinc-300")], [
-            text("⚡ / 5s"),
+            text("⚡ / " <> num(grid.cycle_seconds(m.game)) <> "s"),
           ])
       },
       h.span([a.class("text-[11px] text-zinc-300")], [text(role)]),
@@ -262,7 +264,8 @@ fn console_text(m: Model) {
   let g = m.game
   case m.phase, g.selected {
     live.Live, _ if !m.online -> "Reconnecting…"
-    live.Live, _ if m.role == 2 -> "Spectating · Core power per 5s"
+    live.Live, _ if m.role == 2 ->
+      "Spectating · Core power per " <> num(grid.cycle_seconds(g)) <> "s"
     _, _ if m.notice != "" -> m.notice
     _, _ if g.feedback != "" -> g.feedback
     live.Local, grid.Idle -> {
@@ -296,47 +299,59 @@ fn console_bar(m: Model) {
     ],
     [
       element.map(board.tray(g), Action),
-      h.div(
-        [
-          a.class(
-            "flex-1 min-w-0 text-xs leading-[14px] sm:text-sm whitespace-pre-line text-zinc-200",
+      ..case board.quick_fit(g), m.online {
+        Some(options), True -> [element.map(options, Action)]
+        _, _ -> [
+          h.div(
+            [
+              a.class(
+                "flex-1 min-w-0 text-xs leading-[14px] sm:text-sm whitespace-pre-line text-zinc-200",
+              ),
+            ],
+            [text(console_text(m))],
           ),
-        ],
-        [text(console_text(m))],
-      ),
-      action_for(m),
-      case m.phase {
-        live.Local ->
-          h.div([a.class("flex items-center gap-1.5")], [
-            ui.quiet_action("Undo", "Undo", Action(grid.Undo)),
-            button(
-              "End turn",
-              case grid.active(g) {
-                grid.Teal -> ui.ColorTeal
-                grid.Pink -> ui.ColorPink
-              },
-              Action(grid.EndTurn),
-            ),
-          ])
-        _ -> element.none()
-      },
+          action_for(m),
+          case m.phase {
+            live.Local ->
+              h.div([a.class("flex items-center gap-1.5")], [
+                ui.quiet_action("Undo", "Undo", Action(grid.Undo)),
+                button(
+                  "End turn",
+                  case grid.active(g) {
+                    grid.Teal -> ui.ColorTeal
+                    grid.Pink -> ui.ColorPink
+                  },
+                  Action(grid.EndTurn),
+                ),
+              ])
+            _ -> element.none()
+          },
+        ]
+      }
     ],
   )
 }
 
 fn sheet(title: String, contents: List(Element(Msg)), close: Element(Msg)) {
-  h.div([a.class("grid-sheet")], [
-    h.div([a.class("w-full max-w-sm px-4 space-y-2")], [
-      ui.flex_between(heading(title), close),
-      ..contents
-    ]),
-  ])
+  h.div(
+    [
+      a.class("grid-sheet overflow-y-auto overscroll-contain"),
+      a.style([#("align-content", "safe center")]),
+    ],
+    [
+      h.div([a.class("w-full max-w-sm px-4 space-y-2")], [
+        ui.flex_between(heading(title), close),
+        ..contents
+      ]),
+    ],
+  )
 }
 
 fn help(m: Model) {
   let legend = case m.phase {
     live.Local -> "Lines show flow and capacity per turn."
-    _ -> "Lines show moving dots and capacity. Fractions speed up travel."
+    _ ->
+      "Choose a device while building. Lines show dots and capacity. Boost stops at +4 output or double capacity."
   }
   sheet(
     "How to play",
@@ -347,7 +362,7 @@ fn help(m: Model) {
         <> " Only accumulators store power. They cost 2 and show a gold ring.",
       ),
       ui.help_text(
-        "Upgrades take a share of power until stopped. Every dot improves the site while it’s offline. A core uses all its output. Retrace to upgrade a line.",
+        "Upgrades take power until stopped. Each dot improves the offline site. Cores use all their output. Retrace a line to upgrade it.",
       ),
       ui.help_text(
         "Shooter · 3. Turns cost 1 dot per 45°. The orange arc tracks the next 1-energy shot. Tap a shooter, then an enemy to lock on. Tap again for auto.",

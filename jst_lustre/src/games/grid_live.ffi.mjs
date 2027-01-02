@@ -167,7 +167,7 @@ function paint(c, now) {
     const ctx = canvas.getContext("2d");
     ctx.setTransform(width / 960, 0, 0, height / 720, 0, 0);
     ctx.clearRect(0, 0, 960, 720);
-    const tick = f.Tick + Math.max(0, Math.min(2, (now - c.arrived) / 100));
+    const tick = f.Tick + Math.max(0, Math.min(1, (now - c.arrived) / f.StepMillis));
     const nodes = new Map(f.Nodes.map((n) => [n.ID, n]));
     const colors = ["#65ffdc", "#ff85b4"];
     const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;

@@ -104,7 +104,7 @@ func TestGridRestoreAndReplay(t *testing.T) {
 	}
 	req.Principal = "player"
 	restored := call(api.Create, req)
-	if restored.Frame == nil || restored.Frame.Tick < 60 || restored.Frame.Last[0] != 1 || len(restored.Frame.Nodes) < 4 {
+	if restored.Frame == nil || restored.Frame.Tick < int(6*time.Second/step) || restored.Frame.StepMillis*restored.Frame.CycleTicks != 8000 || restored.Frame.Last[0] != 1 || len(restored.Frame.Nodes) < 4 {
 		t.Fatal("lost live state", restored.Err)
 	}
 	if out := call(api.Create, req); out.Frame == nil || out.Frame.Tick < restored.Frame.Tick {
@@ -138,8 +138,8 @@ func TestGridRestoreAndReplay(t *testing.T) {
 	}
 }
 
-// A single iteration advances 16 active matches by 100 ms. Include full
-// snapshot encoding at 5 Hz. Excludes network traffic and storage.
+// Each iteration steps and encodes a full frame for 16 live rooms.
+// This excludes network traffic and storage.
 func BenchmarkLiveRooms(b *testing.B) {
 	var rooms [16]match
 	for i := range rooms {
@@ -159,10 +159,8 @@ func BenchmarkLiveRooms(b *testing.B) {
 				m.History = nil
 			}
 			m.advance(1)
-			if m.State.Tick%2 == 0 {
-				if _, err := json.Marshal(m.frame()); err != nil {
-					b.Fatal(err)
-				}
+			if _, err := json.Marshal(m.frame()); err != nil {
+				b.Fatal(err)
 			}
 		}
 	}

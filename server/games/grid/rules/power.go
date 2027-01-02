@@ -26,7 +26,7 @@ func intersects(a, b, c, d *Node) bool {
 	return orient(a, b, c)*orient(a, b, d) < 0 && orient(c, d, a)*orient(c, d, b) < 0
 }
 
-// Build the same topology for a 100 ms slice or a full power cycle.
+// Build the same topology for one tick or a full power cycle.
 // Crossings are paid by both cores before stored power becomes available.
 func (s *State) networks(unit int) [2]network {
 	var nets [2]network

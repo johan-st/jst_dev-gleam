@@ -8,15 +8,17 @@ import (
 )
 
 const (
-	Width     = 960
-	Height    = 720
-	Cycle     = 50
-	DotEnergy = 10 // one tenth of a unit
-	MaxNodes  = 48
-	MaxLines  = 96
-	Storage   = 200
-	Playing   = -1
-	Draw      = 2
+	Width  = 960
+	Height = 720
+	Cycle  = 50
+	// StepMillis sets the live pace. Prices and travel stay in simulation ticks.
+	StepMillis = 160
+	DotEnergy  = 10 // one tenth of a unit
+	MaxNodes   = 48
+	MaxLines   = 96
+	Storage    = 200
+	Playing    = -1
+	Draw       = 2
 )
 
 // Node is a core (IDs 0 and 1) or a junction. IDs survive captures.
@@ -24,7 +26,7 @@ type Node struct {
 	ID, Side, X, Y, Charge        int
 	Device                        string
 	Build, Damage, HitAt, BlockAt int
-	// Last second of actual deliveries in hundredths. A device
+	// Last ten ticks of actual deliveries in hundredths. A device
 	// can spend each delivery immediately regardless of the displayed rate.
 	Intake [10]int
 	// Work belongs to one target and is spent on the current turn or shot.
@@ -41,13 +43,14 @@ type Node struct {
 }
 
 // A completed line has one slot per rating. Work closes every slot.
-// History counts actual deliveries and shield losses in half-second bins.
+// History counts actual deliveries and shield losses in five-tick bins.
 type Line struct {
-	A, B, Rating        int
-	Flow, Used          int
-	Mode                bool
-	Invest, Goal, Phase int
-	Delivered, Lost     [10]int
+	A, B, Rating    int
+	Flow, Used      int
+	Mode            bool
+	Invest, Phase   int
+	Boost           int // remaining automatic work in hundredths of an energy
+	Delivered, Lost [10]int
 	// Signed power stopped at enemy barriers, in the same units as Flow.
 	Stopped, StopX   int
 	Off              bool
@@ -178,14 +181,32 @@ func (s *State) Apply(side int, c Command) error {
 		s.remove(from.ID)
 		return nil
 	}
+	device := c.Action == Shooter || c.Action == Shield || c.Action == Accumulator
 	if s.pending(c.From) {
+		// A planned device stays inert. Dispatch skips the site until the
+		// first conduit and junction are complete, even on a reconnect.
+		if device {
+			return s.install(from, c.Action)
+		}
 		return errors.New("Finish the junction first.")
 	}
 	switch c.Action {
+	case "boost":
+		if c.From == c.To {
+			if from.ID >= 2 {
+				return errors.New("Choose a core or a completed conduit.")
+			}
+			if err := s.setMode(from, true); err != nil {
+				return err
+			}
+			from.Goal = from.output() + 400
+			return nil
+		}
+		return s.setLineMode(s.line(c.From, c.To), from.ID, true, true)
 	case "upgrade", "resume":
 		return s.setMode(from, c.Action == "upgrade")
 	case "widen", "reopen":
-		return s.setLineMode(s.line(c.From, c.To), from.ID, c.Action == "widen")
+		return s.setLineMode(s.line(c.From, c.To), from.ID, c.Action == "widen", false)
 	case "target":
 		if from.Device != Shooter || !from.active() {
 			return errors.New("Choose an active shooter.")
@@ -208,7 +229,7 @@ func (s *State) Apply(side int, c Command) error {
 	}
 	grids := s.networks(100)
 	net := &grids[side]
-	if c.Action != "build" && c.Action != Shooter && c.Action != Shield && c.Action != Accumulator {
+	if c.Action != "build" && !device {
 		return errors.New("Unknown order.")
 	}
 	if !from.active() {
@@ -250,7 +271,7 @@ func (s *State) Apply(side int, c Command) error {
 	}
 	l := s.line(from.ID, to.ID)
 	if l != nil {
-		return s.setLineMode(l, from.ID, true)
+		return s.setLineMode(l, from.ID, true, false)
 	}
 	if len(s.Lines) >= MaxLines {
 		return errors.New("The field is full.")

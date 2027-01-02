@@ -1,6 +1,9 @@
 package rules
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 func TestPriorityAndPaidTurnBehindCore(t *testing.T) {
 	// Pink has built toward the Teal core. Teal's weapon must be able to
@@ -42,6 +45,84 @@ func TestPriorityAndPaidTurnBehindCore(t *testing.T) {
 	apply(t, &s, 0, Command{Action: "target", From: 2, To: -1})
 	if gun.Aim != 5 || gun.Priority != 0 {
 		t.Fatal("restore auto", gun)
+	}
+}
+
+func TestBoostUsesPaidWorkAndReopensWithoutAnOrder(t *testing.T) {
+	s := feeder(314, 1)
+	n := &s.Nodes[0]
+	apply(t, &s, 0, Command{Action: "boost", From: 0, To: 0})
+	advance(&s, 2)
+	if n.output() <= 400 || !n.Mode || n.Goal != 800 || s.Snapshot().Available[0] > 0 {
+		t.Fatal("boost must grow continuously while offline", n)
+	}
+	advance(&s, 2*Cycle)
+	if n.Mode || n.Goal != 0 || n.output() < 800 || s.Snapshot().Available[2] != 100 {
+		t.Fatal("boost failed to restore supply", n)
+	}
+	saved := n.Invest
+	advance(&s, Cycle)
+	if n.Invest != saved {
+		t.Fatal("core boost ran past its goal")
+	}
+	l := &s.Lines[0]
+	l.Invest = 50
+	apply(t, &s, 0, Command{Action: "boost", From: 2, To: 0})
+	if !l.Mode || l.Boost != 250 || s.Snapshot().Available[2] != 0 {
+		t.Fatal("unfunded double", l)
+	}
+	advance(&s, Cycle)
+	if l.Mode || l.Boost != 0 || s.lineWidth(l) != 250 || s.Snapshot().Available[2] != 250 {
+		t.Fatal("fractional width was lost or exceeded", l)
+	}
+	apply(t, &s, 0, Command{Action: "boost", From: 0, To: 2})
+	advance(&s, 3)
+	apply(t, &s, 0, Command{Action: "reopen", From: 0, To: 2})
+	if l.Mode || l.Boost != 0 || s.lineWidth(l) <= 250 {
+		t.Fatal("stopping must keep work", l)
+	}
+}
+
+func TestEarlyDeviceWaitsForJunctionAndFullPayment(t *testing.T) {
+	for _, kind := range []string{Shooter, Shield, Accumulator} {
+		s := New()
+		apply(t, &s, 0, Command{Action: "build", From: 0, To: -1, X: 314, Y: 360})
+		apply(t, &s, 0, Command{Action: kind, From: 2})
+		pending := s.Clone()
+		for _, cmd := range []Command{{Action: "boost", From: 0, To: 2}, {Action: "boost", From: 2, To: 2}, {Action: "upgrade", From: 2}, {Action: Shooter, From: 2}, {Action: "build", From: 2, To: -1, X: 500, Y: 360}} {
+			if s.Apply(0, cmd) == nil {
+				t.Fatal("pending site accepted command", cmd)
+			}
+		}
+		if s.Apply(1, Command{Action: kind, From: 2}) == nil || !reflect.DeepEqual(s, pending) {
+			t.Fatal("invalid orders changed construction")
+		}
+		cost := s.Nodes[2].Build
+		if cost != 200 && kind != Shooter || kind == Shooter && cost != 300 {
+			t.Fatal("missing install cost", kind, cost)
+		}
+		advance(&s, 38)
+		if s.pending(2) || s.Nodes[2].Build != cost || s.Nodes[2].active() || len(s.Dots) > 0 {
+			t.Fatal("device received power before junction was built", s)
+		}
+		advance(&s, Cycle)
+		// Nine arrivals. The tenth dot still occupies the single slot.
+		if s.Nodes[2].Build != cost-90 || len(s.Dots) != 1 || s.Dots[0].Amount != DotEnergy {
+			t.Fatal("installation bypassed the feeder", s.Nodes[2])
+		}
+		advance(&s, 2)
+		if s.Nodes[2].Build != cost-100 {
+			t.Fatal("tenth dot missing")
+		}
+		advance(&s, 2*Cycle)
+		if !s.Nodes[2].active() || s.Nodes[2].Device != kind {
+			t.Fatal("queued installation did not complete", s.Nodes[2])
+		}
+		apply(t, &pending, 0, Command{Action: "destroy", From: 2})
+		advance(&pending, Cycle)
+		if len(pending.Nodes) != 2 || len(pending.Lines) > 0 || len(pending.Dots) > 0 {
+			t.Fatal("orphaned construction")
+		}
 	}
 }
 
