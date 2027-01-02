@@ -8,15 +8,15 @@ import (
 )
 
 const (
-	Width       = 960
-	Height      = 720
-	Cycle       = 50
-	UpgradeTime = 80
-	MaxNodes    = 48
-	MaxLines    = 96
-	Storage     = 200
-	Playing     = -1
-	Draw        = 2
+	Width     = 960
+	Height    = 720
+	Cycle     = 50
+	DotEnergy = 10 // one tenth of a unit
+	MaxNodes  = 48
+	MaxLines  = 96
+	Storage   = 200
+	Playing   = -1
+	Draw      = 2
 )
 
 // Node is a core (IDs 0 and 1) or a junction. IDs survive captures.
@@ -31,12 +31,15 @@ type Node struct {
 	ZapCredit int
 	// Actual power absorbed by this shield, per cycle like line flow.
 	Absorbed int
+	Blocked  [10]int
 }
 
-// Line carries its original capacity during a widening project.
+// A completed line has one slot per rating. Work closes every slot.
+// History counts actual deliveries and shield losses in half-second bins.
 type Line struct {
-	A, B, Rating int
-	Flow         int
+	A, B, Rating    int
+	Flow, Used      int
+	Delivered, Lost [10]int
 	// Signed power stopped at enemy barriers, in the same units as Flow.
 	Stopped, StopX   int
 	Off              bool
@@ -56,9 +59,13 @@ type State struct {
 	Tick, Winner int
 	Nodes        []Node
 	Lines        []Line
-	Offline      [2]int
-	Shots        []Shot
-	NextID       int
+	// Upgrade is unpaid work in hundredths. Carry holds only sub-dot
+	// generation. Cursor rotates the next claim on a shared feeder.
+	Upgrade, Carry [2]int
+	Cursor         [2][2]int
+	Dots           []Dot
+	Shots          []Shot
+	NextID         int
 }
 
 // Command contains only an intention. The worker assigns the seat and time.
@@ -73,7 +80,7 @@ func New() State {
 	return State{Winner: Playing, NextID: 2, Nodes: []Node{
 		{ID: 0, Side: 0, X: 114, Y: 360, Level: 1},
 		{ID: 1, Side: 1, X: 846, Y: 360, Level: 1},
-	}, Lines: []Line{}, Shots: []Shot{}}
+	}, Lines: []Line{}, Shots: []Shot{}, Dots: []Dot{}}
 }
 
 // Clone isolates a state for replay and checkpointing.
@@ -81,6 +88,10 @@ func (s State) Clone() State {
 	s.Nodes = slices.Clone(s.Nodes)
 	s.Lines = slices.Clone(s.Lines)
 	s.Shots = slices.Clone(s.Shots)
+	s.Dots = slices.Clone(s.Dots)
+	for i := range s.Dots {
+		s.Dots[i].Path = slices.Clone(s.Dots[i].Path)
+	}
 	return s
 }
 
@@ -117,22 +128,26 @@ func dist2(a, b Node) int {
 	return x*x + y*y
 }
 
-// Round the distance once after multiplying by the number of new lanes.
+// Each started ten units of construction costs one dot. Round once
+// after adding the lengths of all new lanes, including on diagonals.
 func price(a, b Node, lanes int) int {
-	d := dist2(a, b) * lanes * lanes
-	lo, hi := 0, (Width+Height)*lanes
+	return ceilLength(dist2(a, b)*lanes*lanes, DotEnergy) * DotEnergy
+}
+
+func ceilLength(squared, step int) int {
+	lo, hi := 0, 1
+	for hi*hi*step*step < squared {
+		hi *= 2
+	}
 	for lo+1 < hi {
 		m := (lo + hi) / 2
-		if m*m <= d {
-			lo = m
-		} else {
+		if m*m*step*step >= squared {
 			hi = m
+		} else {
+			lo = m
 		}
 	}
-	if d-lo*lo > lo {
-		return hi
-	}
-	return lo
+	return hi
 }
 
 // Apply validates a command against the current authoritative board.
@@ -145,7 +160,7 @@ func (s *State) Apply(side int, c Command) error {
 		s.Winner = 1 - side
 		return nil
 	}
-	if s.Offline[side] > s.Tick {
+	if s.Upgrade[side] > 0 {
 		return errors.New("Your core is upgrading.")
 	}
 	from := s.node(c.From)
@@ -154,11 +169,11 @@ func (s *State) Apply(side int, c Command) error {
 	}
 	if c.Action == "switch" {
 		l := s.line(c.From, c.To)
-		if l == nil || l.Rating == 0 || s.node(c.To).Side != side {
+		if l == nil || l.Rating == 0 || l.Cost > 0 || s.node(c.To).Side != side {
 			return errors.New("Only a completed supply line can switch.")
 		}
 		l.Off = !l.Off
-		l.Flow, l.Stopped, l.StopX = 0, 0, 0
+		s.closeLine(l)
 		return nil
 	}
 	grids := s.networks(100)
@@ -170,7 +185,7 @@ func (s *State) Apply(side int, c Command) error {
 		if net.connected(s, side) < from.Level {
 			return errors.New("Connect another junction first.")
 		}
-		s.Offline[side] = s.Tick + UpgradeTime
+		s.Upgrade[side] = from.Level * 400
 		return nil
 	}
 	if c.Action != "build" && c.Action != Shooter && c.Action != Shield {
@@ -183,6 +198,13 @@ func (s *State) Apply(side int, c Command) error {
 	if c.Action == Shooter || c.Action == Shield {
 		if from.ID < 2 || from.Device != "" {
 			return errors.New("Choose an unmodified junction.")
+		}
+		// Charge already on its way pays the installation once on arrival.
+		for i := range s.Dots {
+			d := &s.Dots[i]
+			if d.Job == capacitor && d.Path[len(d.Path)-1] == from.ID {
+				d.Job = from.ID
+			}
 		}
 		from.Device = c.Action
 		from.Build = ShooterCost
@@ -227,6 +249,7 @@ func (s *State) Apply(side int, c Command) error {
 		}
 		l.Cost = price(*from, *to, l.Rating)
 		l.Left, l.From = l.Cost, from.ID
+		s.closeLine(l)
 		return nil
 	}
 	if len(s.Lines) >= MaxLines {
@@ -243,37 +266,15 @@ func (s *State) Step() {
 	if s.Winner != Playing {
 		return
 	}
+	s.Tick++
 	nets := s.networks(100 / Cycle)
-	for i := range s.Lines {
-		s.Lines[i].Flow, s.Lines[i].Stopped, s.Lines[i].StopX = 0, 0, 0
-	}
-	// Both teams commit their opening shield reserves before either side
-	// receives power. This prevents a shield from funding its own supply cut.
-	var shields []barrier
-	for i := range s.Nodes {
-		n := &s.Nodes[i]
-		n.Absorbed = 0
-		if n.Device == Shield && n.Build == 0 && (n.Charge > 0 || n.ZapCredit > 0) {
-			shields = append(shields, barrier{n, n.Charge*Interception + n.ZapCredit})
-		}
-	}
-	paid := [2][]payment{s.work(0, &nets[0]), s.work(1, &nets[1])}
-	for side := range 2 {
-		s.interdict(side, shields, paid[side])
-	}
+	s.transport(&nets)
 	for i := range s.Lines {
 		l := &s.Lines[i]
 		if l.Cost > 0 && l.Left == 0 {
 			l.Rating = max(1, l.Rating*2)
 			l.Cost = 0
 			l.Junction = false
-		}
-	}
-	s.Tick++
-	for side := range 2 {
-		if s.Offline[side] == s.Tick {
-			s.node(side).Level++
-			s.Offline[side] = 0
 		}
 	}
 	s.combat()
@@ -305,4 +306,5 @@ func (s *State) capture(id, side int) {
 		return true
 	})
 	s.Nodes = slices.DeleteFunc(s.Nodes, func(n Node) bool { return orphan[n.ID] })
+	s.Dots = slices.DeleteFunc(s.Dots, func(d Dot) bool { return slices.Contains(d.Path, id) })
 }

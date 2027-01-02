@@ -108,12 +108,12 @@ fn instructions(m: Model) {
         [a.class("mt-3 space-y-3 text-sm text-zinc-300 leading-relaxed")],
         list.map(
           [
-            "Pull from your core to open ground. A junction costs 1 plus 0.01 per unit of line. Retrace a line to double capacity.",
-            "Your core generates 4 every 5 seconds. Line labels show flow / capacity over 5 seconds. Crossings cost both sides 1 power and 1 lane.",
+            "Drag to build. Each junction costs 10 dots plus 1 per 10 units of conduit. Retrace a line to double its slots. The line closes during work.",
+            "Your core makes 40 dots every 5 seconds. 10 dots = 1 energy. Lines show dots / slots. Crossings consume 1 energy and 1 slot each.",
             "Construction, active shooters and shields share power. Extra energy fills junctions. Their numbers and gold rings show charge out of 2.",
             "Shooters cost 3. Each shot costs 1 and hits the nearest enemy in the orange lane ahead.",
             "Shields cost 2. A wall spends 1 to stop 3 enemy power across all crossing lines or 1.25 per shot. Aim at the generator to bypass its wall.",
-            "Tap your core to upgrade. Each level needs another connected junction. Generation and construction stop for 8 seconds. Stored energy keeps devices working.",
+            "Each core upgrade consumes one cycle of output, starting at 40 dots. Each level needs another connected junction. Stored charge keeps devices working.",
             "Five hits capture a junction and cut its lines. Cores have 60 HP. Simultaneous core losses are a draw.",
           ],
           fn(t) { h.p([], [text(t)]) },
@@ -121,10 +121,6 @@ fn instructions(m: Model) {
       ),
     ],
   )
-}
-
-fn seconds(ticks: Int) {
-  num({ ticks + 9 } / 10) <> "s"
 }
 
 fn team_status(m: Model, id: Int) {
@@ -239,14 +235,14 @@ fn action_for(m: Model) {
 
 fn console_text(m: Model) {
   let g = m.game
-  let sleep = live.value(m.frame.offline, m.role) - m.frame.tick
+  let bill = live.value(m.frame.upgrade_left, m.role)
   case m.phase, g.selected {
     live.Live, _ if !m.online -> "Reconnecting…"
     live.Live, _ if m.role == 2 -> "Spectating · Core power per 5s"
-    live.Live, _ if sleep > 0 ->
+    live.Live, _ if bill > 0 ->
       "Core offline · "
-      <> seconds(sleep)
-      <> " left\nDevices run on stored energy"
+      <> num(grid.dots(bill))
+      <> " dots left\nDevices run on stored energy"
     _, _ if m.notice != "" -> m.notice
     _, _ if g.feedback != "" -> g.feedback
     live.Local, grid.Idle -> {
@@ -310,23 +306,23 @@ fn sheet(title: String, contents: List(Element(Msg)), close: Element(Msg)) {
 }
 
 fn help(m: Model) {
-  let outage = case m.phase {
-    live.Local -> "one turn"
-    _ -> "8s"
+  let legend = case m.phase {
+    live.Local -> "Lines show flow / capacity per turn."
+    _ -> "Lines show moving dots / slots. Long trips tie up slots."
   }
   sheet(
     "How to play",
     [
       ui.help_text(
-        "Drag to build. Retrace to double capacity. Lines show flow / capacity. Rings show charge out of 2.",
+        "Drag to build. 10 dots = 1 energy. "
+        <> legend
+        <> " Retrace to double slots. The line closes during work.",
       ),
       ui.help_text(
         "Shooters cost 3 and fire forward for 1 per shot. Shields cost 2. Their walls spend 1 to stop 3 enemy power or 1.25 to block a shot. Hit the generator directly.",
       ),
       ui.help_text(
-        "Devices share power with builds. Core upgrades stop generation for "
-        <> outage
-        <> ". Devices use stored charge.",
+        "Upgrades use power. A core spends its full output for one cycle. Devices can use stored charge.",
       ),
       ui.help_text(
         "5 hits take a junction. 60 destroy a core. Crossings cost 1 power and 1 lane each.",

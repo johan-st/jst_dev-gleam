@@ -451,9 +451,9 @@ fn wire(model: Model, trace: Trace) -> Element(Msg) {
       }),
     ]),
     progress,
-    case motion {
-      0 -> element.none()
-      _ ->
+    case motion, model.live {
+      0, _ | _, Some(_) -> element.none()
+      _, _ ->
         svg.path([
           attr("d", d),
           attr("stroke-width", "7"),
@@ -712,6 +712,22 @@ fn terminal(
   })
 }
 
+fn slot_label(model: Model, l: grid.Link) {
+  case model.live {
+    None ->
+      energy(int.absolute_value(grid.current(model, l)))
+      <> "/"
+      <> energy(grid.capacity(model, l))
+    Some(data) -> {
+      let used = case dict.get(data.slots, #(l.a, l.b)) {
+        Ok(n) -> n
+        Error(_) -> 0
+      }
+      num(used) <> "/" <> num(grid.capacity(model, l) / grid.unit)
+    }
+  }
+}
+
 fn rating(model: Model, trace: Trace, locked: Bool) -> Element(Msg) {
   let l = trace.link
   let board = model.plan.board
@@ -724,7 +740,10 @@ fn rating(model: Model, trace: Trace, locked: Bool) -> Element(Msg) {
         0 -> "✓"
         _ -> progress
       }
-      #(mark, " · building " <> progress)
+      case l.rating > 0 && p.left > 0 {
+        True -> #("Ⅱ" <> mark, " · building " <> progress <> " · closed")
+        False -> #(mark, " · building " <> progress)
+      }
     }
     Error(_) ->
       case paused {
@@ -735,7 +754,7 @@ fn rating(model: Model, trace: Trace, locked: Bool) -> Element(Msg) {
   let flow =
     energy(int.absolute_value(grid.current(model, l))) <> "/" <> energy(cap)
   let value = case grid.project(board, l.a, l.b), paused {
-    Error(_), False -> flow
+    Error(_), False -> slot_label(model, l)
     _, _ -> mark
   }
   let stopped = grid.stopped(model, l)
@@ -747,8 +766,15 @@ fn rating(model: Model, trace: Trace, locked: Bool) -> Element(Msg) {
     <> " · capacity "
     <> num(l.rating)
     <> suffix
-    <> " · flow "
-    <> flow
+    <> case model.live {
+      None -> " · flow " <> flow
+      Some(_) ->
+        " · dots "
+        <> slot_label(model, l)
+        <> " · delivered "
+        <> energy(int.absolute_value(grid.current(model, l)))
+        <> " per 5s"
+    }
     <> case stopped {
       0 -> ""
       _ -> " · shield stopped " <> energy(stopped)
@@ -1049,17 +1075,17 @@ fn radial(model: Model, lines: List(Trace)) -> Element(Msg) {
           case grid.owner(b, l) == Some(side) && l.rating > 0 {
             True -> {
               let can = case model.live {
-                Some(_) -> True
+                Some(_) -> grid.project(b, l.a, l.b) == Error(Nil)
                 None -> grid.can_switch(model, l)
               }
-              let widen = case grid.redraw(model, a, b_id) {
-                Ok(_) -> model.live == None || l.rating < 32
-                Error(_) -> False
+              let #(widen, bill) = case grid.redraw(model, a, b_id) {
+                Ok(q) -> #(True, num(grid.dots(q.cost)) <> " dots")
+                Error(_) -> #(False, "×2")
               }
               wheel(t.center, "Conduit actions", [
                 ui.radial_action(
                   "Widen",
-                  "×2",
+                  bill,
                   element.none(),
                   color(side),
                   widen,
@@ -1225,7 +1251,8 @@ pub fn feature() -> ui.GameCard(Msg) {
 }
 
 fn progress_label(model: Model, p: grid.Project) {
-  let base = num(grid.progress(p)) <> "% · " <> energy(p.left) <> " left"
+  let base =
+    num(grid.progress(p)) <> "% · " <> num(grid.dots(p.left)) <> " dots left"
   let loss = grid.lost_input(model, p.from)
   case
     loss,
@@ -1282,11 +1309,9 @@ fn describe(m: Model, id: Int) -> String {
           <> " more to upgrade · "
           <> health
         _, _, False ->
-          "Upgrade stops generation for "
-          <> case m.live {
-            None -> "one turn."
-            Some(_) -> "8s."
-          }
+          "Upgrade · "
+          <> num(grid.dots(grid.production(n.level)))
+          <> " dots\nAll core power goes here"
       }
     _, _, Ok(kind) ->
       case grid.project(b, id, id) {
@@ -1348,30 +1373,37 @@ pub fn hint(m: Model) -> String {
     _, grid.Focus(id) -> describe(m, id)
     _, grid.Wire(a, z) ->
       case grid.line(b, a, z), grid.project(b, a, z) {
+        Ok(l), Ok(p) if l.rating > 0 -> "Closed · " <> progress_label(m, p)
         _, Ok(p) -> "Conduit · " <> progress_label(m, p)
         Ok(l), _ -> {
           let flow = int.absolute_value(grid.current(m, l))
           let cut = grid.stopped(m, l)
-          case cut {
-            0 ->
-              "Flow "
+          case cut, m.live, grid.paused(b, l) {
+            _, _, True -> "Switched off · " <> num(l.rating) <> " slots"
+            0, Some(_), _ ->
+              slot_label(m, l)
+              <> " dots · "
               <> energy(flow)
-              <> " / "
-              <> energy(grid.capacity(m, l))
-              <> " · "
+              <> " delivered / 5s"
               <> case grid.redraw(m, a, z) {
-                Ok(q) -> "Widen for " <> energy(q.cost)
-                _ -> "Capacity " <> num(l.rating)
+                Ok(_) -> "\nWidening pauses flow"
+                _ -> ""
               }
-            _ ->
+            0, None, _ ->
+              "Flow "
+              <> slot_label(m, l)
+              <> case grid.redraw(m, a, z) {
+                Ok(q) -> " · Widen for " <> num(grid.dots(q.cost)) <> " dots"
+                _ -> ""
+              }
+            _, _, _ ->
               "Sent "
               <> energy(flow + cut)
               <> " · Shield stopped "
               <> energy(cut)
               <> "\nDelivered "
               <> energy(flow)
-              <> " / "
-              <> energy(grid.capacity(m, l))
+              <> cycle_label(m)
           }
         }
         _, _ -> ""
@@ -1395,9 +1427,10 @@ pub fn hint(m: Model) -> String {
           }
           kind
           <> " · "
-          <> energy(q.cost)
-          <> " energy · "
+          <> num(grid.dots(q.cost))
+          <> " dots · "
           <> case hazards(m, q) {
+            [] if q.rating > 1 -> "Closes line"
             [] -> estimate(m, q)
             _ -> "Enemy wall"
           }
@@ -1406,10 +1439,27 @@ pub fn hint(m: Model) -> String {
         Error(reason) -> reason
       }
     _, grid.Linking(_) -> "Tap a friendly node to connect or widen."
-    _, grid.Idle ->
-      case list.length(dict.values(b.nodes)) {
-        2 -> "Drag from your core or + to build a junction."
-        _ -> "Tap a junction to upgrade. Retrace a line to widen it."
+    _, grid.Idle -> {
+      let active =
+        list.filter(b.projects, fn(p) {
+          grid.node(b, p.from).owner == grid.active(m) && p.left > 0
+        })
+      case active, dict.size(b.nodes) {
+        [p], _ -> {
+          let name = case grid.line(b, p.from, p.to) {
+            Ok(l) if l.rating > 0 -> "Closed for widening"
+            Ok(_) if p.junction -> "Junction"
+            Ok(_) -> "Conduit"
+            _ -> "Device"
+          }
+          name <> " · " <> progress_label(m, p)
+        }
+        [_, _, ..], _ ->
+          num(list.length(active))
+          <> " builds sharing power\n10 dots = 1 energy"
+        [], 2 -> "Drag from your core or + to build a junction."
+        _, _ -> "10 dots = 1 energy · Retrace to widen"
       }
+    }
   }
 }

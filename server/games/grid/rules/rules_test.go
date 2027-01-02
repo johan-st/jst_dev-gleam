@@ -32,7 +32,7 @@ func TestContinuousConstructionAndCharge(t *testing.T) {
 	if s.Lines[0].Rating != 1 || s.Nodes[2].Charge != 0 {
 		t.Fatal(s)
 	}
-	advance(&s, Cycle)
+	advance(&s, Cycle+3)
 	if s.Nodes[2].Charge != 100 || s.Nodes[3].Charge != 100 {
 		t.Fatal(s.Nodes)
 	}
@@ -40,8 +40,8 @@ func TestContinuousConstructionAndCharge(t *testing.T) {
 	if s.Snapshot().Available[2] != 200 {
 		t.Fatal("blackout should leave only stored power")
 	}
-	advance(&s, UpgradeTime-1)
-	if s.Nodes[0].Level != 1 || s.Nodes[2].Charge != 100 {
+	advance(&s, Cycle-1)
+	if s.Nodes[0].Level != 1 || s.Nodes[2].Charge != 110 || s.Upgrade[0] != DotEnergy {
 		t.Fatal(s)
 	}
 	s.Step()
@@ -75,7 +75,7 @@ func combat() State {
 
 func TestDevicesBuildShareAndSpendLocalCharge(t *testing.T) {
 	s := combat()
-	s.Nodes[2].X = 616
+	s.Nodes[2].X, s.Nodes[2].Y = 666, 360
 	s.Nodes[2].Charge = 0
 	s.Nodes[3].Y = 660
 	s.Lines[0].Rating = 1
@@ -89,17 +89,17 @@ func TestDevicesBuildShareAndSpendLocalCharge(t *testing.T) {
 		t.Fatal("duplicate device")
 	}
 	apply(t, &s, 0, Command{Action: "build", From: 2, To: -1, X: 440, Y: 250})
-	advance(&s, Cycle)
+	advance(&s, 2*Cycle+2)
 	if s.Nodes[2].Build != ShooterCost-50 || s.Lines[2].Cost-s.Lines[2].Left != 50 {
 		t.Fatal("unfair sharing", s)
 	}
-	for s.Nodes[2].Build > 0 && s.Tick < 8*Cycle {
+	for s.Nodes[2].Build > 0 && s.Tick < 16*Cycle {
 		s.Step()
 	}
 	if s.Nodes[2].Build != 0 || s.Nodes[1].Damage != 0 {
 		t.Fatal("fired before charging", s)
 	}
-	for len(s.Shots) == 0 && s.Tick < 10*Cycle {
+	for len(s.Shots) == 0 && s.Tick < 20*Cycle {
 		s.Step()
 	}
 	if len(s.Shots) != 1 || s.Nodes[2].Charge >= ShotCost || s.Shots[0].To != 1 || s.Nodes[1].Damage != 1 {
@@ -110,11 +110,11 @@ func TestDevicesBuildShareAndSpendLocalCharge(t *testing.T) {
 func TestShieldNeedsChargeAndRange(t *testing.T) {
 	s := combat()
 	gun, guard := &s.Nodes[2], &s.Nodes[3]
-	gun.X, gun.Y = 614, 360
-	guard.X, guard.Y, guard.Charge = 846, 510, 0
+	gun.X, gun.Y = 666, 360
+	guard.X, guard.Y, guard.Charge = 765, 438, 0
 	s.Lines[1].Rating = 1
 	apply(t, &s, 1, Command{Action: Shield, From: 3})
-	advance(&s, 2*Cycle)
+	advance(&s, 2*Cycle+2)
 	if guard.Build != 0 || guard.Charge != 0 {
 		t.Fatal("incorrect installation cost")
 	}
@@ -141,7 +141,7 @@ func TestShieldNeedsChargeAndRange(t *testing.T) {
 func TestSharedSupplyAndCapacitorBlackout(t *testing.T) {
 	s := New()
 	s.Nodes = append(s.Nodes,
-		Node{ID: 2, X: 620, Y: 360, Device: Shooter},
+		Node{ID: 2, X: 660, Y: 360, Device: Shooter},
 		Node{ID: 3, X: 114, Y: 215, Device: Shield},
 		Node{ID: 4, X: 305, Y: 214, Device: Shooter, Build: ShooterCost},
 		Node{ID: 5, X: 322, Y: 512})
@@ -151,12 +151,18 @@ func TestSharedSupplyAndCapacitorBlackout(t *testing.T) {
 	}
 	apply(t, &s, 0, Command{Action: "build", To: -1, X: 114, Y: 540})
 	advance(&s, 25)
-	if s.Nodes[2].Charge != 50 || s.Nodes[3].Charge != 50 || s.Nodes[4].Build != ShooterCost-50 || s.Lines[4].Left != s.Lines[4].Cost-50 || s.Nodes[5].Charge != 0 {
-		t.Fatal("expected equal allocation to four active loads before passive storage", s)
+	// Count both received and reserved dots. The four active loads have
+	// each been assigned five, regardless of the distance to the source.
+	assigned := [4]int{s.Nodes[2].Charge, s.Nodes[3].Charge, ShooterCost - s.Nodes[4].Build, s.Lines[4].Cost - s.Lines[4].Left}
+	for _, d := range s.Dots {
+		assigned[d.Path[len(d.Path)-1]-2] += d.Amount
+	}
+	if assigned != [4]int{50, 50, 50, 50} || s.Nodes[5].Charge != 0 {
+		t.Fatal(assigned)
 	}
 	s.Nodes[5].Charge = 200
 	apply(t, &s, 0, Command{Action: "upgrade"})
-	advance(&s, 13)
+	advance(&s, 35)
 	if s.Nodes[1].Damage != 1 || s.Nodes[5].Charge >= 200 || s.Nodes[4].Build != ShooterCost-50 || s.Nodes[0].Level != 1 {
 		t.Fatal("capacitors must support combat while construction pauses", s)
 	}
@@ -166,13 +172,13 @@ func TestPowerLimitedFire(t *testing.T) {
 	for _, rating := range []int{1, 2, 4, 8} {
 		s := New()
 		s.Nodes[0].Level = 2
-		s.Nodes = append(s.Nodes, Node{ID: 2, X: 614, Y: 360, Device: Shooter})
+		s.Nodes = append(s.Nodes, Node{ID: 2, X: 666, Y: 360, Device: Shooter})
 		s.Lines = []Line{{A: 0, B: 2, Rating: rating}}
-		advance(&s, Cycle)
-		if s.Nodes[1].Damage != rating || s.Nodes[2].Charge != 0 {
+		advance(&s, 2*Cycle+10)
+		if s.Nodes[1].Damage != rating {
 			t.Fatalf("rating %d: %+v", rating, s)
 		}
-		s.Lines[0].Off = true
+		apply(t, &s, 0, Command{Action: "switch", From: 0, To: 2})
 		advance(&s, Cycle)
 		if s.Nodes[1].Damage != rating {
 			t.Fatal("animation reapplied damage")
@@ -182,22 +188,22 @@ func TestPowerLimitedFire(t *testing.T) {
 
 func TestDeviceMeterTracksRealDeliveries(t *testing.T) {
 	s := New()
-	s.Nodes = append(s.Nodes, Node{ID: 2, X: 614, Y: 360, Device: Shooter})
+	s.Nodes = append(s.Nodes, Node{ID: 2, X: 666, Y: 360, Device: Shooter})
 	s.Lines = []Line{{A: 0, B: 2, Rating: 1}}
 	s.NextID = 3
 	// Two construction sites and a shooter share one narrow feeder.
 	for _, y := range []int{160, 560} {
-		apply(t, &s, 0, Command{Action: "build", From: 2, To: -1, X: 614, Y: y})
+		apply(t, &s, 0, Command{Action: "build", From: 2, To: -1, X: 666, Y: y})
 	}
-	advance(&s, 30)
+	advance(&s, 62)
 	sum := 0
 	for _, delivered := range s.Nodes[2].Intake {
 		sum += delivered
 	}
-	if sum < 6 || sum > 7 || s.Nodes[2].Charge != 20 {
-		t.Fatal("expected one third of the lane even across zero-delivery ticks", s)
+	if sum != DotEnergy || s.Nodes[2].Charge != 20 {
+		t.Fatal("expected every third dot on the shared feeder", s)
 	}
-	s.Lines[0].Off = true
+	apply(t, &s, 0, Command{Action: "switch", From: 0, To: 2})
 	advance(&s, 10)
 	if s.Nodes[2].Intake != [10]int{} || s.Nodes[2].Charge != 20 {
 		t.Fatal("meter must return to zero without spending charge", s)
@@ -217,7 +223,7 @@ func TestSimultaneousShotsAndCapture(t *testing.T) {
 	s := combat()
 	for i := range 2 {
 		n := &s.Nodes[i+2]
-		n.X = 635 - 490*i
+		n.X = 680 - 490*i
 		n.Y = 360
 		n.Device = Shooter
 		s.Nodes[i].Damage = CoreHP - 1
@@ -230,6 +236,7 @@ func TestSimultaneousShotsAndCapture(t *testing.T) {
 	s.Nodes[3].Damage = JunctionHP - 1
 	s.Nodes[3].Device = Shooter
 	s.Nodes[2].Device = Shooter
+	s.Nodes[2].X = 480
 	s.Nodes[2].Y = s.Nodes[3].Y
 	s.Step()
 	n := s.node(3)
@@ -245,11 +252,11 @@ func TestCrossingAndSwitch(t *testing.T) {
 	s.Nodes[3].X = 370
 	s.Nodes[3].Y = 112
 	s.Lines = s.Lines[:2]
-	if s.Snapshot().Available[2] != 500 {
+	if s.Snapshot().Available[2] != 366 {
 		t.Fatal(s.Snapshot())
 	}
 	apply(t, &s, 0, Command{Action: "switch", From: 0, To: 2})
-	if s.Snapshot().Available[2] != 200 || s.Snapshot().Available[3] != 600 {
+	if s.Snapshot().Available[2] != 200 || s.Snapshot().Available[3] != 422 {
 		t.Fatal(s.Snapshot())
 	}
 }

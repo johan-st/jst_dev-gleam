@@ -43,7 +43,7 @@ pub type Frame {
     computer: Bool,
     round: Int,
     last: Int,
-    offline: List(Int),
+    upgrade_left: List(Int),
     connected: Int,
     requested: Bool,
   )
@@ -187,6 +187,7 @@ fn line_decoder() {
   use rating <- decode.field("Rating", decode.int)
   use flow <- decode.field("Flow", decode.int)
   use stopped <- decode.field("Stopped", decode.int)
+  use used <- decode.field("Used", decode.int)
   use off <- decode.field("Off", decode.bool)
   use from <- decode.field("From", decode.int)
   use cost <- decode.field("Cost", decode.int)
@@ -202,6 +203,7 @@ fn line_decoder() {
     flow,
     grid.Project(from, to, cost, left, junction),
     stopped,
+    used,
   ))
 }
 
@@ -215,7 +217,7 @@ fn decoder(role: Int) {
   use requested <- decode.field("Rematch", decode.list(decode.bool))
   use devices <- decode.field("Nodes", decode.list(node_decoder()))
   use wires <- decode.field("Lines", decode.list(line_decoder()))
-  use offline <- decode.field("Offline", decode.list(decode.int))
+  use upgrade_left <- decode.field("Upgrade", decode.list(decode.int))
   use connected <- decode.field("Connected", decode.list(decode.int))
   use available <- decode.field("Available", decode.list(decode.int))
   let nodes = list.map(devices, fn(d) { d.node })
@@ -273,7 +275,7 @@ fn decoder(role: Int) {
     list.map(wires, fn(w) { #(#({ w.0 }.a, { w.0 }.b), w.4) }) |> dict.from_list
   let down =
     [0, 1]
-    |> list.filter(fn(i) { value(offline, i) > tick })
+    |> list.filter(fn(i) { value(upgrade_left, i) > 0 })
     |> list.map(seat)
     |> set.from_list
   let board =
@@ -291,10 +293,12 @@ fn decoder(role: Int) {
     )
   let values = dict.from_list(list.zip(ids, available))
   let locked =
-    !ready || winner != -1 || role == 2 || value(offline, role) > tick
+    !ready || winner != -1 || role == 2 || value(upgrade_left, role) > 0
   let absorbed =
     list.map(devices, fn(d) { #(d.node.id, d.absorbed) }) |> dict.from_list
-  let data = grid.Telemetry(values, flows, stopped, absorbed, locked)
+  let slots =
+    list.map(wires, fn(w) { #(#({ w.0 }.a, { w.0 }.b), w.5) }) |> dict.from_list
+  let data = grid.Telemetry(values, flows, slots, stopped, absorbed, locked)
   let frame =
     Frame(
       tick,
@@ -303,7 +307,7 @@ fn decoder(role: Int) {
       computer,
       round,
       value(last, role),
-      offline,
+      upgrade_left,
       value(connected, role),
       flag(requested, role),
     )

@@ -5,7 +5,7 @@ package rules
 type network struct {
 	core      int
 	source    [MaxNodes]int
-	charge    [MaxNodes]int
+	busy      [MaxNodes][MaxNodes]uint8
 	edges     [MaxNodes][]int
 	cap, flow [MaxNodes][MaxNodes]int
 }
@@ -33,17 +33,25 @@ func (s *State) networks(unit int) [2]network {
 	var own [2][]Line
 	for side := range 2 {
 		nets[side].core = side
-		if s.Tick >= s.Offline[side] {
+		if s.Upgrade[side] == 0 {
 			nets[side].source[side] = s.node(side).Level * 4 * unit
 		}
 	}
 	for _, l := range s.Lines {
-		if l.Rating == 0 || l.Off {
+		if l.Rating == 0 || l.Off || l.Cost > 0 {
 			continue
 		}
 		a, b := s.node(l.A), s.node(l.B)
 		if a.Side == b.Side {
-			nets[a.Side].link(l.A, l.B, l.Rating*unit, true)
+			net := &nets[a.Side]
+			net.link(l.A, l.B, l.Rating*unit, true)
+			// A site being fitted can take delivery, but cannot relay it.
+			if a.Build > 0 {
+				net.cap[l.A][l.B] = 0
+			}
+			if b.Build > 0 {
+				net.cap[l.B][l.A] = 0
+			}
 			own[a.Side] = append(own[a.Side], l)
 		}
 	}
@@ -76,18 +84,7 @@ func (n *network) intercept(l Line, unit int) bool {
 func (n *network) addCharge(s *State, side int) {
 	for _, v := range s.Nodes {
 		if v.Side == side && v.ID >= 2 && (v.Device == "" || v.Build > 0) {
-			n.charge[v.ID] = v.Charge
 			n.source[v.ID] = v.Charge
-		}
-	}
-}
-
-func (n *network) saveCharge(s *State, side int) {
-	for i := range s.Nodes {
-		v := &s.Nodes[i]
-		if v.Side == side && v.ID >= 2 {
-			v.Charge -= n.charge[v.ID] - n.source[v.ID]
-			n.source[v.ID] = 0
 		}
 	}
 }
@@ -187,124 +184,6 @@ func (n *network) draw(id, limit int) int {
 	return paid
 }
 
-type load struct{ id, left int }
-
-// A centi-unit at a time keeps simultaneous sites fair. Rotate who gets
-// the last centi-unit so even a crowded bottleneck keeps making progress.
-func (n *network) share(loads []load, tick int) {
-	if len(loads) == 0 {
-		return
-	}
-	for {
-		paid := 0
-		for i := range loads {
-			job := &loads[(i+tick)%len(loads)]
-			if job.left > 0 && n.draw(job.id, 1) == 1 {
-				job.left--
-				paid++
-			}
-		}
-		if paid == 0 {
-			return
-		}
-	}
-}
-
-func (s *State) recordFlow(n *network) {
-	for i := range s.Lines {
-		l := &s.Lines[i]
-		l.Flow += n.flow[l.A][l.B] * Cycle
-	}
-}
-
-func (v *Node) receive(tick, amount int) {
-	v.Intake[tick%len(v.Intake)] += amount
-	v.Charge += amount
-}
-
-func (s *State) work(side int, n *network) []payment {
-	online := s.Offline[side] <= s.Tick
-	var jobs []load
-	var paid []payment
-	add := func(id int, balance *int) {
-		jobs = append(jobs, load{id, *balance})
-		paid = append(paid, payment{id, balance, 0})
-	}
-	if online {
-		for i := range s.Lines {
-			l := &s.Lines[i]
-			if l.Left > 0 && s.node(l.From).Side == side {
-				add(l.From, &l.Left)
-			}
-		}
-	}
-	for i := range s.Nodes {
-		v := &s.Nodes[i]
-		if v.Side != side {
-			continue
-		}
-		v.Intake[s.Tick%len(v.Intake)] = 0
-		if online && v.Build > 0 {
-			add(v.ID, &v.Build)
-		}
-	}
-	// Construction and devices draw from one fair queue. Idle shooters
-	// precharge only with surplus, leaving active sites their full share.
-	for i := range s.Nodes {
-		v := &s.Nodes[i]
-		if v.Side != side || v.Build > 0 || v.Charge == Storage {
-			continue
-		}
-		if v.Device == Shield || v.Device == Shooter && s.target(v) != nil {
-			jobs = append(jobs, load{v.ID, Storage - v.Charge})
-		}
-	}
-	if len(jobs) > 0 {
-		n.addCharge(s, side)
-		n.share(jobs, s.Tick)
-		n.saveCharge(s, side)
-		for i, bill := range paid {
-			paid[i].amount = *bill.left - jobs[i].left
-			*bill.left = jobs[i].left
-		}
-		for _, job := range jobs[len(paid):] {
-			v := s.node(job.id)
-			v.receive(s.Tick, Storage-job.left-v.Charge)
-		}
-	}
-	s.recordFlow(n)
-	if n.source[side] == 0 {
-		return paid
-	}
-	// Freeze working flows. Only unused friendly capacity and core current
-	// can fill capacitors. New junctions are still pending during this step.
-	var charges []load
-	for _, v := range s.Nodes {
-		if v.Side == side && v.ID >= 2 && v.Charge < Storage && !s.pending(v.ID) {
-			charges = append(charges, load{v.ID, Storage - v.Charge})
-		}
-	}
-	if len(charges) == 0 {
-		return paid
-	}
-	for _, l := range s.Lines {
-		a, b := l.A, l.B
-		spare := max(0, n.cap[a][b]-max(n.flow[a][b], -n.flow[a][b]))
-		if s.node(a).Side != side || s.node(b).Side != side {
-			spare = 0
-		}
-		n.cap[a][b], n.cap[b][a] = spare, spare
-		n.flow[a][b], n.flow[b][a] = 0, 0
-	}
-	n.share(charges, s.Tick)
-	s.recordFlow(n)
-	for _, job := range charges {
-		v := s.node(job.id)
-		v.receive(s.Tick, Storage-job.left-v.Charge)
-	}
-	return paid
-}
-
 // Snapshot includes power deliverable at each node in one cycle.
 type Snapshot struct {
 	State
@@ -315,7 +194,18 @@ type Snapshot struct {
 // Snapshot returns the board and the amounts visible to both players.
 func (s *State) Snapshot() Snapshot {
 	out := Snapshot{State: s.Clone()}
+	for _, d := range out.Dots {
+		out.line(d.Path[0], d.Path[1]).Used++
+	}
 	nets := s.networks(100)
+	for _, l := range s.Lines {
+		n := &nets[s.node(l.A).Side]
+		travel := s.travel(l.A, l.B)
+		for _, p := range [][2]int{{l.A, l.B}, {l.B, l.A}} {
+			a, b := p[0], p[1]
+			n.cap[a][b] = n.cap[a][b] * Cycle / (10 * travel)
+		}
+	}
 	for side := range 2 {
 		out.Connected[side] = nets[side].connected(s, side)
 	}

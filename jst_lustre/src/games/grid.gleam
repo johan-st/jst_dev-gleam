@@ -15,9 +15,16 @@ pub const width = 960
 
 pub const height = 720
 
-/// Energy and flow are integers in hundredths. A map unit of new
-/// conduit costs one hundredth, so nearby endpoints have nearby prices.
+/// Energy uses hundredths so shield costs can spend part of a dot.
 pub const unit = 100
+
+/// Ten dots carry one energy unit.
+pub const dot_energy = 10
+
+/// Dots still needed for a bill, including any fractional last payment.
+pub fn dots(energy: Int) -> Int {
+  { energy + dot_energy - 1 } / dot_energy
+}
 
 /// Two energy per completed junction, measured in hundredths.
 pub const storage_limit = 200
@@ -76,11 +83,11 @@ pub fn device_cost(device: Device) -> Int {
 }
 
 /// Width and length are world coordinates. The camera rotates both axes.
-pub const shooter_range = 400
+pub const shooter_range = 200
 
-pub const half_lane = 96
+pub const half_lane = 48
 
-pub const wall_span = 200
+pub const wall_span = 100
 
 pub const interception = 3
 
@@ -190,6 +197,7 @@ pub type Telemetry {
   Telemetry(
     values: Dict(Int, Int),
     flows: Dict(#(Int, Int), Int),
+    slots: Dict(#(Int, Int), Int),
     stopped: Dict(#(Int, Int), Int),
     absorbed: Dict(Int, Int),
     locked: Bool,
@@ -317,7 +325,7 @@ pub fn paused(board: Board, l: Link) -> Bool {
 }
 
 fn usable(board: Board, l: Link, lost: Dict(Link, Int)) -> Int {
-  case paused(board, l), dict.get(lost, l) {
+  case closed(board, l), dict.get(lost, l) {
     True, _ -> 0
     _, Ok(n) -> { l.rating - n } * unit
     _, _ -> l.rating * unit
@@ -329,20 +337,42 @@ pub fn capacity(model: Model, l: Link) -> Int {
   usable(model.plan.board, l, model.plan.supply.lost)
 }
 
+fn closed(board: Board, l: Link) -> Bool {
+  paused(board, l) || project(board, l.a, l.b) != Error(Nil)
+}
+
+// During installation the site is a load. It cannot serve as a relay.
+fn conduit(board: Board, net: Circuit, l: Link, cap: Int) -> Circuit {
+  case project(board, l.a, l.a), project(board, l.b, l.b) {
+    Ok(_), Ok(_) -> net
+    Ok(_), _ -> power.link(net, l.b, l.a, cap, False)
+    _, Ok(_) -> power.link(net, l.a, l.b, cap, False)
+    _, _ -> power.link(net, l.a, l.b, cap, True)
+  }
+}
+
 fn network(board: Board, side: Side) -> Circuit {
   let own = fn(id) { node(board, id).owner == side }
   let net =
     dict.fold(board.nodes, dict.new(), fn(net, id, n) {
-      case core(id) && own(id) && !set.contains(board.offline, side) {
-        True -> power.generate(net, id, production(n.level))
+      case core(id) && own(id) {
+        True -> {
+          let output = production(n.level)
+          let powered = power.generate(net, id, output)
+          // A core upgrade consumes this cycle before any external load.
+          case set.contains(board.offline, side) {
+            True -> power.draw(powered, [id], output).0
+            False -> powered
+          }
+        }
         False -> net
       }
     })
   use net, l <- list.fold(board.links, net)
   let rating = l.rating * unit
-  case paused(board, l) || rating == 0, own(l.a), own(l.b) {
+  case closed(board, l) || rating == 0, own(l.a), own(l.b) {
     True, _, _ -> net
-    _, True, True -> power.link(net, l.a, l.b, rating, True)
+    _, True, True -> conduit(board, net, l, rating)
     _, _, _ -> net
   }
 }
@@ -547,7 +577,12 @@ fn local_current(plan: Plan, active_side: Side, l: Link) -> Int {
         True -> plan.net
         False -> team(plan.supply, side)
       }
-      usable(plan.board, l, plan.supply.lost) - power.capacity(net, l.a, l.b)
+      let cap = usable(plan.board, l, plan.supply.lost)
+      case project(plan.board, l.a, l.a), project(plan.board, l.b, l.b) {
+        Ok(_), Ok(_) -> 0
+        Ok(_), _ -> power.capacity(net, l.b, l.a) - cap
+        _, _ -> cap - power.capacity(net, l.a, l.b)
+      }
     }
     None -> 0
   }
@@ -614,7 +649,7 @@ type Load {
 
 // Raise all reachable projects by the same amount. If a shared route
 // prevents a full pass, retry from the unchanged circuit with a smaller
-// increment. At one hundredth order breaks an indivisible tie.
+// increment. At one dot, order breaks an indivisible tie.
 fn distribute(
   net: Circuit,
   jobs: List(Load),
@@ -636,8 +671,14 @@ fn distribute(
         }
       }
     })
-  case limited && step > 1 {
-    True -> distribute(net, jobs, ready, step / 2)
+  case limited && step > dot_energy {
+    True ->
+      distribute(
+        net,
+        jobs,
+        ready,
+        int.max(dot_energy, step / { 2 * dot_energy } * dot_energy),
+      )
     False -> #(after, updated)
   }
 }
@@ -649,7 +690,11 @@ fn split_power(net: Circuit, jobs: List(Load)) -> #(Circuit, List(Load)) {
   case list.length(list.filter(jobs, ready)) {
     0 -> #(net, jobs)
     count -> {
-      let step = int.max(1, power.remaining(net) / count)
+      let step =
+        int.max(
+          dot_energy,
+          power.remaining(net) / count / dot_energy * dot_energy,
+        )
       let #(net, jobs) = distribute(net, jobs, ready, step)
       split_power(net, jobs)
     }
@@ -970,7 +1015,11 @@ pub type Proposal {
 
 // A redraw lays as many extra lanes as the existing line already has.
 fn price(a: Point, b: Point, rating: Int, junction: Bool) -> Int {
-  let line = float.round(distance(a, b) *. int.to_float(int.max(1, rating)))
+  let line =
+    distance(a, b)
+    *. int.to_float(int.max(1, rating))
+    /. int.to_float(dot_energy)
+  let line = float.truncate(float.ceiling(line)) * dot_energy
   case junction {
     True -> line + unit
     False -> line
@@ -1011,6 +1060,7 @@ fn proposal(
       || at.y < margin
       || at.y > height - margin
     -> Error("Drop inside the field, away from the edge.")
+    _ if rating >= 32 -> Error("Maximum conduit capacity reached.")
     _ ->
       case online(model, a), project(board, a, b) {
         False, _ -> Error("Pull from one of your online nodes.")
@@ -1122,8 +1172,22 @@ fn build(model: Model, proposal: Result(Proposal, String)) -> Model {
           links:,
           projects: list.append(model.plan.orders, [work]),
         )
-      // New wires conduct only after handoff. Reuse the pre-build supply.
-      let plan = allocate(next, active(model), model.plan.supply)
+      // Retracing removes both directions immediately. Fund a reverse
+      // pull from the other bank if that is where the supply remains.
+      let supply = resolve(next)
+      let side = active(model)
+      let net = budget(next, side, supply)
+      let next = case
+        l.rating > 0
+        && power.available(net, work.to) > power.available(net, work.from)
+      {
+        True -> {
+          let reversed = Project(..work, from: work.to, to: work.from)
+          Board(..next, projects: list.append(model.plan.orders, [reversed]))
+        }
+        False -> next
+      }
+      let plan = allocate(next, side, supply)
       let selected = case q.junction {
         True -> Focus(q.to)
         False -> Wire(l.a, l.b)
@@ -1211,7 +1275,10 @@ pub fn redraw(model: Model, a: Int, b: Int) -> Result(Proposal, String) {
 /// recalculated, so switching is possible even with no free energy.
 pub fn can_switch(model: Model, l: Link) -> Bool {
   let board = model.plan.board
-  l.rating > 0 && owner(board, l) == Some(active(model)) && before_orders(model)
+  l.rating > 0
+  && project(board, l.a, l.b) == Error(Nil)
+  && owner(board, l) == Some(active(model))
+  && before_orders(model)
 }
 
 fn toggle_line(model: Model, a: Int, b: Int) -> Model {
@@ -1255,7 +1322,7 @@ fn install(model: Model, id: Int, device: Device) -> Model {
           devices: dict.insert(b.devices, id, device),
           projects: list.append(model.plan.orders, [work]),
         )
-      let plan = allocate(board, active(model), model.plan.supply)
+      let plan = fresh(board, active(model))
       commit(model, plan, Focus(id), "")
     }
   }
@@ -1274,7 +1341,7 @@ fn charging_circuit(plan: Plan, side: Side) -> Circuit {
     usable(plan.board, l, plan.supply.lost)
     - int.absolute_value(local_current(plan, side, l))
   case spare > 0 && owner(plan.board, l) == Some(side) {
-    True -> power.link(net, l.a, l.b, spare, True)
+    True -> conduit(plan.board, net, l, spare)
     False -> net
   }
 }

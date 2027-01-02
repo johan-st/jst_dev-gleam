@@ -1202,10 +1202,11 @@ async function gridGame(browser) {
     await display("8 / 8");
     await pull(junction, at(620, 150));
     await page.getByRole("button", { name: /Conduit 1–3 .*flow 2\/2/ }).waitFor();
-    await visible(page, "4 assigned this turn.");
+    // The widening turn added no charge. Two fresh units and one stored remain.
+    await visible(page, "3 assigned this turn.");
     assert.equal(await junction.locator('circle[pathLength="200"]').count(), 0);
     await button(page, "Undo").click();
-    await page.getByRole("button", { name: /^Teal junction 3 · 4 available here · 2 of 2 stored/ }).waitFor();
+    await page.getByRole("button", { name: /^Teal junction 3 · 3 available here · 1 of 2 stored/ }).waitFor();
 
     await button(page, "Match menu").click();
     await button(page, "Restart game").click();
@@ -1244,7 +1245,7 @@ async function gridLive(browser) {
     await session.detach();
     await teal.waitFor();
     const completed = page.getByRole("button", { name: /^Teal junction [0-9]+ · [0-9]/ }).first();
-    await page.getByRole("button", { name: /^Conduit 1–.*flow 1\/1/ }).getByText("1/1", { exact: true }).waitFor();
+    await page.getByRole("button", { name: /^Conduit 1–.*dots 1\/1/ }).getByText("1/1", { exact: true }).waitFor();
     await completed.tap();
     await button(page, "Shield 2").waitFor();
     await visible(page, "1 per shot · 1.25 per block");
@@ -1272,6 +1273,7 @@ async function gridLive(browser) {
     await core.tap();
     await page.getByRole("checkbox", { name: /^Upgrade to 8/ }).tap();
     await visible(page, "Core offline");
+    await visible(page, "dots left");
     await visible(page, "Devices run on stored energy");
     await page.reload();
     await visible(page, "You play Teal");

@@ -44,7 +44,7 @@ fn opening() -> Model {
 }
 
 // Stored costs and flows use hundredths. A level 1 core has 400 per turn.
-pub fn short_pulls_use_exact_distance_with_no_segment_price_jump_test() {
+pub fn construction_rounds_once_to_the_next_dot_test() {
   let m = grid.init()
   remaining(m) |> should.equal(400)
   grid.output(m, Pink) |> should.equal(400)
@@ -56,7 +56,8 @@ pub fn short_pulls_use_exact_distance_with_no_segment_price_jump_test() {
   list.each([159, 160, 161], fn(length) {
     let site = Point(114 + length, 360)
     let placed = update(m, Drop(site))
-    remaining(placed) |> should.equal(400 - 100 - length)
+    remaining(placed)
+    |> should.equal(400 - 100 - grid.dots(length) * grid.dot_energy)
     grid.node(placed.plan.board, 2) |> should.equal(Node(2, Teal, site, 0))
     grid.pending(placed.plan.board, 2) |> should.be_true
     update(placed, CheckUpgrade(True)).plan |> should.equal(placed.plan)
@@ -73,7 +74,7 @@ pub fn short_pulls_use_exact_distance_with_no_segment_price_jump_test() {
   let third = update(two, Drop(Point(114, 510)))
   remaining(third) |> should.equal(0)
   list.map(third.plan.board.projects, grid.assigned(third, _))
-  |> should.equal([134, 133, 133])
+  |> should.equal([140, 130, 130])
   grid.online(third, 4) |> should.be_false
   update(third, Undo).plan |> should.equal(two.plan)
   remaining(next(third)) |> should.equal(30)
@@ -102,14 +103,14 @@ pub fn long_conduits_extend_on_owner_turns_without_a_range_limit_test() {
   grid.node(placed.plan.board, 2).at |> should.equal(far)
   update(m, Drop(far)).plan |> should.equal(placed.plan)
   placed.plan.board.projects
-  |> should.equal([grid.Project(0, 2, 708, 308, True)])
+  |> should.equal([grid.Project(0, 2, 710, 310, True)])
   let opponent = update(placed, EndTurn)
   remaining(opponent) |> should.equal(400)
   opponent.plan.board.projects |> should.equal(placed.plan.board.projects)
   let finished = update(opponent, EndTurn)
-  remaining(finished) |> should.equal(92)
+  remaining(finished) |> should.equal(90)
   finished.plan.board.projects
-  |> should.equal([grid.Project(0, 2, 708, 0, True)])
+  |> should.equal([grid.Project(0, 2, 710, 0, True)])
   grid.online(finished, 2) |> should.be_false
   upgrade(finished, 2).plan |> should.equal(finished.plan)
   let ready = next(finished)
@@ -230,11 +231,12 @@ pub fn pulling_uses_the_grabbed_source_and_spends_only_reachable_power_test() {
   let ready = next(built)
   grid.line(ready.start, 0, 3) |> should.equal(Ok(Link(0, 3, 1)))
   let redrawn = update(ready, Release(3, Point(114, 360)))
-  // Old capacity stays usable while rebuilding. The far end can only draw one.
+  // A reverse pull can draw from the core bank while the entire line is closed.
   redrawn.plan.board.projects
-  |> should.equal([grid.Project(3, 0, 200, 100, False)])
-  grid.current(redrawn, Link(0, 3, 1)) |> should.equal(100)
-  remaining(redrawn) |> should.equal(300)
+  |> should.equal([grid.Project(0, 3, 200, 0, False)])
+  grid.current(redrawn, Link(0, 3, 1)) |> should.equal(0)
+  grid.capacity(redrawn, Link(0, 3, 1)) |> should.equal(0)
+  remaining(redrawn) |> should.equal(200)
   grid.line(next(next(redrawn)).start, 0, 3) |> should.equal(Ok(Link(0, 3, 2)))
 }
 
@@ -271,10 +273,10 @@ pub fn spare_energy_shares_equally_and_redistributes_at_capacity_test() {
   let teal = update(first, EndTurn)
   grid.next_charge(teal)
   |> should.equal(dict.from_list([#(2, 200), #(3, 200), #(4, 200)]))
-  // Spending 2.51 at the core leaves 1.49 for three sites.
+  // Spending 26 dots at the core leaves 14 for three sites.
   let busy = update(m, Release(0, Point(114, 209)))
   grid.next_charge(busy)
-  |> should.equal(dict.from_list([#(2, 50), #(3, 50), #(4, 49)]))
+  |> should.equal(dict.from_list([#(2, 50), #(3, 50), #(4, 40)]))
 }
 
 pub fn charging_cannot_reuse_lanes_or_move_stored_energy_test() {
@@ -307,8 +309,8 @@ pub fn using_the_core_first_preserves_stored_energy_and_undo_restores_it_test() 
   let m = network([Node(2, Teal, Point(300, 360), 0)], [Link(0, 2, 2)]) |> next
   grid.stored(m, 2) |> should.equal(200)
   let small = update(m, Release(2, Point(114, 360)))
-  remaining(small) |> should.equal(200)
-  grid.stored(small, 2) |> should.equal(28)
+  remaining(small) |> should.equal(20)
+  grid.stored(small, 2) |> should.equal(200)
   let assert Ok(q) = grid.preview(m, Some(2), Point(738, 360))
   grid.turns(m, q) |> should.equal(2)
   let order = update(m, Release(2, Point(738, 360)))
@@ -316,7 +318,7 @@ pub fn using_the_core_first_preserves_stored_energy_and_undo_restores_it_test() 
   grid.stored(order, 2) |> should.equal(0)
   grid.current(order, Link(0, 2, 2)) |> should.equal(200)
   let assert [job] = order.plan.board.projects
-  job.left |> should.equal(138)
+  job.left |> should.equal(140)
   let pair = update(order, Release(2, Point(300, 610)))
   list.map(pair.plan.board.projects, grid.assigned(pair, _))
   |> should.equal([200, 200])
@@ -325,8 +327,22 @@ pub fn using_the_core_first_preserves_stored_energy_and_undo_restores_it_test() 
   update(order, Undo).plan |> should.equal(m.plan)
   let second = next(order)
   grid.stored(second, 2) |> should.equal(0)
-  remaining(second) |> should.equal(262)
-  grid.next_charge(second) |> should.equal(dict.from_list([#(2, 62)]))
+  remaining(second) |> should.equal(260)
+  grid.next_charge(second) |> should.equal(dict.from_list([#(2, 60)]))
+}
+
+pub fn installation_is_a_load_until_the_junction_reopens_test() {
+  let m =
+    network(
+      [Node(2, Teal, Point(300, 360), 0), Node(3, Teal, Point(500, 360), 0)],
+      [Link(0, 2, 4), Link(2, 3, 1)],
+    )
+  let work = m |> update(Pick(2)) |> update(Install(Shield))
+  let assert Ok(bill) = grid.project(work.plan.board, 2, 2)
+  grid.dots(bill.total) |> should.equal(20)
+  grid.current(work, Link(2, 3, 1)) |> should.equal(0)
+  grid.available(work, 3) |> should.equal(0)
+  grid.available(next(work), 3) |> should.equal(100)
 }
 
 pub fn installations_share_energy_and_respect_undo_test() {
@@ -342,7 +358,7 @@ pub fn installations_share_energy_and_respect_undo_test() {
 }
 
 pub fn devices_take_power_to_operate_and_cannot_attack_out_of_range_test() {
-  let m = network([Node(2, Teal, Point(645, 360), 0)], [Link(0, 2, 4)])
+  let m = network([Node(2, Teal, Point(660, 360), 0)], [Link(0, 2, 4)])
   let s = m |> update(Pick(2)) |> update(Install(Shooter)) |> next
   grid.health(s.start, 1) |> should.equal(59)
   grid.stored(s, 2) |> should.equal(0)
@@ -425,11 +441,11 @@ pub fn shared_bottlenecks_split_fairly_and_excess_power_reaches_other_sites_test
   update(three, Undo).plan |> should.equal(two.plan)
   let later = next(three)
   list.map(later.plan.board.projects, grid.assigned(later, _))
-  |> should.equal([50, 50, 52])
-  remaining(later) |> should.equal(248)
+  |> should.equal([50, 50, 60])
+  remaining(later) |> should.equal(240)
   let added = update(later, Release(3, Point(530, 130)))
   list.map(added.plan.board.projects, grid.assigned(added, _))
-  |> should.equal([34, 33, 52, 33])
+  |> should.equal([40, 30, 60, 30])
   update(added, Undo).plan |> should.equal(later.plan)
 }
 
@@ -477,9 +493,9 @@ pub fn walls_share_one_budget_and_leave_stored_charge_alone_test() {
   let m =
     network(
       [
-        Node(2, Teal, Point(630, 360), 0),
-        Node(3, Pink, Point(480, 490), 0),
-        Node(4, Teal, Point(630, 280), 0),
+        Node(2, Teal, Point(660, 360), 0),
+        Node(3, Pink, Point(480, 372), 0),
+        Node(4, Teal, Point(660, 244), 0),
       ],
       [Link(0, 2, 2), Link(4, 0, 2)],
     )
@@ -518,7 +534,7 @@ pub fn walls_share_one_budget_and_leave_stored_charge_alone_test() {
 pub fn a_cut_supply_only_loses_new_work_and_undo_restores_the_preview_test() {
   let m =
     network(
-      [Node(2, Teal, Point(630, 360), 0), Node(3, Pink, Point(480, 520), 0)],
+      [Node(2, Teal, Point(660, 360), 0), Node(3, Pink, Point(480, 440), 0)],
       [Link(0, 2, 2)],
     )
   let b =
@@ -559,10 +575,10 @@ pub fn a_wall_blocks_one_shot_before_the_next_hits_its_target_test() {
   let m =
     network(
       [
-        Node(2, Teal, Point(560, 280), 0),
-        Node(3, Teal, Point(560, 440), 0),
+        Node(2, Teal, Point(560, 314), 0),
+        Node(3, Teal, Point(630, 406), 0),
         Node(4, Pink, Point(740, 360), 0),
-        Node(5, Pink, Point(710, 540), 0),
+        Node(5, Pink, Point(675, 265), 0),
       ],
       [Link(0, 2, 1), Link(0, 3, 1), Link(1, 4, 1)],
     )
@@ -585,7 +601,7 @@ pub fn a_wall_blocks_one_shot_before_the_next_hits_its_target_test() {
 }
 
 pub fn upgrading_the_core_keeps_capacitors_live_test() {
-  let m = network([Node(2, Teal, Point(615, 330), 0)], [Link(0, 2, 2)])
+  let m = network([Node(2, Teal, Point(660, 330), 0)], [Link(0, 2, 2)])
   let b =
     Board(
       ..m.start,
@@ -599,7 +615,7 @@ pub fn upgrading_the_core_keeps_capacitors_live_test() {
 }
 
 pub fn active_devices_and_construction_share_a_bottleneck_test() {
-  let m = network([Node(2, Teal, Point(615, 330), 0)], [Link(0, 2, 2)])
+  let m = network([Node(2, Teal, Point(660, 330), 0)], [Link(0, 2, 2)])
   let b = Board(..m.start, devices: dict.from_list([#(2, Shooter)]))
   let m = grid.Model(..m, start: b, plan: grid.fresh(b, Teal))
   grid.feed(m.plan.board, 2) |> should.equal(200)
@@ -616,7 +632,7 @@ pub fn active_devices_and_construction_share_a_bottleneck_test() {
 pub fn shields_can_block_during_a_core_upgrade_test() {
   let m =
     network(
-      [Node(2, Teal, Point(124, 224), 0), Node(3, Pink, Point(360, 360), 0)],
+      [Node(2, Teal, Point(194, 448), 0), Node(3, Pink, Point(310, 360), 0)],
       [Link(0, 2, 1), Link(1, 3, 1)],
     )
   let b =

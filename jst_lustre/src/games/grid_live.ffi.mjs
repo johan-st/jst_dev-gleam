@@ -180,28 +180,44 @@ function paint(c, now) {
       ctx.fill();
     };
     if (f.Winner === -1 && f.Ready) {
-      if (!reduced)
-        for (const line of f.Lines) {
-          const a = nodes.get(line.A),
-            b = nodes.get(line.B);
-          if (line.Left > 0) {
-            const t = 1 - line.Left / line.Cost;
-            dot(a, b, line.From === line.A ? t : 1 - t, 6, "#ffbf6a", 8);
-          }
-          if ((!line.Flow && !line.Stopped) || line.Off) continue;
-          const stop = line.Stopped ? (line.StopX - a.X) / (b.X - a.X) : null;
-          if (stop !== null) {
-            dot(a, b, stop, 10, "#f59e0b", 12);
-            dot(a, b, stop, 5, "#fef3c7", 3);
-          }
-          const count = Math.max(1, Math.floor(Math.hypot(a.X - b.X, a.Y - b.Y) / 88));
-          for (let i = 0; i < count; i++) {
-            let t = ((i + tick / 9) % count) / count;
-            if ((line.Flow || line.Stopped) < 0) t = 1 - t;
-            if (!line.Flow && (line.Stopped < 0 ? t < stop : t > stop)) continue;
-            dot(a, b, t, 4, colors[a.Side], 5);
-          }
+      for (const line of f.Lines) {
+        const a = nodes.get(line.A), b = nodes.get(line.B);
+        if (line.Left > 0) {
+          const t = 1 - line.Left / line.Cost;
+          dot(a, b, line.From === line.A ? t : 1 - t, 6, "#ffbf6a", 8);
         }
+        if (line.Stopped) {
+          const stop = (line.StopX - a.X) / (b.X - a.X);
+          dot(a, b, stop, 10, "#f59e0b", 12);
+          dot(a, b, stop, 5, "#fef3c7", 3);
+        }
+      }
+      // Only draw actual paid packets. Identical departure ticks can
+      // put several dots abreast on a widened conduit.
+      const packets = f.Dots || [];
+      const groups = new Map();
+      for (const p of packets) {
+        const [from, to] = p.Path;
+        const key = from + "/" + to + "/" + p.Start;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(p);
+      }
+      for (const group of groups.values()) {
+        const first = group[0];
+        const a = nodes.get(first.Path[0]), b = nodes.get(first.Path[1]);
+        const t = reduced ? 0.5 : Math.min(1, (tick - first.Start) / (first.End - first.Start));
+        const length = Math.hypot(b.X - a.X, b.Y - a.Y);
+        for (let i = 0; i < group.length; i++) {
+          const offset = (i - (group.length - 1) / 2) * 13 / length;
+          const radius = 4 + 3 * group[i].Amount / 10;
+          ctx.save();
+          ctx.translate((b.Y - a.Y) * offset, (a.X - b.X) * offset);
+          dot(a, b, t, radius + 2, "#09090b", 0);
+          dot(a, b, t, radius, colors[a.Side], 9);
+          dot(a, b, t, 2.5, "#fff", 1);
+          ctx.restore();
+        }
+      }
       // A shield can itself take damage between blocks. Show the latest event.
       for (const n of f.Nodes) {
         const blockedAt = n.BlockAt;

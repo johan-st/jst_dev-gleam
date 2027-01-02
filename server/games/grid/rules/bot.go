@@ -3,7 +3,7 @@ package rules
 // Bot uses the same orders and visible resources as a human. It protects
 // its core, then builds independent firing positions to overpower a shield.
 func (s *State) Bot(side, seed int) (Command, bool) {
-	if s.Winner != Playing || s.Tick < 15 || (s.Tick-15)%(83+seed%35) != 0 || s.Offline[side] > s.Tick {
+	if s.Winner != Playing || s.Tick < 15 || (s.Tick-15)%(83+seed%35) != 0 || s.Upgrade[side] > 0 {
 		return Command{}, false
 	}
 	home, enemy := s.node(side), s.node(1-side)
@@ -35,17 +35,17 @@ func (s *State) Bot(side, seed int) (Command, bool) {
 		}
 		if n.Device == Shield {
 			guard = true
-			if path.Rating < 4 {
+			if path.Rating < 2 {
 				defense = n
 			}
 			continue
 		}
 		if n.Device == Shooter {
 			guns++
-			if path.Rating < 2 {
+			if path.Rating < 4 {
 				reinforce = n
 			}
-		} else if dist2(*n, *home) <= ShieldRange*ShieldRange {
+		} else if !inLane(n, enemy) {
 			base = n
 		} else {
 			front = n
@@ -75,18 +75,18 @@ func (s *State) Bot(side, seed int) (Command, bool) {
 		return order("upgrade", side)
 	}
 	// Spread the firing line around the opponent, without merging occupied points.
-	offsets := []int{0, -95, 95, -74, 74, -35, 35}
+	offsets := []int{-47, 47, 0, -36, 36, -21, 21}
 	for i := 0; i < 21; i++ {
 		var x, y int
 		if !guard && i < 6 {
-			x = home.X + dir*125
-			y = home.Y + []int{-124, 124, 0}[(i+seed)%3]
+			x = home.X + dir*68
+			y = home.Y + []int{-94, 94, 94}[(i+seed)%3]
 			if i >= 3 {
 				x = home.X - dir*15
-				y = home.Y + []int{-170, 170, 135}[(i+seed)%3]
+				y = home.Y + []int{-130, 130, 122}[(i+seed)%3]
 			}
 		} else {
-			x = enemy.X - dir*[]int{334, 221, 380}[i/7]
+			x = enemy.X - dir*[]int{197, 110, 155}[i/7]
 			y = enemy.Y + offsets[(i+seed)%len(offsets)]
 			if !inLane(&Node{Side: side, X: x, Y: y}, enemy) {
 				continue

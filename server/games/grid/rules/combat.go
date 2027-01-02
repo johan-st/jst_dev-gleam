@@ -8,10 +8,10 @@ const (
 	ShieldCost   = 200
 	ShotCost     = 100
 	BlockCost    = 125
-	ShooterRange = 400
-	HalfLane     = 96
+	ShooterRange = 200
+	HalfLane     = 48
 	Interception = 3
-	ShieldRange  = 200
+	ShieldRange  = 100
 	CoreHP       = 60
 	JunctionHP   = 5
 )

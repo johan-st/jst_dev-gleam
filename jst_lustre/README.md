@@ -31,18 +31,17 @@ dismisses it. A device is a permanent upgrade to a completed junction.
 
 | Upgrade | Build cost | Operating cost | Effect |
 | --- | ---: | ---: | --- |
-| Shooter | 3 | 1 per shot | Fires at the nearest completed enemy in the orange lane, 400 units forward and 96 to either side |
-| Shield | 2 | 1 per 3 power or 1.25 per shot | Projects a wall 200 units to either side of the generator, across the direction of attack |
+| Shooter | 3 | 1 per shot | Fires at the nearest completed enemy in the orange lane, 200 units forward and 48 to either side |
+| Shield | 2 | 1 per 3 power or 1.25 per shot | Projects a wall 100 units to either side of the generator, across the direction of attack |
 
 - Shoot as soon as the capacitor can pay. A full shooter can fire twice.
   The first wall along a shot with enough charge blocks it. A generator
   cannot block shots aimed directly at itself. An unblocked
   hit takes 1 HP. Both sides fire before captures and damage are resolved.
   The moving tracer shows a shot that has already resolved.
-- A shield spends its opening charge on hostile current crossing its wall
-  before blocking shots. One energy stops up to 3 across **all** such lines.
-  For example, two lines sending 2 each deliver 0.5 each against a shield
-  with 1 energy. Excess flows through. Idle and friendly lines cost nothing.
+- A shield spends charge as enemy dots reach its wall. One energy stops
+  up to 3 across **all** such lines. Simultaneous lines split the available
+  charge equally. Excess flows through. Idle and friendly lines cost nothing.
   Stored energy and work already paid for on the far side are safe.
 - Drag around a wall tip to bypass it or widen the feed to overwhelm it.
   Orange sparks mark stopped power. Tap the conduit to compare power sent,
@@ -50,17 +49,27 @@ dismisses it. A device is a permanent upgrade to a completed junction.
 - Five hits capture a junction and remove its old lines, device, stored charge
   and attached work. The core has 60 HP. Simultaneous core losses are a draw.
   Matches aim for about four minutes and have no deadline.
-- The number and gold ring on each junction show stored energy out of 2.
-  Cores show generation. Labels on working lines show delivered flow / usable capacity
-  per five-second cycle. Tap a shooter to see the last second of incoming
-  energy and the firing rate that supply supports. Select a junction to check available power.
-- Only cores generate power, starting at 4 per cycle. Each level adds 4
-  up to 20 and requires one more connected junction. Upgrading stops generation
-  and construction for 8 seconds. Capacitors keep devices running.
-- A junction costs 1 plus 0.01 per map unit of new conduit. Each new lane
-  costs the length of the route at that rate. There is no range limit on
-  construction. New lines carry 1 per cycle. Older lanes keep working
-  during upgrades.
+- **10 dots = 1 energy.** The server tracks each dot. A core starts at 40
+  dots per five seconds. Each level adds 40 up to 200. Only whole dots leave
+  a source. Shield interceptions can reduce a dot in flight.
+- Labels show **occupied slots / open slots**. A new line holds one dot.
+  Each widening doubles the slots up to 32. Both directions share the limit.
+  A trip takes at least half a second and covers up to 60 map units per
+  100 ms tick. A dot waiting for its next hop holds its current slot.
+  Shorter hops let junctions pass more dots along a long route.
+- The number and gold ring on each junction show charge out of 2. Tap a
+  line to see energy delivered over five seconds or a shooter for its recent
+  input and firing rate. Work and devices receive power only on arrival.
+- A junction costs 10 dots, plus 1 dot per 10 units of conduit. Round up
+  once for the combined length of the new lanes. Construction has no range
+  limit. A new line draws at the source. Widening closes the line in both
+  directions and spends any dots already inside it on the bill. Either end
+  can fund the rest. The line reopens only after full payment.
+- A junction fitting a device can receive power but cannot relay it. A core
+  upgrade requires another connected junction and consumes a full cycle
+  of output (40, 80, 120 or 160 dots). The grid gets no new power from the
+  upgrading core. Stored charge keeps devices running. Dots already in
+  transit finish their trips.
 - Each active conduit-to-conduit crossing cancels 1 unit and 1 lane on both sides. Tap the
   crossing to switch your line. Reachable builds, installations, shooters with
   targets and recharging shields share the remaining supply equally. A full or
@@ -94,7 +103,8 @@ The board uses the same gestures, prices, damage and ranges. On a
 keyboard, focus **+**, press Enter, move with the arrows and press Enter
 again to place a junction. The arrows follow screen orientation.
 
-Power is allocated once per turn. **Undo** restores the previous plan.
+Power is allocated once per turn. Each slot carries up to 10 dots per
+turn in this mode. Travel resolves at handoff. **Undo** restores the previous plan.
 Choose core upgrades and switches before placing orders. Upgrading takes
 one turn. **End turn** completes funded builds, charges existing capacitors,
 resolves all shots the active side can afford and hands the board to the
