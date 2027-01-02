@@ -69,8 +69,12 @@ func searchMoves(ctx context.Context, game rules.Game, settings Settings, budget
 		}
 		ranked = slices.Clone(s.ranked)
 		report.Depth = depth
-		if score >= win-depth-1 || score <= -win+depth+1 {
-			report.Stop = "forced"
+		if score >= win-depth-1 {
+			report.Stop = "win_found"
+			break
+		}
+		if score <= -win+depth+1 {
+			report.Stop = "loss"
 			break
 		}
 	}
@@ -78,6 +82,10 @@ func searchMoves(ctx context.Context, game rules.Game, settings Settings, budget
 		return rules.Move{}, Report{}, err
 	}
 	index := settings.pick(game.Position, len(ranked))
+	// Finding a forced win ends the search, but a top-K draw can pass it up.
+	if report.Stop == "win_found" && ranked[index].score >= win-report.Depth-1 {
+		report.Stop = "win"
+	}
 	report.Rank, report.Candidates = index+1, len(ranked)
 	report.Steps = s.nodes
 	elapsed := time.Since(start)

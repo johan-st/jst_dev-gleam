@@ -980,3 +980,54 @@ pub fn fork_returns_to_live_for_either_confirmation_order_test() {
   pinned.replay |> should.equal(routes.Replay(Some(1), Some(0)))
   pinned.socket_round |> should.equal(Some(1))
 }
+
+pub fn changing_top_count_keeps_hidden_odds_test() {
+  let original =
+    bot.normal
+    |> bot.edit(bot.Difficulty, "Easy")
+    |> bot.edit(bot.Odds, "log")
+    |> bot.edit(bot.Coefficient, "2.5")
+  let one = bot.edit(original, bot.Top, "1")
+  let twelve = bot.edit(one, bot.Top, "12")
+  twelve.odds |> should.equal("log")
+  twelve.coefficient |> should.equal("2.5")
+  let unfinished = bot.edit(one, bot.Coefficient, "")
+  let assert Ok(_) = bot.encode(unfinished)
+  let assert Error(_) = bot.encode(bot.edit(unfinished, bot.Top, "12"))
+  let assert Ok(_) = bot.encode(bot.edit(unfinished, bot.Odds, "equal"))
+}
+
+pub fn settings_conflicts_require_a_choice_test() {
+  let player = computer_player()
+  let draft = send(player, game.Edit(bot.Steps, "4321"))
+  let assert game.Snapshot(raw) = against_computer(snapshot(start))
+  let settings = bot.Settings(..bot.normal, seed: "997")
+  let assert Ok(encoded) = bot.encode(settings)
+  let remote =
+    game.Snapshot(string.replace(
+      raw,
+      "\"computer\":true",
+      "\"computer\":true,\"settings_version\":1,\"settings\":"
+        <> json.to_string(encoded),
+    ))
+  let conflict = send(draft, remote) |> send(remote)
+  conflict.settings_conflict |> should.be_true
+  conflict.draft |> should.equal(draft.draft)
+  send(conflict, game.SubmitComputer(game.Save)).changing |> should.equal(None)
+  send(conflict, game.SubmitComputer(game.Fork)).changing |> should.equal(None)
+  let kept = send(conflict, game.KeepDraft)
+  kept.draft |> should.equal(draft.draft)
+  kept.settings_conflict |> should.be_false
+  send(kept, game.SubmitComputer(game.Save)).changing
+  |> should.equal(Some(game.Save))
+  let reset = send(conflict, game.ResetDraft)
+  reset.draft |> should.equal(settings)
+  reset.settings_conflict |> should.be_false
+  send(player, remote).draft |> should.equal(settings)
+  let own =
+    player
+    |> send(game.Edit(bot.Seed, "997"))
+    |> send(game.SubmitComputer(game.Save))
+  send(own, remote).settings_conflict |> should.be_false
+  game.clear_session(conflict).settings_conflict |> should.be_false
+}

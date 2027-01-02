@@ -40,7 +40,7 @@ Send `{"side":"attackers","computer":true}` or `{"side":"defenders","computer":t
 
 ### Tune the opponent
 
-Choose a preset before starting or open **Computer** on the board. **Apply settings** saves your changes for the next computer turn, including branches and rematches. A turn already underway uses its original settings. Changing presets keeps your seed.
+Choose a preset before starting or open **Computer** on the board. **Apply settings** saves your changes for the next computer turn, including branches and rematches. A turn already underway uses its original settings. Changing presets keeps your seed. If another tab saves settings while you edit, **Keep draft** lets you continue editing before applying your version. **Use saved** loads the other tab's settings.
 
 | Difficulty | Time | Steps | Max depth | Move choice |
 | --- | ---: | ---: | ---: | --- |
@@ -52,13 +52,13 @@ One step applies one legal move during the search. Repeated visits count. Depth 
 
 **Top moves** sets the size of the ranked shortlist. The computer uses the last completed depth. If a small budget interrupts the first pass, it chooses among the moves it scored, falling back to the first legal move if it scored none. With logarithmic odds the weight at rank `r` is `1 / (1 + coefficient × ln(r))`. The draw uses the seed and the board position, independent of the room and branch.
 
-**Game log** shows elapsed search time and steps per computer move. Select one to see completed depth, stop reason, seed and the selected rank when there was a choice. On reaching five seconds, the game shows a warning and plays from the available results. Older moves have no invented measurements. Search time excludes queueing, storage and delivery.
+**Game log** shows elapsed search time and steps per computer move. Select one to see completed depth, stop reason, seed and the selected rank when there was a choice. The log distinguishes a winning line the search found from one the computer actually chose. On reaching five seconds, the game shows a warning and plays from the available results. Older moves have no invented measurements. Search time excludes queueing, storage and delivery.
 
 ### Try a different continuation
 
-In **Game log**, pick a round and use the slider or move list to review any playable position, including move zero. **Branch from here** makes a new live line and keeps the original available for replay. A branch keeps the sides, moves, reports and repetition history through the chosen state. The computer plays immediately if it has the turn. For a finished position, step back before branching.
+In **Game log**, pick a round and use the slider or move list to review any playable position, including move zero. **Branch from here** makes a new live line and keeps the original available for replay. A branch keeps the sides, moves, reports and repetition history through the chosen state. Starting a branch cancels the previous line's search. If the computer has the turn on the new line, it starts a fresh search. For a finished position, step back before branching.
 
-The first branch of Round 16 is **↳ Round 16.1**. The next is **↳ Round 16.2**, even when branching from 16.1. The log names the parent and move. Only a rematch advances the whole round number and swaps sides.
+The first branch of Round 16 is **↳ Round 16.1**. The next is **↳ Round 16.2**, even when branching from 16.1. The log names the parent and move. Only a rematch advances the whole round number and swaps sides. A replay link saves the line ID and move, including while the Computer tab is open. The live board keeps the short link.
 
 To reproduce a move, review the position just before it. In **Computer**, use the recorded settings and step count, apply any changes, then return to **Game log** and branch. The same position, history, settings and step count give the same result with the same engine. A time limit can interrupt a different depth on a busy server. The five-second ceiling still applies to step-only searches.
 
@@ -142,7 +142,7 @@ The existing config loader expects the NATS variables even in local mode. The lo
 
 Each game service runs one worker on the durable JetStream consumer `HNEFATAFL_COMPUTER` shared by all instances serving the same game journal. Allow one additional pull subscription per instance on the room storage connection. In preview this uses the local `PREVIEW_GAMES_HNEFATAFL` stream. Commands and live updates still use the application bus.
 
-The worker checks the latest committed room before acting. A fresh consumer starts at the last event per room, including spectator admissions. Interrupted work is redelivered. No browser connection is needed.
+The worker subscribes to the local projection before checking the latest committed room. A branch, a closed room or a newer move cancels an obsolete search, including when another instance accepted the change. Spectators and settings updates leave the current search running. A fresh consumer starts at the last event per room, including spectator admissions. Interrupted work is redelivered. No browser connection is needed.
 
 The Go engine searches outside the room lock using iterative deepening and alpha-beta pruning. The root cutoff is the lowest score on a full shortlist. Before committing a move and its report together, the service rechecks the round ID, move number, turn and rules. Replay reads the stored move and report.
 

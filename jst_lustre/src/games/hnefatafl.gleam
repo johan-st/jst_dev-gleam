@@ -124,6 +124,7 @@ pub type Model {
     rules_open: Bool,
     links_open: Bool,
     draft: bot.Settings,
+    settings_conflict: Bool,
     changing: Option(Change),
     tuning_open: Bool,
   )
@@ -157,6 +158,7 @@ pub type Msg {
   ChooseRound(Int)
   Edit(bot.Field, String)
   ResetDraft
+  KeepDraft
   LoadSearch
   ToggleTuning
   SubmitComputer(Change)
@@ -299,6 +301,7 @@ pub fn init_at(id: String, fragment: Option(String), replay: Replay) -> Model {
     rules_open: False,
     links_open: False,
     draft: bot.normal,
+    settings_conflict: False,
     changing: None,
     tuning_open: False,
   )
@@ -796,6 +799,33 @@ fn send_invitation(
   )
 }
 
+// A remote save can arrive while a different draft is being edited.
+fn sync_draft(model: Model, room: Room) -> #(bot.Settings, Bool) {
+  case model.room {
+    None -> #(room.settings, False)
+    Some(old) if room.settings_version == old.settings_version -> #(
+      model.draft,
+      model.settings_conflict,
+    )
+    Some(old) ->
+      case
+        bot.changed(model.draft, old.settings)
+        && bot.changed(model.draft, room.settings)
+      {
+        True -> #(model.draft, True)
+        False -> #(room.settings, False)
+      }
+  }
+}
+
+fn edit_draft(model: Model, draft: bot.Settings) -> Model {
+  let conflict = case model.room {
+    Some(room) if model.settings_conflict -> bot.changed(draft, room.settings)
+    _ -> False
+  }
+  Model(..model, draft:, settings_conflict: conflict, notice: "")
+}
+
 fn submit_computer(
   model: Model,
   room: Room,
@@ -807,6 +837,7 @@ fn submit_computer(
     controls(model, room)
     && model.online
     && replay_ready(model, room)
+    && !model.settings_conflict
     && !model.pending
     && model.changing == None
   let changed = bot.changed(model.draft, room.settings)
@@ -853,7 +884,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       }
       case editable && model.changing == None && !model.pending {
         True -> #(
-          Model(..model, draft: bot.edit(model.draft, field, value), notice: ""),
+          edit_draft(model, bot.edit(model.draft, field, value)),
           effect.none(),
         )
         False -> #(model, effect.none())
@@ -868,17 +899,22 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         Some(room) if model.changing == None && !model.pending ->
           case controls(model, room), search_at(model, room) {
             True, Ok(report) -> #(
-              Model(..model, draft: bot.repeat(report), notice: ""),
+              edit_draft(model, bot.repeat(report)),
               effect.none(),
             )
             _, _ -> #(model, effect.none())
           }
         _ -> #(model, effect.none())
       }
+    KeepDraft if model.changing == None -> #(
+      Model(..model, settings_conflict: False, notice: ""),
+      effect.none(),
+    )
+    KeepDraft -> #(model, effect.none())
     ResetDraft ->
       case model.room {
         Some(room) if model.changing == None -> #(
-          Model(..model, draft: room.settings, notice: ""),
+          edit_draft(model, room.settings),
           effect.none(),
         )
         _ -> #(model, effect.none())
@@ -1206,15 +1242,13 @@ fn received(model: Model, room: Room) -> #(Model, Effect(Msg)) {
           }
         _ -> NoDelivery
       }
+      let #(draft, settings_conflict) = sync_draft(model, room)
       #(
         Model(
           ..model,
           room: Some(room),
-          draft: case model.room {
-            Some(old) if room.settings_version == old.settings_version ->
-              model.draft
-            _ -> room.settings
-          },
+          draft:,
+          settings_conflict:,
           replay:,
           links_open: case model.room {
             Some(old) if room.watch != "" && room.watch == old.watch ->

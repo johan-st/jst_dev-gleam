@@ -295,3 +295,51 @@ func TestComputerBranchRecoveryAndRepetition(t *testing.T) {
 		t.Fatal("directory mismatch", row)
 	}
 }
+
+func TestSearchStopsOnRemoteBranch(t *testing.T) {
+	ctx, connect := t.Context(), testbroker.Start(t)
+	open := func() *Service {
+		service, err := New(ctx, connect())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(service.rooms.Close)
+		return service
+	}
+	writer, worker := open(), open()
+	const id = "FORK2345"
+	host := api.Request{ID: id, Principal: api.Member("host"), UserID: "host"}
+	setup := host
+	setup.Computer, setup.Side, setup.WatchHash = true, rules.Attackers, "watch"
+	if res, err := writer.execute(ctx, api.Create, setup); err != nil || res.Error != "" {
+		t.Fatal(res.Error, err)
+	}
+
+	search, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	changes, err := worker.rooms.Changes(search)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := worker.rooms.Current(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go worker.watchTurn(search, changes, first, stop)
+
+	// A new line from the opening has the exact same board, turn and ply.
+	// Only the new round distinguishes it from the search in progress.
+	ply := 0
+	host.Round, host.SourceRound, host.ExpectedMove = 1, 1, &ply
+	if res, err := writer.execute(ctx, api.Branch, host); err != nil || res.Error != "" {
+		t.Fatal(res.Error, err)
+	}
+	select {
+	case <-search.Done():
+		if cause := context.Cause(search); !errors.Is(cause, errSuperseded) {
+			t.Fatalf("unexpected cancellation: %v", cause)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("remote branch did not cancel the search")
+	}
+}

@@ -123,6 +123,30 @@ pub fn setup(model: game.Model) -> Element(game.Msg) {
   ])
 }
 
+fn conflict() -> Element(game.Msg) {
+  h.div([a.class("grid gap-1")], [
+    h.p([a.role("alert"), a.class("text-xs text-orange-300")], [
+      h.text("Settings changed in another tab. Your draft is still here."),
+    ]),
+    h.div([a.class("grid grid-cols-2 gap-2")], [
+      ui.compact_action(
+        "Keep draft",
+        "Keep draft",
+        ui.ColorTeal,
+        ui.ButtonStateNormal,
+        game.KeepDraft,
+      ),
+      ui.compact_action(
+        "Use saved",
+        "Use saved settings",
+        ui.ColorNeutral,
+        ui.ButtonStateNormal,
+        game.ResetDraft,
+      ),
+    ]),
+  ])
+}
+
 /// Apply explicitly so that editing intermediate values never starts a search.
 pub fn panel(model: game.Model, room: game.Room) -> Element(game.Msg) {
   let changed = bot.changed(model.draft, room.settings)
@@ -149,7 +173,9 @@ pub fn panel(model: game.Model, room: game.Room) -> Element(game.Msg) {
             <> "’s settings and step count"
           h.div([a.class("grid justify-items-start")], [
             ui.quiet_action(label, label, game.LoadSearch),
-            hint("To repeat that search, apply and branch one move earlier."),
+            hint(
+              "To repeat the search, branch from the position just before that move.",
+            ),
           ])
         }
         _ -> element.none()
@@ -166,24 +192,36 @@ pub fn panel(model: game.Model, room: game.Room) -> Element(game.Msg) {
         ],
         [
           validation(model),
-          h.div(
-            [a.class("grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2")],
-            [
-              ui.submit(
-                case changed {
-                  True -> "Apply settings"
-                  False -> "Settings saved"
-                },
-                ui.ColorTeal,
-                state,
-              ),
-              case changed && model.changing == None {
-                True ->
-                  ui.quiet_action("Discard", "Discard changes", game.ResetDraft)
-                False -> element.none()
-              },
-            ],
-          ),
+          case model.settings_conflict && model.changing == None {
+            True -> conflict()
+            False ->
+              h.div(
+                [
+                  a.class(
+                    "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2",
+                  ),
+                ],
+                [
+                  ui.submit(
+                    case changed {
+                      True -> "Apply settings"
+                      False -> "Settings saved"
+                    },
+                    ui.ColorTeal,
+                    state,
+                  ),
+                  case changed && model.changing == None {
+                    True ->
+                      ui.quiet_action(
+                        "Discard",
+                        "Discard changes",
+                        game.ResetDraft,
+                      )
+                    False -> element.none()
+                  },
+                ],
+              )
+          },
         ],
       ),
     ]),

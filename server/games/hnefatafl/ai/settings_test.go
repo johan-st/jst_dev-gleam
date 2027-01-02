@@ -110,3 +110,27 @@ func TestUnsupportedSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestWinningLineAndChosenMove(t *testing.T) {
+	game := position(rules.Attackers, "KE4 AD4 AE3 AF7")
+	settings := Default()
+	settings.TimeMS, settings.Steps, settings.Seed = 0, 10000, 0
+	for _, tc := range []struct {
+		top  int
+		want string
+		won  bool
+	}{
+		{1, "win", true},
+		{8, "win_found", false},
+	} {
+		settings.Top = tc.top
+		move, report, err := Search(t.Context(), game, settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		after, err := game.Apply(move)
+		if err != nil || report.Stop != tc.want || (after.Winner == game.Turn) != tc.won {
+			t.Fatalf("top %d chose %v, winner %q, report %+v, error %v", tc.top, move, after.Winner, report, err)
+		}
+	}
+}

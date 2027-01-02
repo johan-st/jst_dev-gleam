@@ -300,6 +300,14 @@ async function computerControls(board, guest, room, id) {
   await odds.selectOption("log");
   await board.getByLabel("Coefficient", {exact:true}).fill("2.5");
   await visible(board,"Rank 1 is 6.2× as likely as rank 8.");
+  await top.fill("1");
+  await visible(board, "Top 1 always plays the highest-ranked move.");
+  await top.press("End");
+  await top.press("2");
+  await visible(board, "Rank 1 is 7.2× as likely as rank 12.");
+  assert.equal(await odds.inputValue(), "log");
+  assert.equal(await board.getByLabel("Coefficient", {exact: true}).inputValue(), "2.5");
+  await top.fill("8");
   await seed.fill("1234");
   await log.click();
   assert.ok(await fork.isDisabled());
@@ -365,6 +373,34 @@ async function computerControls(board, guest, room, id) {
   await visible(board, "Move 2 of 2");
   await visible(board, "1,200 steps");
   console.log("PASS computer settings, replay statistics, deterministic branches and archived positions");
+
+  const other = await board.context().newPage();
+  try {
+    await panel.click();
+    await other.goto(room + "?tab=computer");
+    await button(other, "Settings saved").waitFor();
+    await steps.fill("4321");
+    const remoteSeed = other.getByLabel("Seed", {exact:true});
+    await remoteSeed.fill("997");
+    await button(other, "Apply settings").click();
+    await visible(board, "Settings changed in another tab");
+    assert.equal(await steps.inputValue(), "4321");
+    await absent(board, "Apply settings");
+    await button(board, "Keep draft").press("Enter");
+    await button(board, "Apply settings").click();
+    await button(board, "Settings saved").waitFor();
+    await other.waitForFunction(() => Array.from(document.querySelectorAll('input[type="number"]')).some(i => i.value === "4321"));
+    await steps.fill("5678");
+    await remoteSeed.fill("998");
+    await button(other, "Apply settings").click();
+    await button(board, "Use saved settings").click();
+    await button(board, "Settings saved").waitFor();
+    assert.equal(await steps.inputValue(), "4321");
+    assert.equal(await seed.inputValue(), "998");
+  } finally {
+    await other.close();
+  }
+  console.log("PASS two-tab settings conflict, draft retention and explicit discard");
 }
 
 const squares = '[aria-label="Hnefatafl board"] button';
@@ -685,7 +721,11 @@ async function computerGames(board, lobby, guest) {
   await board.reload();
   await visible(board, "Move 1 of 2");
   assert.equal(board.url(), replay);
+  // A reloaded replay is subscribed to round 1. Wait for the new live
+  // socket before checking that warm panel switches cause no requests.
+  const liveReady = diagnostic(board, "game_ready", "direct");
   await button(board, "Go to latest").click();
+  await liveReady;
   await visible(board, "Move 2 of 2");
   assert.equal(board.url(), room);
   await board.getByTitle("You · Defenders to move").waitFor();
@@ -716,6 +756,26 @@ async function computerGames(board, lobby, guest) {
   await board.getByLabel("Difficulty", {exact:true}).selectOption("Normal");
   await button(board, "Apply settings").waitFor();
   await board.getByLabel("Time (ms)").fill("5000");
+  await button(board, "Apply settings").click();
+  await button(board, "Settings saved").waitFor();
+  await board.getByRole("tab", {name:"Game log"}).click();
+  await button(board, "Starting position").click();
+  await button(board, "Branch from here").click();
+  await visible(board, "From Round 1 · Move 0");
+  await board.getByTitle("Computer · Defenders to move").waitFor();
+  // This fixture has a single worker. Give the next branch a short budget
+  // and ensure it doesn't wait for the obsolete five-second search.
+  await board.getByRole("tab", {name:"Computer"}).click();
+  await board.getByLabel("Steps", {exact:true}).fill("1200");
+  await button(board, "Apply settings").click();
+  await button(board, "Settings saved").waitFor();
+  await board.getByRole("tab", {name:"Game log"}).click();
+  await button(board, "Branch from here").click();
+  await board.getByText("1,200 steps").first().waitFor({timeout: 3000});
+  await board.getByTitle("You · Attackers to move").waitFor();
+  console.log("PASS a new branch cancels the previous search");
+  await board.getByRole("tab", {name:"Computer"}).click();
+  await board.getByLabel("Steps", {exact:true}).fill("0");
   await button(board, "Apply settings").click();
   await button(board, "Settings saved").waitFor();
   await board.getByRole("tab", {name:"Game log"}).click();

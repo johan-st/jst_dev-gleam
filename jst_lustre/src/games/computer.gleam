@@ -78,16 +78,8 @@ pub fn edit(s: Settings, field: Field, value: String) -> Settings {
     Time -> Settings(..s, time: value)
     Steps -> Settings(..s, steps: value)
     Depth -> Settings(..s, depth: value)
-    Top ->
-      case value {
-        "1" -> Settings(..s, top: value, odds: "equal", coefficient: "1")
-        _ -> Settings(..s, top: value)
-      }
-    Odds ->
-      case value {
-        "equal" -> Settings(..s, odds: value, coefficient: "1")
-        _ -> Settings(..s, odds: value)
-      }
+    Top -> Settings(..s, top: value)
+    Odds -> Settings(..s, odds: value)
     Coefficient -> Settings(..s, coefficient: value)
     Seed -> Settings(..s, seed: value)
   }
@@ -146,9 +138,16 @@ pub fn encode(s: Settings) -> Result(json.Json, String) {
   use depth <- result.try(bounded("Depth", s.depth, 1, 16))
   use top <- result.try(bounded("Top moves", s.top, 1, 100))
   use seed <- result.try(bounded("Seed", s.seed, 0, 2_147_483_647))
-  case time, steps, coefficient(s) {
+  // Keep the user's odds and coefficient while typing a multi-digit top
+  // count. A hidden, unfinished coefficient cannot block an unrelated save.
+  let factor = case coefficient(s) {
+    Ok(c) if c >=. 0.1 && c <=. 10.0 -> Ok(c)
+    _ if top == 1 || s.odds == "equal" -> Ok(1.0)
+    _ -> Error(Nil)
+  }
+  case time, steps, factor {
     0, 0, _ -> Error("Set a time limit, a step limit or both.")
-    _, _, Ok(c) if c >=. 0.1 && c <=. 10.0 ->
+    _, _, Ok(c) ->
       Ok(
         json.object([
           #("time_ms", json.int(time)),
@@ -260,7 +259,10 @@ pub fn detail(report: Report) -> String {
     "cap" -> "5 s limit reached"
     "time" -> "Time limit"
     "steps" -> "Step limit"
-    "forced" -> "Forced result"
+    "win" -> "Forced win"
+    "win_found" -> "Winning line found, another move chosen"
+    "loss" -> "Forced loss"
+    "forced" -> "Forced line found"
     "only" -> "Only legal move"
     "depth" -> "Depth limit"
     _ -> ""
