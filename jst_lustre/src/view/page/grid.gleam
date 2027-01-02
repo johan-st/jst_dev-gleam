@@ -59,7 +59,8 @@ fn energy(amount: Int) -> String {
 }
 
 fn percent(i: Int, size: Int) -> String {
-  float.to_string(int.to_float(i * 100) /. int.to_float(size)) <> "%"
+  float.to_string(int.to_float(i * 100) /. int.to_float(int.max(size, 1)))
+  <> "%"
 }
 
 fn position(p: Point) -> Attribute(msg) {
@@ -139,7 +140,7 @@ pub fn layers(
 ) -> List(#(String, Bool, msg)) {
   [
     #("Available", layer == grid.Available, change(grid.Available)),
-    #("Production", layer == grid.Output, change(grid.Output)),
+    #("Flow", layer == grid.Flow, change(grid.Flow)),
     #("Conduits", layer == grid.Conduits, change(grid.Conduits)),
   ]
 }
@@ -152,7 +153,7 @@ fn legend(model: Model) -> Element(Msg) {
   }
   let #(left, right) = case model.layer {
     grid.Available -> #("can spend here", "can defend here")
-    grid.Output -> #("per turn", "per turn")
+    grid.Flow -> #("flow / capacity", "flow / capacity")
     grid.Conduits -> #("line capacity", "line capacity")
   }
   h.div([a.class("flex justify-between gap-1 text-xs sm:text-sm")], [
@@ -405,23 +406,18 @@ fn terminal(
 ) -> Element(Msg) {
   let here =
     model.selected == grid.Focus(n.id) || model.selected == grid.Linking(n.id)
-  let role = case grid.core(n.id), n.level {
-    True, _ -> "core"
-    _, 0 -> "junction"
-    _, _ -> "generator"
+  let role = case grid.core(n.id) {
+    True -> "core"
+    False -> "junction"
   }
-  let upgrading = set.contains(model.plan.upgrades, n.id)
+  let upgrading = grid.core(n.id) && grid.offline(model, n.owner)
   let building = grid.pending(model.plan.board, n.id)
-  let local = case mini {
-    True -> grid.production(n.level)
-    False -> grid.available(model, n.id)
-  }
+  let local = grid.available(model, n.id)
   let value = case model.layer, upgrading, building {
     _, True, _ -> "Ⅱ"
     _, _, True -> "…"
     grid.Available, _, _ -> energy(local)
-    grid.Output, _, _ -> energy(grid.production(n.level))
-    grid.Conduits, _, _ -> ""
+    _, _, _ -> ""
   }
   let title =
     name(n.owner)
@@ -429,17 +425,16 @@ fn terminal(
     <> role
     <> " "
     <> num(n.id + 1)
-    <> " · "
-    <> energy(grid.production(n.level))
-    <> " per turn"
-    <> case upgrading, building {
-      True, _ -> " · offline"
-      _, True -> " · building"
-      _, _ ->
-        case n.owner == grid.active(model) {
-          True -> " · " <> energy(local) <> " available here"
-          False -> " · " <> energy(local) <> " defense"
-        }
+    <> case upgrading, building, grid.core(n.id) {
+      True, _, _ -> " · offline"
+      _, True, _ -> " · building"
+      _, _, True -> " · " <> energy(grid.production(n.level)) <> " per turn"
+      _, _, _ -> ""
+    }
+    <> case building, n.owner == grid.active(model) {
+      True, _ -> ""
+      _, True -> " · " <> energy(local) <> " available here"
+      _, False -> " · " <> energy(local) <> " defense"
     }
   let token = piece(n.owner, value, grid.core(n.id))
 
@@ -483,7 +478,7 @@ fn rating(model: Model, trace: Trace, locked: Bool) -> Element(Msg) {
   let selected = model.selected == grid.Wire(l.a, l.b)
   let cap = grid.capacity(model, l)
   let paused = grid.paused(board, l)
-  let #(value, suffix) = case grid.project(board, l.a, l.b) {
+  let #(mark, suffix) = case grid.project(board, l.a, l.b) {
     Ok(p) -> {
       let progress = num(grid.progress(p)) <> "%"
       let mark = case p.left {
@@ -498,6 +493,13 @@ fn rating(model: Model, trace: Trace, locked: Bool) -> Element(Msg) {
         False -> #(energy(cap), " · " <> energy(cap) <> " usable")
       }
   }
+  let flowing = model.layer == grid.Flow && l.rating > 0 && !paused
+  let flow =
+    energy(int.absolute_value(grid.current(model, l))) <> "/" <> energy(cap)
+  let value = case flowing {
+    True -> flow
+    False -> mark
+  }
   let label =
     "Conduit "
     <> num(l.a + 1)
@@ -506,6 +508,10 @@ fn rating(model: Model, trace: Trace, locked: Bool) -> Element(Msg) {
     <> " · capacity "
     <> num(l.rating)
     <> suffix
+    <> case flowing {
+      True -> " · flow " <> flow
+      False -> ""
+    }
   let color = case
     grid.owner(board, l),
     trace.limited || cap != l.rating * grid.unit
@@ -516,6 +522,7 @@ fn rating(model: Model, trace: Trace, locked: Bool) -> Element(Msg) {
   }
   let show =
     model.layer == grid.Conduits
+    || flowing
     || l.rating == 0
     || paused
     || selected
@@ -526,7 +533,7 @@ fn rating(model: Model, trace: Trace, locked: Bool) -> Element(Msg) {
       h.span(
         [
           a.class(
-            "bg-zinc-900 ring-1 ring-zinc-600 px-1 text-[max(11px,1.8cqw)] font-mono leading-tight "
+            "absolute left-1/2 -translate-x-1/2 whitespace-nowrap bg-zinc-900 ring-1 ring-zinc-600 px-1 text-[max(11px,1.8cqw)] font-mono leading-tight "
             <> color,
           ),
         ],
@@ -708,7 +715,7 @@ fn tray(model: Model, locked: Bool) -> Element(Msg) {
     ui.board_tool(
       "Drag a node onto the field",
       color(side),
-      locked || power.remaining(model.plan.net) == 0,
+      locked || grid.feeders(model) == [],
       aiming,
       grid.Tray,
       [
@@ -720,7 +727,7 @@ fn tray(model: Model, locked: Bool) -> Element(Msg) {
       ],
       [
         h.span([a.class("block w-10 shrink-0")], [piece(side, "+", False)]),
-        h.span([], [text("Node")]),
+        h.span([], [text("Junction")]),
         h.span([a.class("text-xs text-zinc-300")], [text("Drag to build")]),
       ],
     ),
@@ -731,9 +738,9 @@ fn field(model: Model, mini: Bool) -> Element(Msg) {
   let locked =
     grid.won(model.start) || model.confirming || model.plan.overload != None
   let board = model.plan.board
-  let route = case model.selected, locked {
+  let route = case model.selected, locked || model.layer == grid.Flow {
     grid.Focus(id), False ->
-      case grid.pending(board, id) || set.contains(model.plan.upgrades, id) {
+      case grid.pending(board, id) || grid.offline(model, grid.active(model)) {
         False -> Some(grid.delivery(model, id))
         True -> None
       }
@@ -803,9 +810,9 @@ fn field(model: Model, mini: Bool) -> Element(Msg) {
 pub fn feature() -> ui.GameCard(Msg) {
   let start = grid.init()
   let nodes = [
-    grid.Node(2, Teal, Point(310, 252), 2),
+    grid.Node(2, Teal, Point(310, 252), 0),
     grid.Node(3, Teal, Point(397, 456), 0),
-    grid.Node(4, Pink, Point(668, 464), 1),
+    grid.Node(4, Pink, Point(668, 464), 0),
     grid.Node(5, Pink, Point(574, 276), 0),
   ]
   let board =
@@ -819,6 +826,7 @@ pub fn feature() -> ui.GameCard(Msg) {
       ],
       [],
       set.new(),
+      set.new(),
     )
   let demo = grid.Model(..start, start: board, plan: grid.fresh(board, Teal))
   ui.GameCard(
@@ -827,7 +835,7 @@ pub fn feature() -> ui.GameCard(Msg) {
     subtitle: "Power networks",
     players: "2 local players",
     detail: "Prototype",
-    description: "Build generators, widen conduits and overload the opposing core.",
+    description: "Link junctions, upgrade your core and overload the opposing grid.",
     link: "Play Grid →",
     preview: field(demo, True),
   )
@@ -876,28 +884,44 @@ fn hint(model: Model) -> String {
           <> " energy · "
           <> duration(grid.turns(model, q))
           <> " · "
-          <> energy(grid.available(model, q.from))
-          <> " available here"
+          <> energy(grid.build_power(model, q.from))
+          <> " before sharing"
           <> warning
         }
         Error(reason) -> reason
       }
-    _, grid.Linking(_) ->
-      "Select any other node. Repeating an existing path doubles its capacity."
+    _, grid.Linking(id) ->
+      case grid.core(id) {
+        True ->
+          "Select a friendly junction. Trace the same path to double capacity."
+        False ->
+          "Select another node. Connecting to an opponent creates an attack line."
+      }
     _, grid.Focus(_) | _, grid.Wire(..) | _, grid.Clash(_) -> ""
     _, _ ->
-      case
-        clash_count(model),
-        power.remaining(model.plan.net),
-        model.plan.construction
-      {
-        n, 0, _ if n > 0 ->
-          "No free energy. Tap × on the map to inspect a crossing or switch off your line."
-        _, 0, [_, ..] ->
-          "Construction used your remaining energy. End turn to continue."
-        _, 0, _ -> "All energy used. End your turn to hand over."
-        _, _, _ ->
-          "Pull from a node to build. Tap a node to see its supply routes or upgrade it."
+      case grid.offline(model, grid.active(model)) {
+        True ->
+          "Core upgrading. Construction pauses and your junctions have no defense until your next turn."
+        False ->
+          case
+            grid.offline(model, grid.Teal) || grid.offline(model, grid.Pink)
+          {
+            True ->
+              "Enemy core offline. Deliver 1 to capture an exposed junction, or 5 to win."
+            False ->
+              case
+                grid.feeders(model),
+                power.remaining(model.plan.net),
+                model.plan.orders
+              {
+                [], _, _ ->
+                  "No power. Tap × to check a crossing or switch off your line."
+                _, 0, [_, ..] ->
+                  "All power assigned. Add a build to share it, or end your turn."
+                _, _, _ ->
+                  "Pull from a node to build. Tap your core to upgrade. Start attacks at junctions."
+              }
+          }
       }
   }
 }
@@ -970,9 +994,17 @@ fn controls(model: Model) -> Element(Msg) {
           False ->
             h.div([a.class("space-y-1")], [
               ui.flex_between(
-                h.span([a.class("text-sm")], [text("Network remaining")]),
+                h.span([a.class("text-sm")], [
+                  text(case total {
+                    0 -> "Core offline"
+                    _ -> "Network remaining"
+                  }),
+                ]),
                 h.span([a.class("font-mono " <> ink(side))], [
-                  text(energy(left) <> " / " <> energy(total)),
+                  text(case total {
+                    0 -> "0 this turn"
+                    _ -> energy(left) <> " / " <> energy(total)
+                  }),
                 ]),
               ),
               h.div([a.class("h-1 bg-zinc-700")], [
@@ -1016,13 +1048,22 @@ fn details(
   ])
 }
 
-fn work_status(p: grid.Project) -> String {
+fn work_status(model: Model, p: grid.Project) -> String {
   let progress =
     energy(p.total - p.left) <> " of " <> energy(p.total) <> " energy"
-  case p.left {
-    0 -> progress <> " · Online next turn."
-    _ -> progress <> " · " <> energy(p.left) <> " left to build."
+  let status = case p.left {
+    0 -> "Online next turn."
+    _ ->
+      case grid.node(model.plan.board, p.from).owner == grid.active(model) {
+        False -> energy(p.left) <> " left to build."
+        True ->
+          case grid.assigned(model, p) {
+            0 -> "Waiting for power."
+            amount -> energy(amount) <> " assigned this turn."
+          }
+      }
   }
+  progress <> " · " <> status
 }
 
 fn selected_heading(title: String) -> Element(Msg) {
@@ -1064,11 +1105,10 @@ fn target_actions(model: Model, n: grid.Node, title: String) -> Element(Msg) {
   let maximum = int.max(cost, reached)
   let limited = list.any(model.start.links, grid.bottleneck(model, d, _))
   let reason = case short, limited, reached {
-    s, _, _ if s <= 0 ->
-      "You can beat the defense by 1. End the turn after overloading."
+    s, _, _ if s <= 0 -> "Enough power. Overload and end your turn to capture."
     _, True, _ -> "Widen an orange line or add a route."
-    _, _, 0 -> "Connect a powered node to this target."
-    _, _, _ -> "Add production or free up power to attack."
+    _, _, 0 -> "Connect a powered junction to this target."
+    _, _, _ -> "Upgrade your core or free up power to attack."
   }
   let gap = case short > 0 {
     True ->
@@ -1078,7 +1118,11 @@ fn target_actions(model: Model, n: grid.Node, title: String) -> Element(Msg) {
   h.div([a.class("space-y-2")], [
     selected_heading(title),
     comparison(grid.active(model), "You can deliver", reached, maximum),
-    comparison(n.owner, name(n.owner) <> " defense", defense, maximum),
+    case grid.core(n.id) {
+      True -> comparison(n.owner, "Core overload threshold", cost, maximum)
+      False ->
+        comparison(n.owner, name(n.owner) <> " defense", defense, maximum)
+    },
     h.p([a.class("text-sm text-zinc-300")], [
       h.strong([a.class("text-zinc-100")], [text(gap)]),
       text(reason),
@@ -1099,64 +1143,58 @@ fn target_actions(model: Model, n: grid.Node, title: String) -> Element(Msg) {
 fn node_actions(model: Model, id: Int) -> Element(Msg) {
   let board = model.plan.board
   let n = grid.node(board, id)
-  let kind = case grid.core(id), n.level {
-    True, _ -> "core"
-    _, 0 -> "junction"
-    _, _ -> "generator"
-  }
-  let upgrading = set.contains(model.plan.upgrades, id)
-  let local = grid.available(model, id)
-  let produced = energy(grid.production(n.level))
+  let core = grid.core(id)
+  let upgrading = core && grid.offline(model, n.owner)
+  let local = energy(grid.available(model, id)) <> " available here."
   let title =
     name(n.owner)
-    <> " "
-    <> kind
-    <> case upgrading {
-      True -> " · offline"
-      False -> " · " <> produced <> " / turn"
+    <> case core, upgrading {
+      True, True -> " core · offline"
+      True, False -> " core · " <> energy(grid.production(n.level)) <> " / turn"
+      _, _ -> " junction"
     }
+  let connect = case grid.build_power(model, id) > 0 {
+    True -> ui.quiet_action("Connect", "Connect", grid.BeginLink)
+    False -> element.none()
+  }
   case
     list.find(board.projects, fn(p) { p.junction && p.to == id }),
-    n.owner == grid.active(model)
+    n.owner == grid.active(model),
+    core
   {
-    Ok(p), _ -> details("Building junction", work_status(p), [])
-    _, False -> target_actions(model, n, title)
-    _, True -> {
+    Ok(p), _, _ -> details("Building junction", work_status(model, p), [])
+    _, False, _ -> target_actions(model, n, title)
+    _, True, False -> {
+      let tip = case grid.build_power(model, id) > 0 {
+        True -> " Pull to build or attack."
+        False -> " No power reaches this junction."
+      }
+      details(title, local <> tip, [connect])
+    }
+    _, True, True if n.level == grid.max_level ->
+      details(title, local <> " Maximum level.", [connect])
+    _, True, True -> {
       let can = grid.can_upgrade(model, id)
-      let fixed = grid.core(id) || n.level == grid.max_level
-      let info = case upgrading, fixed, can {
+      let need = n.level - grid.connected(model)
+      let info = case upgrading, grid.before_orders(model), need {
         True, _, _ ->
-          "No generation or relay this turn. Produces "
-          <> energy(grid.production(n.level + 1))
-          <> " next turn."
-        _, True, _ -> energy(local) <> " available here. Output is fixed."
-        _, _, True ->
-          energy(local) <> " available here. Upgrading takes this node offline."
-        _, _, False ->
-          energy(local)
-          <> " available here. The other nodes must supply "
-          <> num(n.level + 1)
-          <> " for this upgrade."
+          "Construction pauses. Junctions lose defense until your next turn."
+        _, False, _ ->
+          "Upgrade before building. Undo your new orders to upgrade."
+        _, _, 1 -> local <> " Connect 1 more junction to upgrade."
+        _, _, n if n > 1 ->
+          local <> " Connect " <> num(n) <> " more junctions to upgrade."
+        _, _, _ ->
+          "Upgrading costs this turn. Junctions lose defense until your next turn."
       }
-      let checkbox = case fixed {
-        True -> element.none()
-        False ->
-          ui.form_checkbox(
-            "Upgrade to "
-              <> energy(grid.production(n.level + 1))
-              <> " / turn · "
-              <> num(n.level + 1)
-              <> " energy",
-            "grid-upgrade",
-            can || upgrading,
-            upgrading,
-            grid.CheckUpgrade,
-          )
-      }
-      let connect = case !upgrading && local > 0 {
-        True -> ui.quiet_action("Connect", "Connect", grid.BeginLink)
-        False -> element.none()
-      }
+      let checkbox =
+        ui.form_checkbox(
+          "Upgrade to " <> energy(grid.production(n.level + 1)) <> " / turn",
+          "grid-upgrade",
+          can || upgrading,
+          upgrading,
+          grid.CheckUpgrade,
+        )
       details(title, info, [checkbox, connect])
     }
   }
@@ -1218,9 +1256,11 @@ fn wire_actions(model: Model, a: Int, b: Int) -> Element(Msg) {
   let title = "Conduit · capacity " <> num(l.rating)
   case grid.project(board, a, b) {
     Ok(p) ->
-      details(title <> " → " <> num(int.max(1, l.rating * 2)), work_status(p), [
-        switch(model, l),
-      ])
+      details(
+        title <> " → " <> num(int.max(1, l.rating * 2)),
+        work_status(model, p),
+        [switch(model, l)],
+      )
     Error(_) -> {
       let upgrade = case grid.redraw(model, a, b) {
         Ok(q) -> action(model, "Upgrade · " <> energy(q.cost), grid.Upgrade)
@@ -1260,7 +1300,7 @@ fn inspector(model: Model) -> Element(Msg) {
       h.div([a.class("space-y-2")], [
         h.h3([a.class("font-semibold")], [text("Overload the opposing core")]),
         ui.help_text(
-          "Deliver 1 more than its defense to win. Nodes share power, so their available amounts change together.",
+          "Deliver 5 in one turn through your junctions. Available amounts share the same supply.",
         ),
       ])
   }
@@ -1268,14 +1308,16 @@ fn inspector(model: Model) -> Element(Msg) {
 
 fn rules(model: Model) -> Element(Msg) {
   let paragraphs = [
-    "Take turns on this device. The goal is to overload the other core. Each core produces 4 per turn. Unused power expires.",
-    "Available shows the most you could spend at each of your nodes right now and the maximum defense at each enemy node. These amounts share the same supply. Tap a node to preview its routes. Orange numbers mark full lines.",
-    "Pull from a node to build anywhere. A line costs 0.01 energy per map unit, including its endpoint. The preview shows the price and estimated turns at current supply. Orange shows construction progress. Unfinished lines draw from the source on your turns, oldest first. Finished work activates next turn.",
-    "Conduits start at 1 per turn. Pull along the same path again to double capacity to 2, 4, 8 and beyond. Each extra lane costs the length of the route. A line keeps its old capacity during upgrades.",
-    "Teal energy and Pink anti-energy cancel at an orange ×. Each powered crossing uses 1 energy and 1 capacity from both networks each turn. The oldest routes get priority. Tap × to inspect it. Switch off your line before giving orders to stop the drain. Gray crossings are inactive.",
-    "Friendly crossings and violet attack lines do not cancel. Connect to an enemy node, then deliver 1 more than its defense to capture it. A captured generator becomes a junction and loses its old supply lines.",
-    "Production shows what each node makes. Junctions produce 0. Each level adds 4, up to 20. Tap a node and check Upgrade. The other nodes must supply the new level in energy while this node is offline. Uncheck to cancel. × closes the selection.",
-    "The Node tool chooses the nearest powered source. Press Enter, move with arrows, then press Enter again. Use Connect for an existing destination. Undo reverses your last action. Refresh starts a new match.",
+    "Take turns on this device. Win by delivering 5 energy to the opposing core in one turn, even while it is offline. Start attacks from junctions.",
+    "Your core generates 4 energy each turn. Junctions only relay power. Unused power expires. Tap your core before building to upgrade to 8, 12, 16 or 20. Each step needs one more connected junction, up to four.",
+    "Upgrading takes your entire turn. Work pauses and your junctions lose all defense through the opponent’s turn. Your core restarts at the new level on your next turn. Uncheck to cancel. × closes the selection.",
+    "Pull a node to open ground to build anywhere. A junction costs 1 plus 0.01 per map unit of conduit. The preview estimates turns using current routes. Finished work activates when you end your turn.",
+    "All your builds share power equally where it can reach them. Spare power goes to the others. For a sequence, finish one before starting the next. Orange shows progress. Tap a build to see its share.",
+    "Each conduit carries 1. Retrace the path to double capacity to 2, 4, 8 and beyond. Each extra lane costs the length of the route. Lines keep their old capacity during upgrades.",
+    "Available shows local spending power and enemy defense. Tap a node to preview routes. Orange numbers mark bottlenecks. Flow shows actual use / usable capacity. Conduits shows capacity alone.",
+    "At an orange × each side loses 1 energy and 1 capacity. Only powered opposing supply lines can cancel. Tap × to inspect or switch off your line before giving orders. Gray crossings are inactive.",
+    "Pull from a junction to an enemy node to build a violet attack line. These lines ignore crossings. Deliver 1 above a junction’s defense to capture it and cut its old supply lines. A core can never fire back along a violet line.",
+    "The Junction tool uses the nearest powered source. Press Enter, move with arrows, then press Enter again. Use Connect for an existing destination. Undo reverses your last action. Refresh starts a new match.",
   ]
 
   ui.disclosure(
@@ -1298,7 +1340,10 @@ fn network(model: Model, side: Side) -> Element(Msg) {
     name(side),
     name(side) <> " generation",
     grid.active(model) == side,
-    Some(energy(grid.output(model, side)) <> " / turn"),
+    Some(case grid.offline(model, side) {
+      True -> "Offline"
+      False -> energy(grid.output(model, side)) <> " / turn"
+    }),
   )
 }
 

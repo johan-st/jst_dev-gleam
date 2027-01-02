@@ -15,47 +15,53 @@ Open `/games/grid` for two players sharing a device. No account is needed.
 The match stays in the Lustre model while you navigate. Reload to start over.
 
 Pull from a powered node to anywhere on the field. Release on open ground
-for a level 0 junction or on an existing node to connect. The **Node** tool
+for a level 0 junction or on an existing node to connect. The **Junction** tool
 on the left (bottom on touch screens) uses the nearest powered source.
 It also supports Enter, arrow keys and Enter to place.
 
-- **Available** shows the most you can spend at each of your nodes now
-  and how much the opponent can defend at each of theirs. These amounts
-  share the same supply. Tap a target to see the paths and bottlenecks.
-- **Production** shows output per turn. Each core makes 4. Levels 0–5
-  produce 0, 4, 8, 12, 16 and 20. Check **Upgrade** to shut down a node
-  for the turn. It can neither generate nor relay. The other nodes must
-  deliver the new level in energy, so a change from 1 to 2 costs 2.
-  Uncheck to cancel. **×** closes the selection and preserves the order.
-- **Conduits** shows usable capacity. A new line carries 1. Retrace it
-  to double capacity to 2, 4, 8 and beyond. It keeps its old capacity
-  while upgrading. Parallel routes can carry more power together.
-- Each new lane costs 0.01 energy per map unit, measured in a straight
-  line and rounded to the nearest hundredth. The first lane includes
-  its junction. Pulling 159 units costs 1.59, pulling 161 costs 1.61.
-  A redraw adds as many lanes as the old capacity. Construction spends
-  only what the source can supply. The turn estimate uses remaining
-  supply now and fresh supply on later turns. Unfinished work continues
-  on your turns, oldest first.
-- At each orange **×**, Teal energy and Pink anti-energy cancel. Each
-  network feeds 1 energy to its crossing line and loses 1 capacity there.
-  Only completed supply lines with a free lane and power on both sides
-  can cancel. Older routes take priority. A gray × is inactive. Friendly
-  crossings, shared endpoints and violet attack lines are exempt.
-  Tap × to switch your line off or on before issuing orders. Switching
-  recalculates both networks and automatic work, even at zero power.
+- **Available** shows how much you can spend at each of your nodes now
+  and how much the opponent can defend at each of theirs. All your nodes
+  draw from a single core. Tap a node to preview routes and bottlenecks.
+- **Flow** shows current / usable capacity. It only animates real loads.
+  **Conduits** shows usable capacity alone. New lines carry 1 per turn.
+  Retrace a line to double capacity to 2, 4, 8 and beyond. The old
+  capacity stays available until the upgrade finishes.
+- **Construction** costs 0.01 energy per map unit per new lane, rounded
+  to the nearest hundredth. A new junction adds 1. Pulling 159 units
+  to a new junction costs 2.59, pulling 161 costs 2.61. There is no
+  maximum length. Long lines take more turns to build and to widen.
+- **Sharing** applies to all unfinished work, including any orders you
+  add this turn. Each project gets an equal share where its supply path
+  permits. Spare energy goes to other projects. An indivisible hundredth
+  goes to the older order. The preview estimates turns assuming current
+  routes and demand. To build in sequence, let the first project finish
+  before starting the second.
+- **Generation** starts at 4 per turn. Only your core produces energy.
+  Before placing orders, tap it and check **Upgrade** to increase output
+  to 8, 12, 16 or 20. These steps require 1, 2, 3 or 4 connected junctions,
+  respectively. A junction counts if it has a powered route before
+  construction. Upgrading takes the whole turn. Construction pauses,
+  crossings go quiet and your junctions have zero defense through your
+  rival’s turn. Your core restarts on your next turn. Uncheck to cancel
+  or use **×** to close the selection while keeping the upgrade.
+- **Crossings** marked with an orange **×** consume 1 energy and 1
+  capacity from each side. Both completed lines must have power and a
+  free lane. Older crossings resolve first. Gray crossings are inactive.
+  Friendly crossings, shared endpoints and violet attack lines are exempt.
+  Tap × to switch your line off or on before issuing orders.
 - **End turn** activates finished work and discards unused power.
   **Undo** restores the previous plan, including energy and capacity.
-- **Overload** an opposing node by delivering 1 more than its network
-  can defend there. If 5 is free, 3 can reach the target and it can
-  defend with 10, you need 8 more at the target. Both sides can attack
-  over a violet line. A captured generator becomes a junction and loses
-  its previous supply lines. Capturing the opposing core wins.
+- **Overload** an enemy junction by delivering 1 more than its network
+  can defend there. Start attacks at junctions. A violet line between
+  junctions works both ways. A core can only receive attacks. Capturing
+  a junction cuts its old supply lines and cancels work attached to it.
+  Delivering 5 in one turn to the opposing core wins, even if it is
+  offline or fully upgraded.
 
-For a quick opening, pull a short line and end your turn. On your next
-turn upgrade the junction. The two sources now generate 8 combined, but
-only 5 can reach either end of a basic line. Retrace the line to raise
-that local limit to 6.
+For a quick opening, pull a 200-unit line from your core. The first
+junction plus its line cost 3. Add a second 200-unit branch this turn
+and both builds receive 2 each. End your turn with just the first branch
+to have a usable junction and the option to upgrade on your next turn.
 
 The [power model](src/games/grid/power.gleam) uses integer hundredths
 for generation, loads and flow. Junctions conserve current. A conduit

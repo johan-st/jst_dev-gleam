@@ -18,10 +18,10 @@ pub const height = 720
 /// conduit costs one hundredth, so nearby endpoints have nearby prices.
 pub const unit = 100
 
-/// Energy made by a level 1 generator each turn.
+/// Energy produced by each level of the core.
 pub const per_level = 4
 
-/// Output in hundredths for a generating level, including the fixed cores.
+/// Output in hundredths. Junctions always have level zero.
 pub fn production(level: Int) -> Int {
   level * per_level * unit
 }
@@ -63,6 +63,7 @@ pub type Board {
     links: List(Link),
     projects: List(Project),
     paused: Set(#(Int, Int)),
+    offline: Set(Side),
   )
 }
 
@@ -87,8 +88,8 @@ pub type Plan {
     net: Circuit,
     supply: Supply,
     overload: Option(Int),
-    upgrades: Set(Int),
-    construction: List(#(Int, Int)),
+    // Work before this turn's allocation. A second pull shares the same supply.
+    orders: List(Project),
   )
 }
 
@@ -105,7 +106,7 @@ pub type Selection {
 /// The network can be inspected without changing the current move.
 pub type Layer {
   Available
-  Output
+  Flow
   Conduits
 }
 
@@ -156,7 +157,7 @@ pub fn active(model: Model) -> Side {
   }
 }
 
-/// Home generators are the two permanent level 1 sources.
+/// Only the two home cores generate power.
 pub fn core(id: Int) -> Bool {
   id == 0 || id == 1
 }
@@ -242,30 +243,32 @@ pub fn capacity(model: Model, l: Link) -> Int {
   usable(model.plan.board, l, model.plan.supply.lost)
 }
 
-// Enemy devices and offline generators can receive work but never relay it.
-fn network(
-  board: Board,
-  side: Side,
-  offline: Set(Int),
-  lost: Dict(Link, Int),
-) -> Circuit {
-  let online = fn(id) {
-    node(board, id).owner == side && !set.contains(offline, id)
-  }
+// A hostile route only accepts current from a junction. In particular a
+// hostile line to a core cannot be used in reverse to attack from that core.
+fn network(board: Board, side: Side) -> Circuit {
+  let own = fn(id) { node(board, id).owner == side }
   let net =
     dict.fold(board.nodes, dict.new(), fn(net, id, n) {
-      case online(id) && n.level > 0 {
+      case core(id) && own(id) && !set.contains(board.offline, side) {
         True -> power.generate(net, id, production(n.level))
         False -> net
       }
     })
   use net, l <- list.fold(board.links, net)
-  let available = usable(board, l, lost)
-  case available, online(l.a), online(l.b) {
-    0, _, _ -> net
-    _, True, own -> power.link(net, l.a, l.b, available, own)
-    _, False, True -> power.link(net, l.b, l.a, available, False)
-    _, False, False -> net
+  let rating = l.rating * unit
+  case paused(board, l) || rating == 0, own(l.a), own(l.b) {
+    True, _, _ -> net
+    _, True, True -> power.link(net, l.a, l.b, rating, True)
+    _, True, False -> attack_link(net, l.a, l.b, rating)
+    _, False, True -> attack_link(net, l.b, l.a, rating)
+    _, _, _ -> net
+  }
+}
+
+fn attack_link(net: Circuit, from: Int, to: Int, rating: Int) -> Circuit {
+  case core(from) {
+    True -> net
+    False -> power.link(net, from, to, rating, False)
   }
 }
 
@@ -298,12 +301,7 @@ fn resolve_crossing(s: Supply, t: Link, p: Link, at: Point) -> Supply {
 // one crossing cannot also cancel power at a later crossing.
 fn resolve(board: Board) -> Supply {
   let initial =
-    Supply(
-      network(board, Teal, set.new(), dict.new()),
-      network(board, Pink, set.new(), dict.new()),
-      [],
-      dict.new(),
-    )
+    Supply(network(board, Teal), network(board, Pink), [], dict.new())
   let lines = list.filter(board.links, fn(l) { l.rating > 0 })
   let teal = list.filter(lines, fn(l) { owner(board, l) == Some(Teal) })
   let pink = list.filter(lines, fn(l) { owner(board, l) == Some(Pink) })
@@ -363,10 +361,16 @@ pub fn crossings_ahead(model: Model, q: Proposal) -> List(Point) {
   }
 }
 
-/// Output while the selected generators are shut down.
+/// A core is offline from the upgrade order until its owner's next turn.
+pub fn offline(model: Model, side: Side) -> Bool {
+  set.contains(model.plan.board.offline, side)
+}
+
+/// The core's actual production before crossing losses.
 pub fn output(model: Model, side: Side) -> Int {
-  use total, id, n <- dict.fold(model.start.nodes, 0)
-  case n.owner == side && !set.contains(model.plan.upgrades, id) {
+  let board = model.plan.board
+  use total, id, n <- dict.fold(board.nodes, 0)
+  case core(id) && n.owner == side && !offline(model, side) {
     True -> total + production(n.level)
     False -> total
   }
@@ -374,21 +378,33 @@ pub fn output(model: Model, side: Side) -> Int {
 
 /// Signed flow along a line as placed. New lines conduct after handoff.
 pub fn current(model: Model, l: Link) -> Int {
-  let cap = capacity(model, l)
-  case cap, online(model, l.a), online(model, l.b) {
-    0, _, _ -> 0
-    _, True, _ -> cap - power.capacity(model.plan.net, l.a, l.b)
-    _, False, True -> power.capacity(model.plan.net, l.b, l.a) - cap
-    _, False, False -> 0
+  let board = model.plan.board
+  case owner(board, l) {
+    Some(side) -> {
+      // The opponent's only live loads on this turn are crossings.
+      let net = case side == active(model) {
+        True -> model.plan.net
+        False -> team(model.plan.supply, side)
+      }
+      capacity(model, l) - power.capacity(net, l.a, l.b)
+    }
+    None -> {
+      // A boundary line starts with zero reverse capacity. Only delivered
+      // attacks create a reverse arc, including when a core cannot reply.
+      case node(board, l.a).owner == active(model) {
+        True -> power.capacity(model.plan.net, l.b, l.a)
+        False -> 0 - power.capacity(model.plan.net, l.a, l.b)
+      }
+    }
   }
 }
 
 /// Drawing here is an alternative to drawing elsewhere. These amounts
-/// share the same generators and are never added together.
+/// share the same core and are never added together.
 pub fn available(model: Model, id: Int) -> Int {
   let board = model.plan.board
   let n = node(board, id)
-  case pending(board, id) || set.contains(model.plan.upgrades, id) {
+  case pending(board, id) {
     True -> 0
     False ->
       case active(model) == n.owner {
@@ -430,41 +446,117 @@ pub fn bottleneck(model: Model, d: Delivery, l: Link) -> Bool {
   }
 }
 
-/// Use unspent power now and fresh power for later turns. Further orders
-/// and changes to either network can affect the estimate.
-pub fn turns(model: Model, q: Proposal) -> Int {
-  let left = q.cost - available(model, q.from)
-  case left <= 0 {
-    True -> 1
-    False -> {
-      let net = team(model.plan.supply, active(model))
-      let per_turn = int.max(1, power.available(net, q.from))
-      1 + { left + per_turn - 1 } / per_turn
+// Raise all reachable projects by the same amount. If a shared route
+// prevents a full pass, retry from the unchanged circuit with a smaller
+// increment. At one hundredth the older order wins an indivisible tie.
+fn distribute(
+  net: Circuit,
+  jobs: List(Project),
+  ready: fn(Project) -> Bool,
+  step: Int,
+) -> #(Circuit, List(Project)) {
+  let #(#(after, limited), updated) =
+    list.map_fold(jobs, #(net, False), fn(acc, p) {
+      let #(flow, limited) = acc
+      case ready(p) {
+        False -> #(acc, p)
+        True -> {
+          let demand = int.min(step, p.left)
+          let #(flow, amount) = power.draw(flow, [p.from], demand)
+          #(
+            #(flow, limited || amount < demand),
+            Project(..p, left: p.left - amount),
+          )
+        }
+      }
+    })
+  case limited && step > 1 {
+    True -> distribute(net, jobs, ready, step / 2)
+    False -> #(after, updated)
+  }
+}
+
+// Completed and bottlenecked sites give up their share to the rest.
+fn share(
+  board: Board,
+  side: Side,
+  net: Circuit,
+  jobs: List(Project),
+) -> #(Circuit, List(Project)) {
+  let reachable = power.reachable(net)
+  let ready = fn(p: Project) {
+    p.left > 0
+    && node(board, p.from).owner == side
+    && set.contains(reachable, p.from)
+  }
+  case list.length(list.filter(jobs, ready)) {
+    0 -> #(net, jobs)
+    count -> {
+      let step = int.max(1, power.remaining(net) / count)
+      let #(net, jobs) = distribute(net, jobs, ready, step)
+      share(board, side, net, jobs)
     }
   }
 }
 
-/// Clean plan for a new turn. Continue unfinished work oldest first, using
-/// only power that can reach the source. Keep the old rating until handoff.
+fn order(q: Proposal) -> Project {
+  Project(q.from, q.to, q.cost, q.cost, q.junction)
+}
+
+/// Predict the finish under the current routes, sharing with earlier work.
+/// The proposed project is last, so remaining work also handles rounding ties.
+pub fn turns(model: Model, q: Proposal) -> Int {
+  let side = active(model)
+  let net = team(model.plan.supply, side)
+  let board = model.plan.board
+  let jobs =
+    list.filter(model.plan.orders, fn(p) { node(board, p.from).owner == side })
+  estimate(board, side, net, list.append(jobs, [order(q)]), 1)
+}
+
+fn estimate(
+  board: Board,
+  side: Side,
+  net: Circuit,
+  jobs: List(Project),
+  turn: Int,
+) -> Int {
+  case jobs {
+    [last] -> {
+      // Skip repeated identical turns on long lines and large upgrades.
+      let rate = int.max(1, power.available(net, last.from))
+      turn + { last.left - 1 } / rate
+    }
+    _ -> {
+      let #(_, after) = share(board, side, net, jobs)
+      case list.last(after) {
+        Ok(p) if p.left > 0 ->
+          estimate(
+            board,
+            side,
+            net,
+            list.filter(after, fn(job) { job.left > 0 }),
+            turn + 1,
+          )
+        _ -> turn
+      }
+    }
+  }
+}
+
+/// Reserve crossing costs, then split supply among all active builds.
 pub fn fresh(board: Board, side: Side) -> Plan {
   let supply = resolve(board)
+  allocate(board, side, supply)
+}
+
+fn allocate(board: Board, side: Side, supply: Supply) -> Plan {
   let net = team(supply, side)
-  let #(#(net, loads), projects) =
-    list.map_fold(board.projects, #(net, []), fn(acc, p) {
-      let #(net, loads) = acc
-      case node(board, p.from).owner == side && !won(board) {
-        False -> #(acc, p)
-        True -> {
-          let #(net, paid) = power.draw(net, [p.from], p.left)
-          let loads = case paid {
-            0 -> loads
-            _ -> [#(p.from, paid), ..loads]
-          }
-          #(#(net, loads), Project(..p, left: p.left - paid))
-        }
-      }
-    })
-  Plan(Board(..board, projects:), net, supply, None, set.new(), loads)
+  let #(net, projects) = case won(board) {
+    True -> #(net, board.projects)
+    False -> share(board, side, net, board.projects)
+  }
+  Plan(Board(..board, projects:), net, supply, None, board.projects)
 }
 
 fn start_turn(board: Board, turn: Int, rules: Bool, layer: Layer) -> Model {
@@ -473,6 +565,19 @@ fn start_turn(board: Board, turn: Int, rules: Bool, layer: Layer) -> Model {
     _ -> Pink
   }
 
+  let board = case set.contains(board.offline, side) && !won(board) {
+    True -> {
+      let nodes =
+        dict.map_values(board.nodes, fn(id, n) {
+          case core(id) && n.owner == side {
+            True -> Node(..n, level: n.level + 1)
+            False -> n
+          }
+        })
+      Board(..board, nodes:, offline: set.delete(board.offline, side))
+    }
+    False -> board
+  }
   Model(board, turn, fresh(board, side), [], Idle, layer, "", rules, False)
 }
 
@@ -487,6 +592,7 @@ pub fn init() -> Model {
       [],
       [],
       set.new(),
+      set.new(),
     )
   start_turn(board, 1, False, Available)
 }
@@ -498,20 +604,37 @@ pub fn distance2(a: Point, b: Point) -> Int {
   x * x + y * y
 }
 
-/// An offline node can receive upgrade power, but cannot supply another site.
+/// Only previously completed nodes can issue orders during a powered turn.
 pub fn online(model: Model, id: Int) -> Bool {
   case dict.get(model.start.nodes, id) {
     Ok(n) ->
       n.owner == active(model)
       && !pending(model.start, id)
-      && !set.contains(model.plan.upgrades, id)
+      && !offline(model, active(model))
     Error(_) -> False
   }
 }
 
-/// Nodes which can make any progress on construction this turn.
+/// Construction may tap power provisionally assigned to another project.
+pub fn build_power(model: Model, id: Int) -> Int {
+  power.available(team(model.plan.supply, active(model)), id)
+}
+
+/// Work assigned on this turn, after automatic redistribution.
+pub fn assigned(model: Model, p: Project) -> Int {
+  case
+    list.find(model.plan.orders, fn(job) {
+      job.from == p.from && job.to == p.to
+    })
+  {
+    Ok(job) -> job.left - p.left
+    Error(_) -> 0
+  }
+}
+
+/// Nodes that can share construction power, even if it is all assigned.
 pub fn feeders(model: Model) -> List(Node) {
-  let live = power.reachable(model.plan.net)
+  let live = power.reachable(team(model.plan.supply, active(model)))
   dict.values(model.start.nodes)
   |> list.filter(fn(n) { online(model, n.id) && set.contains(live, n.id) })
 }
@@ -558,15 +681,22 @@ pub type Proposal {
 }
 
 // A redraw lays as many extra lanes as the existing line already has.
-// The first lane includes the junction. The 108-unit minimum spacing
-// guarantees the full price of a new node is always greater than 1.
-fn price(a: Point, b: Point, rating: Int) -> Int {
-  float.round(distance(a, b) *. int.to_float(int.max(1, rating)))
+fn price(a: Point, b: Point, rating: Int, junction: Bool) -> Int {
+  let line = float.round(distance(a, b) *. int.to_float(int.max(1, rating)))
+  case junction {
+    True -> line + unit
+    False -> line
+  }
 }
 
 /// Percentage of the length laid so far.
 pub fn progress(p: Project) -> Int {
   100 * { p.total - p.left } / p.total
+}
+
+fn next_id(board: Board) -> Int {
+  // Capturing a construction source can leave a gap in node IDs.
+  dict.fold(board.nodes, 0, fn(next, id, _) { int.max(next, id + 1) })
 }
 
 fn proposal(
@@ -579,7 +709,7 @@ fn proposal(
   let source = node(board, a)
   let #(b, at, junction) = case target {
     Some(id) -> #(id, node(board, id).at, False)
-    None -> #(dict.size(board.nodes), p, True)
+    None -> #(next_id(board), p, True)
   }
   let rating = case line(board, a, b) {
     Ok(l) -> l.rating
@@ -606,13 +736,13 @@ fn proposal(
           case
             overlaps,
             pending(board, b),
-            set.contains(model.plan.upgrades, b),
-            power.available(model.plan.net, a)
+            !junction && core(a) && node(board, b).owner != active(model),
+            build_power(model, a)
           {
             True, _, _, _ -> Error("Leave more space between nodes.")
             _, True, _, _ ->
               Error("Finish the first conduit before connecting here.")
-            _, _, True, _ -> Error("This node is offline for an upgrade.")
+            _, _, True, _ -> Error("Start attacks at a powered junction.")
             _, _, _, 0 -> Error("No energy can reach the source this turn.")
             _, _, _, _ ->
               Ok(Proposal(
@@ -621,7 +751,7 @@ fn proposal(
                 at,
                 junction,
                 int.max(1, rating * 2),
-                price(source.at, at, rating),
+                price(source.at, at, rating, junction),
               ))
           }
         }
@@ -678,13 +808,12 @@ fn commit(
   )
 }
 
-fn build(model: Model, order: Result(Proposal, String)) -> Model {
-  case order {
+fn build(model: Model, proposal: Result(Proposal, String)) -> Model {
+  case proposal {
     Error(reason) -> reject(select(model, Idle), reason)
     Ok(q) -> {
       let board = model.plan.board
-      let #(net, paid) = power.draw(model.plan.net, [q.from], q.cost)
-      let work = Project(q.from, q.to, q.cost, q.cost - paid, q.junction)
+      let work = order(q)
       let nodes = case q.junction {
         True ->
           dict.insert(board.nodes, q.to, Node(q.to, active(model), q.at, 0))
@@ -703,13 +832,10 @@ fn build(model: Model, order: Result(Proposal, String)) -> Model {
           ..board,
           nodes:,
           links:,
-          projects: list.append(board.projects, [work]),
+          projects: list.append(model.plan.orders, [work]),
         )
-      let plan =
-        Plan(..model.plan, board: next, net:, construction: [
-          #(q.from, paid),
-          ..model.plan.construction
-        ])
+      // New wires conduct only after handoff. Reuse the pre-build supply.
+      let plan = allocate(next, active(model), model.plan.supply)
       let selected = case q.junction {
         True -> Focus(q.to)
         False -> Wire(l.a, l.b)
@@ -727,88 +853,61 @@ fn connect(model: Model, a: Int, b: Int) -> Model {
   }
 }
 
-// A shutdown must fund the same crossing losses and all earlier builds.
-// Replaying the loads also permits a legal reroute through another branch.
-fn refit(model: Model, upgrades: Set(Int)) -> Result(Circuit, Nil) {
+/// Count completed friendly junctions reachable before construction.
+pub fn connected(model: Model) -> Int {
   let side = active(model)
-  let s = model.plan.supply
-  let net = network(model.plan.board, side, upgrades, s.lost)
-  let losses =
-    s.crossings
-    |> list.filter_map(fn(c) {
-      let l = crossing_line(c, side)
-      let ends = list.filter([l.a, l.b], fn(id) { !set.contains(upgrades, id) })
-      case c.live {
-        True -> Ok(#(ends, unit))
-        False -> Error(Nil)
-      }
-    })
-  let work = list.map(model.plan.construction, fn(job) { #([job.0], job.1) })
-  let costs =
-    set.to_list(upgrades)
-    |> list.map(fn(id) { #([id], { node(model.start, id).level + 1 } * unit) })
-  let busy =
-    list.any(model.plan.construction, fn(load) {
-      set.contains(upgrades, load.0)
-    })
-  case busy {
-    True -> Error(Nil)
-    False -> {
-      use result, load <- list.fold(
-        list.flatten([losses, work, costs]),
-        Ok(net),
-      )
-      case result {
-        Error(_) -> Error(Nil)
-        Ok(net) -> {
-          let #(sites, cost) = load
-          let #(net, paid) = power.draw(net, sites, cost)
-          case paid == cost {
-            True -> Ok(net)
-            False -> Error(Nil)
-          }
-        }
-      }
-    }
+  let live = power.reachable(team(model.plan.supply, side))
+  use total, id, n <- dict.fold(model.start.nodes, 0)
+  case !core(id) && n.owner == side && set.contains(live, id) {
+    True -> total + 1
+    False -> total
   }
 }
 
-/// A core never changes its output. New levels require outside power.
+/// Switching lines is free. A new build or attack commits the turn to work.
+pub fn before_orders(model: Model) -> Bool {
+  !offline(model, active(model))
+  && model.plan.overload == None
+  && list.length(model.plan.orders) == list.length(model.start.projects)
+}
+
+/// Going from level L to L+1 needs L connected junctions and a whole turn.
 pub fn can_upgrade(model: Model, id: Int) -> Bool {
-  case
-    online(model, id) && !core(id) && node(model.start, id).level < max_level
-  {
-    False -> False
-    True ->
-      case refit(model, set.insert(model.plan.upgrades, id)) {
-        Ok(_) -> True
-        Error(_) -> False
-      }
-  }
+  let n = node(model.plan.board, id)
+  core(id)
+  && online(model, id)
+  && before_orders(model)
+  && n.level < max_level
+  && connected(model) >= n.level
 }
 
 fn check_upgrade(model: Model, id: Int, checked: Bool) -> Model {
-  let current = model.plan.upgrades
+  let side = active(model)
+  let board = model.plan.board
   case
-    checked == set.contains(current, id)
-    || core(id)
-    || pending(model.plan.board, id)
-    || node(model.plan.board, id).owner != active(model)
-    || node(model.plan.board, id).level >= max_level
+    !core(id)
+    || node(board, id).owner != side
+    || checked == offline(model, side)
   {
     True -> model
-    False -> {
-      let upgrades = case checked {
-        True -> set.insert(current, id)
-        False -> set.delete(current, id)
+    False ->
+      case checked && !can_upgrade(model, id) {
+        True ->
+          reject(
+            model,
+            "Upgrade before building, with enough connected junctions.",
+          )
+        False -> {
+          let offline = case checked {
+            True -> set.insert(board.offline, side)
+            False -> set.delete(board.offline, side)
+          }
+          // Rewind even automatic work. The blackout lasts through the
+          // opponent's turn and costs the entire normal production cycle.
+          let board = Board(..model.start, paused: board.paused, offline:)
+          commit(model, fresh(board, side), Focus(id), "")
+        }
       }
-      case refit(model, upgrades) {
-        Error(_) ->
-          reject(model, "The rest of the network must supply this upgrade.")
-        Ok(net) ->
-          commit(model, Plan(..model.plan, net:, upgrades:), Focus(id), "")
-      }
-    }
   }
 }
 
@@ -825,11 +924,7 @@ pub fn redraw(model: Model, a: Int, b: Int) -> Result(Proposal, String) {
 /// recalculated, so switching is possible even with no free energy.
 pub fn can_switch(model: Model, l: Link) -> Bool {
   let board = model.plan.board
-  l.rating > 0
-  && owner(board, l) == Some(active(model))
-  && set.size(model.plan.upgrades) == 0
-  && model.plan.overload == None
-  && list.length(board.projects) == list.length(model.start.projects)
+  l.rating > 0 && owner(board, l) == Some(active(model)) && before_orders(model)
 }
 
 fn toggle_line(model: Model, a: Int, b: Int) -> Model {
@@ -854,10 +949,16 @@ fn toggle_line(model: Model, a: Int, b: Int) -> Model {
   }
 }
 
-/// Defense is the other side's full network after crossing losses.
+/// A core's hardware always trips at five. Junctions depend entirely on
+/// the live routes from their core, including the effect of crossings.
 pub fn defense(model: Model, id: Int) -> Int {
-  let target = node(model.start, id)
-  power.available(team(model.plan.supply, target.owner), id)
+  case core(id) {
+    True -> 4 * unit
+    False -> {
+      let target = node(model.start, id)
+      power.available(team(model.plan.supply, target.owner), id)
+    }
+  }
 }
 
 fn overload(model: Model, id: Int) -> Model {
@@ -888,11 +989,6 @@ fn overload(model: Model, id: Int) -> Model {
 
 fn activate(plan: Plan) -> Board {
   let board = plan.board
-  let nodes =
-    set.fold(plan.upgrades, board.nodes, fn(ns, id) {
-      let n = node(board, id)
-      dict.insert(ns, id, Node(..n, level: n.level + 1))
-    })
   let links =
     list.map(board.links, fn(l) {
       case project(board, l.a, l.b) {
@@ -902,7 +998,6 @@ fn activate(plan: Plan) -> Board {
     })
   Board(
     ..board,
-    nodes:,
     links:,
     projects: list.filter(board.projects, fn(p) { p.left > 0 }),
   )
@@ -930,12 +1025,25 @@ fn finish(model: Model) -> Model {
         })
       let projects =
         list.filter(board.projects, fn(p) { p.from != id && p.to != id })
+      let nodes =
+        list.fold(board.projects, board.nodes, fn(ns, p) {
+          case p.from == id && p.junction {
+            True -> dict.delete(ns, p.to)
+            False -> ns
+          }
+        })
       // A captured endpoint must not leave a zero-capacity line behind.
       let links =
         list.filter(links, fn(l) { l.rating > 0 || { l.a != id && l.b != id } })
       let paused =
         set.filter(board.paused, fn(pair) { pair.0 != id && pair.1 != id })
-      Board(dict.insert(board.nodes, id, captured), links, projects, paused)
+      Board(
+        ..board,
+        nodes: dict.insert(nodes, id, captured),
+        links:,
+        projects:,
+        paused:,
+      )
     }
   }
 
@@ -952,8 +1060,7 @@ fn tray(model: Model) -> Model {
     Aim(p) -> build(model, preview(model, None, p))
     _ ->
       case list.first(feeders(model)) {
-        Error(_) ->
-          reject(model, "No energy left. End your turn or undo a build.")
+        Error(_) -> reject(model, "No source has power this turn.")
         Ok(n) -> {
           let offset = case active(model) {
             Teal -> 144
@@ -971,7 +1078,7 @@ fn tray(model: Model) -> Model {
   }
 }
 
-/// Authorize every action against the starting board and remaining power.
+/// Authorize every action against the starting board and the turn plan.
 pub fn update(model: Model, msg: Msg) -> Model {
   case msg, model.confirming || won(model.start), model.selected {
     ShowLayer(layer), _, _ -> Model(..model, layer:)

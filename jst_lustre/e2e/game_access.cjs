@@ -1082,14 +1082,23 @@ async function gridGame(browser) {
     const node = await junction.boundingBox();
     assert.ok(Math.abs(node.x + node.width / 2 - dest.x) < 2);
     assert.ok(Math.abs(node.y + node.height / 2 - dest.y) < 2);
-    await page.getByText(/^2\.3\d \/ 4$/).waitFor();
+    await page.getByText(/^1\.3\d \/ 4$/).waitFor();
     await button(page, "Undo").click();
     await junction.waitFor({ state: "detached" });
     await pull(home, at(636, 150));
     await junction.waitFor();
     const placed = await junction.boundingBox();
     assert.ok(Math.abs(placed.x + placed.width / 2 - at(636, 150).x) < 2);
-    assert.ok(await tray.isDisabled());
+    assert.ok(await tray.isEnabled());
+    await display("0 / 4");
+    await pull(home, at(636, 560));
+    const other = page.getByRole("button", { name: /^Teal junction 4/ });
+    await other.waitFor();
+    await visible(page, "2 assigned this turn.");
+    await junction.click();
+    await visible(page, "2 assigned this turn.");
+    await button(page, "Undo").click();
+    await other.waitFor({ state: "detached" });
     await end.click();
     await display("Turn 2");
     const rival = page.getByRole("button", { name: /^Pink core 2/ });
@@ -1106,7 +1115,7 @@ async function gridGame(browser) {
     await display("4 / 4");
     await button(page, "Undo").click();
     await display("3 / 4");
-    for (const name of ["Conduits", "Production", "Available"]) {
+    for (const name of ["Conduits", "Flow", "Available"]) {
       await button(page, name).press("Enter");
       await page.getByRole("button", { name, exact: true, pressed: true }).waitFor();
     }
@@ -1146,31 +1155,45 @@ async function gridGame(browser) {
     await visible(page, "Turn 3");
     if (mobile) await junction.tap();
     else await junction.click();
-    const upgrade = page.getByRole("checkbox", { name: /^Upgrade to 4/ });
+    const upgrade = page.getByRole("checkbox", { name: /^Upgrade to 8/ });
+    assert.equal(await upgrade.count(), 0);
+    await pull(home, at(846, 360));
+    await visible(page, "Start attacks at a powered junction.");
+    if (mobile) await home.tap();
+    else await home.click();
     await upgrade.check();
-    await page.getByRole("button", { name: /^Teal junction 3 .*offline/ }).waitFor();
-    await display("3 / 4");
+    await page.getByRole("button", { name: /^Teal core 1 · offline/ }).waitFor();
+    await display("0 this turn");
+    assert.ok(await tray.isDisabled());
     await button(page, "Close selection").click();
     await upgrade.waitFor({ state: "detached" });
-    await junction.press("Enter");
+    await home.press("Enter");
     await upgrade.waitFor();
     assert.ok(await upgrade.isChecked());
     await end.click();
     await visible(page, "Turn 4");
+    await page.getByRole("button", { name: /^Teal junction 3 · 0 defense/ }).waitFor();
     await end.click();
     await display("8 / 8");
-    const generator = await page.getByRole("button", { name: /^Teal generator 3 · 4 per turn · 5 available here/ }).boundingBox();
-    await pull(home, { x: generator.x + generator.width / 2, y: generator.y + generator.height / 2 });
+    const target = await page.getByRole("button", { name: /^Teal junction 3 · 1 available here/ }).boundingBox();
+    await pull(home, { x: target.x + target.width / 2, y: target.y + target.height / 2 });
     await page.getByRole("button", { name: /Conduit 1–3 · capacity 1 · building 100%/ }).waitFor();
     await end.click();
     await page.getByRole("button", { name: /Conduit 1–3 · capacity 2/ }).waitFor();
+    await end.click();
+    await display("8 / 8");
+    await pull(junction, at(620, 150));
+    await button(page, "Flow").click();
+    await page.getByRole("button", { name: /Conduit 1–3 .*flow 2\/2/ }).waitFor();
+    await display("2/2");
+    await display("6 / 8");
 
     await button(page, "Restart game").click();
     await button(page, "Restart").press("Enter");
     await visible(page, "Turn 1");
     await page.close();
   }
-  console.log("PASS Grid unrestricted placement, crossing, local power, touch, mouse, keyboard, history, sign-in, offline upgrade, retrace and restart");
+  console.log("PASS Grid shared builds, unrestricted range, crossings, blackout, core upgrade, junction attacks, Flow, retrace, touch, mouse, keyboard, history, sign-in and restart");
 }
 
 async function run(browser) {
