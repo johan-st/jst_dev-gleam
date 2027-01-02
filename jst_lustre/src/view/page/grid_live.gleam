@@ -111,12 +111,13 @@ fn instructions(m: Model) {
           [
             "Pull a node from your core or any powered site. A junction costs 10 dots plus 1 per 10 units of conduit. 10 dots make 1 energy.",
             "Your core starts at 4 energy every 8 seconds. Numbers show available power. An accumulator costs 2, stores spare energy and shows its charge in gold.",
-            "Tap a node or conduit to upgrade. Each dot grows the selected stat until you tap Stop. The site goes offline and shares power with other work. Upgrading a core takes all its production.",
+            "Tap a node or conduit to upgrade. You can stop at any point and keep your progress. The site goes offline and shares power with other work. Upgrading a core takes all its production.",
+            "Equal gains cost twice as much every +4 output or storage, +40 range or shield reach, or +2 conduit slots. The first +4 output costs 6 energy, then 12, then 24.",
             "Boost stops automatically once core output grows by 4 or conduit capacity doubles. You can stop early and keep every gain.",
             "Lines show moving dots and capacity. Fractions speed up travel. Retrace to upgrade. Crossings cancel 1 energy and 1 slot on each line.",
             "A shooter costs 3. It turns to the nearest enemy in any direction. Tap it, then an enemy to lock on. Tap the target again for auto. Each 45° costs a dot. The orange arc tracks work toward a 1-energy shot.",
             "A shield costs 2. Its wall stops 3 hostile dots per dot or a shot for 1.25 energy. Shoot the emitter directly to bypass its wall.",
-            "Convert for the new device price. Destroy removes a friendly node and its lines. Five hits capture a basic junction. Cores are unarmed and have 60 HP.",
+            "Convert for the new device price. Destroy removes a friendly node and its lines. Five hits remove a basic junction and its lines. Cores are unarmed and have 60 HP.",
           ],
           fn(t) { h.p([], [text(t)]) },
         ),
@@ -362,13 +363,13 @@ fn help(m: Model) {
         <> " Only accumulators store power. They cost 2 and show a gold ring.",
       ),
       ui.help_text(
-        "Upgrades take power until stopped. Each dot improves the offline site. Cores use all their output. Retrace a line to upgrade it.",
+        "Retrace a line or tap Upgrade. The site goes offline until stopped. The price doubles every +4 output or storage, +40 range or shield reach, or +2 slots.",
       ),
       ui.help_text(
         "Shooter · 3. Turns cost 1 dot per 45°. The orange arc tracks the next 1-energy shot. Tap a shooter, then an enemy to lock on. Tap again for auto.",
       ),
       ui.help_text(
-        "Shield · 2. Stop 3 dots per dot or block a shot for 1.25 energy. Hit the emitter directly. Five hits take a basic junction. Cores have 60 HP.",
+        "Shield · 2. Stop 3 dots per dot or block a shot for 1.25 energy. Hit the emitter directly. Five hits remove a basic junction and its lines. Cores have 60 HP.",
       ),
       ui.help_text(
         "Tap a node or its Actions button to upgrade, convert or destroy. Conversions cost the new device price.",

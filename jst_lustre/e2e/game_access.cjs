@@ -1193,12 +1193,12 @@ async function gridGame(browser) {
     await home.press("Enter");
     await button(page, "Stop upgrade").click();
     await button(page, "Close selection").click();
-    await display("6.92 / 6.92");
+    await display("6.95 / 6.95");
     const target = await junction.boundingBox();
     await pull(home, { x: target.x + target.width / 2, y: target.y + target.height / 2 });
     await page.getByRole("button", { name: /Conduit 1–3 · capacity 1 · upgrading · closed/ }).waitFor();
     await end.click();
-    const upgraded = page.getByRole("button", { name: /Conduit 1–3 · capacity [56]\.\d+ · upgrading/ });
+    const upgraded = page.getByRole("button", { name: /Conduit 1–3 · capacity [34]\.\d+ · upgrading/ });
     await upgraded.waitFor();
     await end.click();
     await upgraded.click();
@@ -1293,6 +1293,7 @@ async function gridLive(browser) {
     await guard.waitFor();
     await page.getByRole("button", { name: /^Conduit 1–.*dots 1\/1/ }).waitFor();
     await core.tap();
+    await visible(page, "Boost +4 costs 6");
     await button(page, "Upgrade Output").tap();
     await visible(page, "Core offline");
     await visible(page, "Stop to supply the grid");

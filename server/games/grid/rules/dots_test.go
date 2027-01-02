@@ -48,7 +48,7 @@ func TestWidenClosesBothDirectionsAndCostsDots(t *testing.T) {
 		}
 		apply(t, &s, 0, Command{Action: "build", From: a, To: b})
 		l := &s.Lines[0]
-		if len(s.Dots) != 0 || !l.Mode || l.Invest != 10 || s.lineWidth(l) != 105 || s.Snapshot().Available[2] != 0 {
+		if len(s.Dots) != 0 || !l.Mode || l.Invest != 10 || s.lineWidth(l) != 106 || s.Snapshot().Available[2] != 0 {
 			t.Fatal("in-flight energy must pay the closed line", s)
 		}
 		if s.Apply(0, Command{Action: "switch", From: b, To: a}) == nil {
@@ -126,7 +126,7 @@ func TestCoreConsumesGeneratedDots(t *testing.T) {
 	if s.Nodes[0].Invest != 10 || s.Nodes[0].output() <= 400 {
 		t.Fatal("first paid dot must increase output", s)
 	}
-	advance(&s, 300)
+	advance(&s, 600)
 	if !s.Nodes[0].Mode || s.Nodes[0].output() <= 2000 || len(s.Dots) != 0 {
 		t.Fatal("core mode must not stop at an old threshold", s)
 	}
@@ -138,13 +138,13 @@ func TestCoreConsumesGeneratedDots(t *testing.T) {
 	}
 }
 
-func TestCapturedPathCannotDeliver(t *testing.T) {
+func TestDestroyedPathCannotDeliver(t *testing.T) {
 	s := feeder(314, 2)
 	s.Nodes[2].Device = Accumulator
 	advance(&s, 4)
-	s.capture(2, 1)
+	s.remove(2)
 	advance(&s, 10)
-	if len(s.Dots) != 0 || len(s.Lines) != 0 || s.Nodes[2].Charge != 0 {
-		t.Fatal("orphaned energy after capture", s)
+	if len(s.Dots) != 0 || len(s.Lines) != 0 || s.node(2) != nil {
+		t.Fatal("orphaned energy after destruction", s)
 	}
 }

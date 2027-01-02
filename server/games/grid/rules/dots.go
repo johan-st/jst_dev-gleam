@@ -26,10 +26,9 @@ func (s *State) launch(d *Dot) {
 	ticks := s.travel(a, b)
 	l := s.line(a, b)
 	if l.Invest != 0 {
-		cost := price(*s.node(l.A), *s.node(l.B), 1)
-		width := l.Rating*cost + l.Invest
+		width := s.lineWidth(l)
 		// Carry sub-tick time between departures to avoid a speed threshold.
-		total := ticks*cost*l.Rating + l.Phase
+		total := ticks*100*l.Rating + l.Phase
 		ticks, l.Phase = total/width, total%width
 	}
 	d.End = s.Tick + ticks
@@ -130,10 +129,7 @@ func (s *State) transport(nets *[2]network) {
 		if core.Mode {
 			power := s.Carry[side] + generation/Cycle
 			s.Carry[side] = power % DotEnergy
-			core.Invest += power - s.Carry[side]
-			if core.Goal > 0 && core.output() >= core.Goal {
-				core.Mode, core.Goal = false, 0
-			}
+			core.investCore(power - s.Carry[side])
 		}
 		power := s.Carry[side] + n.source[side]
 		s.Carry[side] = power % DotEnergy

@@ -91,7 +91,9 @@ func (s *State) Bot(side, seed int) (Command, bool) {
 	offsets := []int{-47, 47, 0, -36, 36, -21, 21}
 	for i := 0; i < 21; i++ {
 		var x, y int
-		if !guard && i < 6 {
+		// Once a firing line exists, press the attack. Rebuilding the
+		// same exposed shield would just feed the opposing shooter.
+		if !guard && guns == 0 && i < 6 {
 			x = home.X + dir*68
 			y = home.Y + []int{-94, 94, 94}[(i+seed)%3]
 			if i >= 3 {

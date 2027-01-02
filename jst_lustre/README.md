@@ -33,8 +33,7 @@ After dragging, tap **Shooter**, **Shield** or **Accumulator** in the bottom
 bar to choose a device in advance. You can also tap an unfinished junction
 to open its radial menu. The device starts drawing power only when the line
 and junction are complete. Ignore the choices to keep a plain junction.
-Tap a shooter to see its range and
-target. Tap an enemy in range to give it priority and tap that target again
+Tap a shooter to see its range and target. Tap an enemy in range to give it priority and tap that target again
 to return to automatic aim. **Actions** opens the shooter's radial menu.
 Use **Convert** to replace a device for the new device's build cost.
 The node keeps its upgrades and goes offline until paid. An accumulator
@@ -46,22 +45,36 @@ Cores cannot be dismantled.
 | --- | ---: | --- | --- |
 | Core | Starting site | Produces 4 energy per cycle initially | More generation with diminishing returns |
 | Junction | 1 plus conduit | Relays power | Durability |
-| Shooter | 3 | Nearest enemy in any direction within 200 units. One dot per 45° or part of a turn, then 1 energy per shot | One more unit of range per dot |
-| Shield | 2 | A wall extends 100 units to either side. Each dot stops 3 hostile dots. Blocking a shot costs 1.25 energy | Each dot extends both ends by one unit |
-| Accumulator | 2 | Stores 2 energy initially and supplies other work | Each dot adds one dot of storage |
-| Conduit | Length in dots | Shares one slot across both directions initially | Each dot increases throughput in proportion to the line's length |
+| Shooter | 3 | Nearest enemy in any direction within 200 units. One dot per 45° or part of a turn, then 1 energy per shot | More range |
+| Shield | 2 | A wall extends 100 units to either side. Each dot stops 3 hostile dots. Blocking a shot costs 1.25 energy | Wider wall in both directions |
+| Accumulator | 2 | Stores 2 energy initially and supplies other work | More storage |
+| Conduit | Length in dots | Shares one slot across both directions initially | More slots and faster trips between whole slots |
 
 Choose **Upgrade** on a site or line. Retracing a line also starts its
 upgrade. The site goes offline and accepts a share of power until you tap
-**Stop upgrade**. Every payment improves it immediately and the gain is
-permanent. There is no cap or upgrade timer. A core uses its entire output
-internally. Accumulators can keep the rest of the network running.
-For an investment of E energy, core output per cycle is √(16 + 8E).
-Non-core sites also gain half a hit point per energy invested.
+**Stop upgrade**. Every payment counts toward the next gain, including
+fractions too small to display. There is no cap or upgrade timer. A core
+uses its entire output internally. Accumulators can keep the rest of the
+network running.
+
+The cost of equal gains doubles as you invest. The first 4 extra core
+output costs 6 energy. The next 4 costs 12, then 24, then 48. You can
+stop anywhere on the curve. For E energy invested, the gain is
+G = 4 × log₂(1 + E / 6).
+
+- A core produces 4 + G energy per cycle.
+- Other sites gain G / 2 HP. A shooter gains 10 × G range, a shield adds
+  10 × G reach to each side, and an accumulator gains G storage. Conversion
+  keeps the investment and its price curve.
+- The first additional conduit slot costs the original line length bill.
+  Each additional slot costs √2 times the previous one, so two more slots
+  double the price of the next. Fractional slots follow the same curve.
+  The simulation tracks payments in hundredths and dispatches whole dots.
 
 **Boost** is a live shortcut for a continuous upgrade. It automatically
 resumes service after the core gains 4 output per cycle or the conduit
-doubles its current capacity, including fractional capacity. Tap the site
+doubles its current capacity, including fractional capacity. Check the price
+before starting. The last dot may carry a small surplus. Tap the site
 or line and choose **Stop upgrade** to finish earlier. The computer uses
 these same orders. Boost shares available energy and never grants free work.
 
@@ -83,8 +96,8 @@ these same orders. Boost shares available energy and never grants free work.
   before it needs a dot to reset. A dashed wall is offline. Excess dots
   pass through. Shoot the emitter directly to bypass its own wall.
 - Each unblocked hit takes 1 HP. Both sides fire before damage resolves.
-  Five hits capture a basic junction, stripping its old equipment, charge,
-  upgrades and lines. Cores are unarmed and have 60 HP. Simultaneous core
+  Five hits remove a basic junction, its equipment and attached conduits.
+  Dots on lost routes disappear. Either side can build on the cleared site. Cores are unarmed and have 60 HP. Simultaneous core
   losses are a draw. Matches have no deadline.
 - **Menu** includes rules, the host's spectator link, resignation and
   navigation. Live matches continue while you browse.
