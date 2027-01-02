@@ -2307,7 +2307,8 @@ fn view_site(page: page.Page, model: Model) -> Element(Msg) {
   }
   // The board and trace waterfall use the available width on large screens.
   let layout = case page {
-    page.PageGrid | page.PageHnefatafl(..) -> "game-page py-4"
+    page.PageGrid -> "grid-page py-4"
+    page.PageHnefatafl(..) -> "game-page py-4"
     page.PageDebug(_) -> page_debug.layout(model.session)
     _ -> "max-w-screen-md py-6 sm:py-8 md:py-10"
   }
@@ -4843,16 +4844,32 @@ fn view_ui_components(
     ]),
     element.map(ui.game_card(grid_page.feature()), GridMsg),
     html.section([attr.class("my-6 space-y-3")], [
-      html.h2([attr.class("text-lg font-semibold")], [html.text("Board cells")]),
-      ui.help_text("Select the first node to toggle its highlight. The second is disabled."),
+      ui.flex_between(
+        html.h2([attr.class("text-lg font-semibold")], [html.text("Board tools")]),
+        ui.close_button("Clear selection", SampleChanged(fn(s) { Samples(..s, cell_selected: False) })),
+      ),
+      ui.help_text("Try the node tool with a pointer or keyboard. The second node is disabled."),
+      html.div([attr.class("w-28")], [
+        ui.board_tool(
+          "Select node tool", ui.ColorTeal, False, samples.cell_selected,
+          SampleChanged(fn(s) { Samples(..s, cell_selected: !s.cell_selected) }),
+          [mouse.primary_down(SampleChanged(fn(s) {
+            Samples(..s, cell_selected: !s.cell_selected)
+          }))],
+          [html.text("Node")],
+        ),
+      ]),
       html.div([attr.class("grid grid-cols-2 w-28 bg-zinc-950/40")], [
         ui.board_cell(
-          "A1 Teal node", samples.cell_selected, False,
+          "Teal node", samples.cell_selected, False,
           SampleChanged(fn(s) { Samples(..s, cell_selected: !s.cell_selected) }),
+          [mouse.primary_down(SampleChanged(fn(s) {
+            Samples(..s, cell_selected: !s.cell_selected)
+          }))],
           grid_page.piece(grid.Teal, "4", False),
         ),
         ui.board_cell(
-          "B1 Pink node", False, True, NoOp,
+          "Pink node", False, True, NoOp, [],
           grid_page.piece(grid.Pink, "2", False),
         ),
       ]),

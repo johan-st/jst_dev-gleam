@@ -14,15 +14,47 @@ gleam test
 Open `/games/grid` for two players sharing a device. No account is needed.
 The match stays in the Lustre model while you navigate. Reload to start over.
 
-Try placing a node at **D4** and feeding it from **C3**. End Teal's turn,
-then end Pink's turn without building. Connect **C5** to **D4** and end
-Teal's turn again. D4 now holds eight supply from two branches. Extend it
-toward the opposing core or wait to build a larger reserve.
+Pull from a powered node. Release on open ground for a level 0 junction or
+on another node to connect. Pull along an existing line to double capacity
+from 1 to 2, 4, 8 and beyond. The endpoint stops at a range of 240.
+The **Node** tool on the left (bottom on touch screens) uses the nearest
+powered source. It also supports Enter, arrow keys and Enter to place.
 
-The [rules](src/games/grid.gleam) use abstract supply. The
-[board](src/view/page/grid.gleam) renders the same legal moves and delivery
-amounts as the turn resolver. Run `gleam test` to check the
-[play examples](test/grid_test.gleam).
+- **Construction** consumes power at the source. The first energy pays
+  for a junction and up to 160 units of line. A full pull needs 2 energy.
+  With just the core, work starts immediately and finishes on your next
+  turn. Another generator can help finish the line in a single turn.
+- **Progress** is physical work. At the start of your turn, projects draw
+  available power in order, oldest first. Orange shows the length finished.
+  A redraw adds as many lanes as the old capacity. Work costs the length
+  times the number of new lanes divided by 160, rounded up.
+- **Generation** is fixed at 1 per core. Level 0 relays power. Tap a node
+  and check **Upgrade** to raise output by 1, up to 5. The node shuts down
+  for the turn. It cannot generate or relay, so the other nodes must
+  deliver the entire new level while still funding earlier actions.
+  Uncheck to cancel. **×** closes the selection and preserves the order.
+- **End turn** activates finished construction and discards unused energy.
+  Partially upgraded lines retain their old capacity. **Undo** restores
+  the previous plan, including energy and line capacity.
+- **Overload** an opposing node by delivering 1 more than its network can
+  supply there. Both players can attack over a connecting line. Capturing
+  a generator turns it into a junction and cuts its old supply lines.
+  Capturing the opposing core wins.
+
+For a quick opening, pull a short line showing **1 energy**, then end your
+turn. On your next turn check the junction’s upgrade box. You will have
+2 energy on the following turn. To raise that generator to level 2, build
+a second generator and a route for both outside units to reach the first.
+
+The [power model](src/games/grid/power.gleam) assumes regulated, lossless
+transmission at a common voltage. Current is conserved at junctions. A
+conduit's rating limits net current in either direction. A single narrow
+line can constrain several simultaneous builds, while separate paths can
+add capacity. The solver routes integer units to meet demand and does not
+simulate resistance or voltage drop.
+
+Run `gleam test` for [worked examples](test/grid_test.gleam) of the
+[rules](src/games/grid.gleam), including bottlenecks, loops and capture.
 
 ## Navigation
 

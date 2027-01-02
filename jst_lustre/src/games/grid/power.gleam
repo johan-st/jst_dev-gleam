@@ -1,0 +1,139 @@
+//// Ideal, regulated distribution at a common voltage. One unit of current
+//// for one turn supplies one unit of work. Non-negative IDs are real nodes.
+//// A load draws from all reachable generators, with no energy in transit.
+
+import gleam/dict.{type Dict}
+import gleam/int
+import gleam/list
+import gleam/result
+import gleam/set.{type Set}
+
+/// Residual capacity in each direction. Both directions of a conduit share
+/// a single signed current, so an opposite flow first cancels the old one.
+pub type Circuit =
+  Dict(Int, Dict(Int, Int))
+
+const supply = -1
+
+fn exits(net: Circuit, id: Int) -> Dict(Int, Int) {
+  dict.get(net, id) |> result.unwrap(dict.new())
+}
+
+/// Capacity still available in this direction, including any cancellable flow.
+pub fn capacity(net: Circuit, a: Int, b: Int) -> Int {
+  dict.get(exits(net, a), b) |> result.unwrap(0)
+}
+
+fn put(net: Circuit, a: Int, b: Int, amount: Int) -> Circuit {
+  dict.insert(net, a, dict.insert(exits(net, a), b, amount))
+}
+
+/// Add a generator to the turn's common source.
+pub fn generate(net: Circuit, id: Int, output: Int) -> Circuit {
+  put(net, supply, id, output)
+}
+
+/// Connect a pair of nodes. A boundary line can terminate at a rival but
+/// cannot draw from their network.
+pub fn link(net: Circuit, a: Int, b: Int, rating: Int, two_way: Bool) -> Circuit {
+  let net = put(net, a, b, rating)
+  case two_way {
+    True -> put(net, b, a, rating)
+    False -> net
+  }
+}
+
+/// Output that has not been consumed in the current turn.
+pub fn remaining(net: Circuit) -> Int {
+  exits(net, supply) |> dict.values |> int.sum
+}
+
+/// One reachability pass finds every possible one-unit load, including
+/// routes that would redirect supply through a parallel branch.
+pub fn reachable(net: Circuit) -> Set(Int) {
+  visit(net, set.new(), supply)
+}
+
+fn visit(net: Circuit, seen: Set(Int), here: Int) -> Set(Int) {
+  use reached, id, capacity <- dict.fold(
+    exits(net, here),
+    set.insert(seen, here),
+  )
+  case capacity > 0 && !set.contains(reached, id) {
+    True -> visit(net, reached, id)
+    False -> reached
+  }
+}
+
+// Breadth-first augmenting paths keep local draws local where possible.
+// Reverse residual arcs let later builds reroute earlier work through loops.
+fn path(
+  net: Circuit,
+  targets: List(Int),
+  queue: List(List(Int)),
+  seen: Set(Int),
+) -> List(Int) {
+  case queue {
+    [] -> []
+    [[here, ..] as route, ..rest] ->
+      case list.contains(targets, here) {
+        True -> route
+        False -> {
+          let next =
+            dict.to_list(exits(net, here))
+            |> list.filter_map(fn(pair) {
+              let #(id, cap) = pair
+              case cap > 0 && !set.contains(seen, id) {
+                True -> Ok(id)
+                False -> Error(Nil)
+              }
+            })
+          let routes = list.map(next, fn(id) { [id, ..route] })
+          path(
+            net,
+            targets,
+            list.append(rest, routes),
+            list.fold(next, seen, set.insert),
+          )
+        }
+      }
+    [[], ..rest] -> path(net, targets, rest, seen)
+  }
+}
+
+fn send(net: Circuit, route: List(Int), limit: Int) -> #(Circuit, Int) {
+  case route {
+    [b, a, ..tail] -> {
+      let forward = capacity(net, a, b)
+      let #(net, sent) = send(net, [a, ..tail], int.min(limit, forward))
+      let updated =
+        net
+        |> put(a, b, forward - sent)
+        |> put(b, a, capacity(net, b, a) + sent)
+      #(updated, sent)
+    }
+    _ -> #(net, limit)
+  }
+}
+
+/// Deliver up to the requested amount to one site or either end of a line.
+/// Callers keep the original circuit if the whole cost could not be paid.
+pub fn draw(net: Circuit, targets: List(Int), demand: Int) -> #(Circuit, Int) {
+  case demand <= 0 {
+    True -> #(net, 0)
+    False ->
+      case path(net, targets, [[supply]], set.from_list([supply])) {
+        [] -> #(net, 0)
+        route -> {
+          let #(net, amount) = send(net, route, demand)
+          let #(net, rest) = draw(net, targets, demand - amount)
+          #(net, amount + rest)
+        }
+      }
+  }
+}
+
+/// Maximum work that can be delivered here without committing a build.
+pub fn available(net: Circuit, id: Int) -> Int {
+  draw(net, [id], remaining(net)).1
+}

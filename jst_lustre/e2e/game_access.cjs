@@ -1035,55 +1035,113 @@ async function dashboardNavigation(admin) {
   console.log("PASS Phos and Debug navigation, filters, trace history and top-level Home");
 }
 
-// Grid is a local match. Neither the move nor a trip to Games needs a room.
+// Both inputs resolve positions against the responsive field, never screen pixels.
 async function gridGame(browser) {
-  const page = await browser.newPage({ baseURL, viewport: { width: 360, height: 800 } });
-  page.setDefaultTimeout(7500);
-  const cell = square => page.getByRole("button", { name: new RegExp("^" + square + " ") });
-  const end = button(page, "End turn");
   const path = "/games/grid";
-  await page.goto(path);
-  await visible(page, "Teal’s turn");
-  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  await page.reload();
-  await cell("D4").press("Space");
-  await visible(page, "Choose a highlighted node to feed D4.");
-  assert.ok(await end.isDisabled());
-  await cell("C3").press("Enter");
-  await visible(page, "C3 → D4 · 2 supply");
-  await button(page, "Undo").click();
-  await page.getByRole("button", { name: "D4 · Place node" }).waitFor();
-  assert.ok(await cell("D4").isEnabled());
-  await cell("C3").click();
-  await cell("D4").click();
-  await end.click();
-  await visible(page, "Pink’s turn");
-  assert.match(await cell("D4").getAttribute("aria-label"), /Teal node · 2 supply/);
+  for (const mobile of [true, false]) {
+    const viewport = mobile ? { width: 390, height: 844 } : { width: 1280, height: 800 };
+    const page = await browser.newPage({ baseURL, viewport, isMobile: mobile, hasTouch: mobile });
+    page.setDefaultTimeout(7500);
+    const tray = button(page, "Drag a node onto the field");
+    const end = button(page, "End turn");
+    const junction = page.getByRole("button", { name: /^Teal junction 3/ });
+    await page.goto(path);
+    await visible(page, "Teal’s turn");
+    await page.reload();
+    await tray.waitFor();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    const box = await page.locator("#grid-field").boundingBox();
+    const tool = await tray.boundingBox();
+    const home = page.getByRole("button", { name: /^Teal core 1/ });
+    assert.ok(mobile ? tool.y >= box.y + box.height : tool.x + tool.width <= box.x);
+    async function pull(source, dest) {
+      const area = await source.boundingBox();
+      const start = { x: area.x + area.width / 2, y: area.y + area.height / 2 };
+      if (mobile) {
+        const session = await page.context().newCDPSession(page);
+        const touch = (type, point) => session.send("Input.dispatchTouchEvent", { type, touchPoints: point ? [point] : [] });
+        await touch("touchStart", start);
+        await touch("touchMove", dest);
+        await page.locator(".grid-ghost").waitFor();
+        await touch("touchEnd");
+        await session.detach();
+      } else {
+        await page.mouse.move(start.x, start.y);
+        await page.mouse.down();
+        await page.mouse.move(dest.x, dest.y, { steps: 6 });
+        await page.locator(".grid-ghost").waitFor();
+        await page.mouse.up();
+      }
+    }
+    const dest = { x: box.x + box.width * 0.294, y: box.y + box.height * 0.433 };
+    await pull(tray, dest);
 
-  await page.setViewportSize({ width: 1280, height: 800 });
-  const requests = [];
-  page.on("request", r => requests.push(r.url()));
-  await page.getByRole("link", { name: "‹ Games" }).click();
-  await page.getByRole("link", { name: /Play Grid/ }).press("Enter");
-  await visible(page, "Pink’s turn");
-  await page.goBack();
-  await page.waitForURL(baseURL + "/games");
-  await page.goForward();
-  await visible(page, "Pink’s turn");
-  assert.deepEqual(requests, []);
-  await page.locator("nav button").first().click();
-  await login(page, "johan-st");
-  assert.equal(page.url(), baseURL + path);
-  await visible(page, "Pink’s turn");
-  await cell("G3").click();
-  await cell("F4").click();
-  await end.click();
-  await visible(page, "Turn 3");
-  await button(page, "Restart game").click();
-  await button(page, "Restart").press("Enter");
-  await visible(page, "Turn 1");
-  await page.close();
-  console.log("PASS Grid guest play, keyboard, history, sign-in and restart");
+    await junction.waitFor();
+    const node = await junction.boundingBox();
+    assert.ok(Math.abs(node.x + node.width / 2 - dest.x) < 2);
+    assert.ok(Math.abs(node.y + node.height / 2 - dest.y) < 2);
+    assert.ok(await tray.isDisabled());
+    await button(page, "Undo").click();
+    await junction.waitFor({ state: "detached" });
+    await pull(home, { x: box.x + box.width * 0.75, y: box.y + box.height / 2 });
+    await page.getByRole("button", { name: /Conduit 1–3 · capacity 0 · building 1\/2/ }).waitFor();
+    const clamped = await junction.boundingBox();
+    assert.ok(Math.abs(clamped.x + clamped.width / 2 - (box.x + box.width * 354 / 960)) < 2);
+    await button(page, "Undo").click();
+    await junction.waitFor({ state: "detached" });
+    await tray.press("Enter");
+    await page.locator(".grid-ghost").waitFor();
+    await tray.press("ArrowDown");
+    await tray.press("Enter");
+    await junction.waitFor();
+
+    await end.click();
+    await visible(page, "Pink’s turn");
+    const requests = [];
+    page.on("request", r => requests.push(r.url()));
+    await page.getByRole("link", { name: "‹ Games" }).click();
+    await page.getByRole("link", { name: /Play Grid/ }).press("Enter");
+    await visible(page, "Pink’s turn");
+    await page.goBack();
+    await page.waitForURL(baseURL + "/games");
+    await page.goForward();
+    await visible(page, "Pink’s turn");
+    assert.deepEqual(requests, []);
+    if (!mobile) {
+      await page.locator("nav button").first().click();
+      await login(page, "johan-st");
+      assert.equal(page.url(), baseURL + path);
+      await visible(page, "Pink’s turn");
+    }
+    await end.click();
+    await visible(page, "Turn 3");
+    if (mobile) await junction.tap();
+    else await junction.click();
+    const upgrade = page.getByRole("checkbox", { name: /^Upgrade to 1/ });
+    await upgrade.check();
+    await page.getByRole("button", { name: /^Teal junction 3 .*offline/ }).waitFor();
+    assert.ok(await tray.isDisabled());
+    await button(page, "Close selection").click();
+    await upgrade.waitFor({ state: "detached" });
+    await junction.press("Enter");
+    await upgrade.waitFor();
+    assert.ok(await upgrade.isChecked());
+    await end.click();
+    await visible(page, "Turn 4");
+    await end.click();
+    await visible(page, "2 / 2");
+    const generator = await page.getByRole("button", { name: /^Teal generator 3 · 1/ }).boundingBox();
+    await pull(home, { x: generator.x + generator.width / 2, y: generator.y + generator.height / 2 });
+    await page.getByRole("button", { name: /Conduit 1–3 · capacity 1 · building 1\/1/ }).waitFor();
+    await end.click();
+    await page.getByRole("button", { name: /Conduit 1–3 · capacity 2/ }).waitFor();
+
+    await button(page, "Restart game").click();
+    await button(page, "Restart").press("Enter");
+    await visible(page, "Turn 1");
+    await page.close();
+  }
+  console.log("PASS Grid clamped placement, touch, mouse, keyboard, history, sign-in, offline upgrade, retrace and restart");
 }
 
 async function run(browser) {

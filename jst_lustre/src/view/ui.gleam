@@ -1373,6 +1373,20 @@ pub fn modal_backdrop(onclose: msg) -> Element(msg) {
   )
 }
 
+/// Close a selection or dialog with a labeled, keyboard-accessible target.
+pub fn close_button(label: String, onclose: msg) -> Element(msg) {
+  html.button(
+    [
+      attr.class("shrink-0 min-w-11 min-h-11 text-zinc-400 hover:text-zinc-200 transition-colors text-2xl"),
+      attr.type_("button"),
+      event.on_click(onclose),
+      attr.attribute("aria-label", label),
+      attr.title(label),
+    ],
+    [html.text("×")],
+  )
+}
+
 pub fn modal(
   title: String,
   content: List(Element(msg)),
@@ -1400,17 +1414,7 @@ pub fn modal(
               html.h2([attr.class("text-xl font-semibold text-zinc-100 min-w-0 [overflow-wrap:anywhere]")], [
                 html.text(title),
               ]),
-              html.button(
-                [
-                  attr.class(
-                    "text-zinc-400 hover:text-zinc-200 transition-colors text-2xl",
-                  ),
-                  attr.type_("button"),
-                  event.on_click(onclose),
-                  attr.attribute("aria-label", "Close modal"),
-                ],
-                [html.text("×")],
-              ),
+              close_button("Close modal", onclose),
             ],
           ),
           // Content
@@ -1811,15 +1815,57 @@ pub fn game_card(game: GameCard(msg)) -> Element(msg) {
   ])
 }
 
-/// A square board target with a native keyboard action and a named position.
-/// The game supplies its piece, legal moves and selection.
+/// A pointer tool with an equivalent keyboard action. Limit touch capture
+/// to the handle so scrolling still works on the rest of the page.
+pub fn board_tool(
+  label: String,
+  color: Color,
+  disabled: Bool,
+  selected: Bool,
+  action: msg,
+  handlers: List(attr.Attribute(msg)),
+  content: List(Element(msg)),
+) -> Element(msg) {
+  let state = case disabled {
+    True -> ButtonStateDisabled
+    False -> ButtonStateNormal
+  }
+  html.button(
+    [
+      attr.type_("button"),
+      attr.attribute("data-ui", "board-tool"),
+      attr.attribute("aria-label", label),
+      attr.attribute("aria-pressed", case selected {
+        True -> "true"
+        False -> "false"
+      }),
+      attr.disabled(disabled),
+      attr.title(label),
+      attr.class(
+        "flex w-full items-center justify-center gap-2 min-h-14 p-2 text-sm font-medium border-l-4 select-none touch-none enabled:cursor-grab enabled:active:cursor-grabbing focus-visible:outline-teal-300 aria-pressed:ring-1 aria-pressed:ring-inset aria-pressed:ring-current "
+        <> button_colors(color, state),
+      ),
+      mouse.keyboard_click(action),
+      ..handlers
+    ],
+    content,
+  )
+}
+
+/// A board target with a native keyboard action. A draggable target supplies
+/// its own tap and pointer handlers so releasing a drag cannot also click it.
 pub fn board_cell(
   label: String,
   selected: Bool,
   disabled: Bool,
   action: msg,
+  drag: List(attr.Attribute(msg)),
   piece: Element(msg),
 ) -> Element(msg) {
+  let #(gesture, handlers) = case drag {
+    [] -> #("touch-manipulation enabled:cursor-pointer", [event.on_click(action)])
+    _ -> #("touch-none enabled:cursor-grab enabled:active:cursor-grabbing", [mouse.keyboard_click(action), ..drag])
+  }
   html.button(
     [
       attr.type_("button"),
@@ -1832,9 +1878,9 @@ pub fn board_cell(
       attr.title(label),
       attr.disabled(disabled),
       attr.class(
-        "relative grid w-full aspect-square min-w-0 place-items-center touch-manipulation enabled:cursor-pointer disabled:cursor-default enabled:hover:bg-zinc-500/20 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-teal-300 aria-pressed:bg-zinc-500/20 aria-pressed:ring-2 aria-pressed:ring-inset aria-pressed:ring-zinc-200",
+        "relative grid w-full aspect-square min-w-0 rounded-full place-items-center disabled:cursor-default enabled:hover:bg-zinc-500/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-300 aria-pressed:ring-2 aria-pressed:ring-orange-300 " <> gesture,
       ),
-      event.on_click(action),
+      ..handlers
     ],
     [piece],
   )

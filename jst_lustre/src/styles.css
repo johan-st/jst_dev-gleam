@@ -56,29 +56,55 @@ select[data-ui="select"]:disabled { @apply cursor-not-allowed text-zinc-400; }
 }
 .game-rules summary { @apply cursor-pointer text-zinc-300 text-base hover:text-pink-400 transition-colors; }
 
-/* Grid. Each conduit and cell uses the same coordinate system. */
-.grid-frame {
-  container-type: inline-size;
-  padding: 5% 2% 2% 5%;
-  @apply bg-zinc-950/40 border border-zinc-700 select-none;
+/* Grid positions are percentages of a continuous 960 × 720 field. */
+.grid-page { max-width: 1240px; }
+.grid-bench {
+  display: grid;
+  grid-template-columns: 80px minmax(0, 1fr);
+  grid-template-areas: "tray field";
+  align-items: center;
+  gap: .75rem;
 }
+.grid-dock { grid-area: tray; }
 .grid-field {
-  background-image:
-    linear-gradient(to right, transparent calc(50% - .5px), theme(colors.zinc.800) 0 calc(50% + .5px), transparent 0),
-    linear-gradient(to bottom, transparent calc(50% - .5px), theme(colors.zinc.800) 0 calc(50% + .5px), transparent 0);
-  background-size: calc(100% / 9) calc(100% / 7);
+  grid-area: field;
+  container-type: inline-size;
+  background:
+    radial-gradient(ellipse at 9% 50%, rgb(13 148 136 / .12), transparent 49%),
+    radial-gradient(ellipse at 91% 50%, rgb(219 39 119 / .1), transparent 49%);
+  @apply relative aspect-[4/3] bg-zinc-950/60 ring-1 ring-zinc-700 select-none;
 }
-.grid-axis {
-  @apply absolute w-full text-center font-mono text-zinc-400;
-  font-size: max(10px, 2.2cqw);
-  line-height: 4cqw;
+.grid-pin {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 10.5%;
 }
-.grid-axis.right-full { width: 4cqw; }
-.game-mini .grid-frame { padding: 0; border: 0; }
+.grid-pin-line { width: 6%; min-width: 24px; }
+.grid-ghost { width: 10.5%; pointer-events: none; }
+.grid-marker { position: absolute; transform: translate(-50%, -50%); }
+.grid-flow { stroke-dasharray: 9 23; }
 @media (prefers-reduced-motion: no-preference) {
-  .grid-pulse { animation: grid-flow 1.8s linear infinite; }
+  .grid-flow { animation: grid-flow 1s linear infinite; }
 }
-@keyframes grid-flow { to { stroke-dashoffset: -100; } }
+@keyframes grid-flow { to { stroke-dashoffset: -32; } }
+@media (min-width: 821px) and (pointer: fine) {
+  [data-ui="board-tool"] { flex-direction: column; padding-block: 1rem; }
+}
+@media (max-width: 820px), (pointer: coarse) {
+  .grid-bench {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "field" "tray";
+  }
+}
+@media (max-width: 820px) {
+  .grid-page { max-width: 680px; }
+  /* Keep the field still when drag hints replace a taller inspector on a
+     scrolled phone. Otherwise the page can shrink under the pointer. */
+  .grid-actions { min-height: 22rem; }
+}
+@media (max-width: 360px) {
+  .grid-actions { min-height: 25rem; }
+}
 
 /* Hnefatafl */
 /* The catalog thumbnail and the interactive board share the same grid. */
