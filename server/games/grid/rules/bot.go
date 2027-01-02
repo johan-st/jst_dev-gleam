@@ -1,95 +1,100 @@
 package rules
 
-// Bot orders use the same Apply path as a player's. It can only use the
-// visible board. The seed varies the approach lane and reaction interval.
+// Bot uses the same orders and visible resources as a human. It protects
+// its core, then builds independent firing positions to overpower a shield.
 func (s *State) Bot(side, seed int) (Command, bool) {
-	if s.Winner != Playing || s.Tick < 15 || (s.Tick-15)%(115+seed%33) != 0 || s.Offline[side] > s.Tick || s.Pulses[side].Hit > s.Tick {
+	if s.Winner != Playing || s.Tick < 15 || (s.Tick-15)%(83+seed%35) != 0 || s.Offline[side] > s.Tick {
 		return Command{}, false
-	}
-	snap := s.Snapshot()
-	target := -1
-	for i, v := range s.Nodes {
-		if v.Side != side && !s.pending(v.ID) && snap.Reach[i] >= snap.Defense[i]+100 {
-			target = v.ID
-			break
-		}
-	}
-	if target >= 0 {
-		return Command{Action: "overload", From: side, To: target}, true
 	}
 	home, enemy := s.node(side), s.node(1-side)
-	build := func(a, b int) (Command, bool) { return Command{Action: "build", From: a, To: b}, true }
-	var front *Node
-	busy := false
-	for _, l := range s.Lines {
-		if l.Left > 0 && s.node(l.From).Side == side {
-			busy = true
-		}
-	}
-	for i, v := range s.Nodes {
-		if v.Side != side || v.ID < 2 || s.pending(v.ID) || snap.Available[i] == 0 {
+	dir := 1 - 2*side
+	nets := s.networks(100)
+	guard := false
+	guns := 0
+	pending := false
+	var base, front, reinforce *Node
+	for i := range s.Nodes {
+		n := &s.Nodes[i]
+		if n.Side != side || n.ID < 2 {
 			continue
 		}
-		if s.line(side, v.ID) != nil && (front == nil || dist2(v, *enemy) < dist2(*front, *enemy)) {
-			front = &s.Nodes[i]
-		}
-	}
-	if busy {
-		return Command{}, false
-	}
-	if home.Level == 1 && snap.Connected[side] > 0 {
-		return Command{Action: "upgrade", From: side}, true
-	}
-	// Establish a near junction and a forward junction. If the opponent
-	// occupies the intended spot, try the next lane instead of stalling.
-	if front == nil || dist2(*front, *enemy) > 450*450 {
-		for i := range 8 {
-			distance := 440
-			if front == nil {
-				distance = 168
-			}
-			distance += (i / 4) * 75
-			x := home.X + (1-2*side)*distance
-			y := []int{210, 510, 342, 625}[(i+seed)%4]
-			clear := true
-			for _, v := range s.Nodes {
-				if dist2(v, Node{X: x, Y: y}) < 108*108 {
-					clear = false
-					break
-				}
-			}
-			if clear {
-				return Command{Action: "build", From: side, To: -1, X: x, Y: y}, true
-			}
-		}
-	}
-	if front == nil {
-		return Command{}, false
-	}
-	trunk := s.line(side, front.ID)
-	if trunk.Off {
-		return Command{Action: "switch", From: side, To: front.ID}, true
-	}
-	if trunk.Rating < 4 {
-		return build(side, front.ID)
-	}
-	// Cut an exposed nearby enemy junction before committing to the core.
-	for _, n := range s.Nodes {
-		if n.Side == side || n.ID < 2 || s.pending(n.ID) || dist2(n, *front) > 220*220 {
+		path := s.line(side, n.ID)
+		if path == nil {
 			continue
 		}
-		if l := s.line(front.ID, n.ID); l == nil || l.Rating < 4 {
-			return build(front.ID, n.ID)
+		if path.Rating > 0 && path.Left == 0 && path.Rating < 8 {
+			// Widen a crossed or starved feed before ordering more equipment.
+			check := nets[side]
+			if check.draw(n.ID, 100) == 0 && nets[side].source[side] > 0 {
+				return Command{Action: "build", From: side, To: n.ID}, true
+			}
+		}
+		if path.Left > 0 || n.Build > 0 {
+			pending = true
+			continue
+		}
+		if n.Device == Shield {
+			guard = true
+			continue
+		}
+		if n.Device == Shooter {
+			guns++
+			if path.Rating < 2 {
+				reinforce = n
+			}
+		} else if dist2(*n, *home) <= ShieldRange*ShieldRange {
+			base = n
+		} else {
+			front = n
 		}
 	}
-	if home.Level == 2 && snap.Connected[side] >= 2 {
-		return Command{Action: "upgrade", From: side}, true
+	order := func(op string, from int) (Command, bool) { return Command{Action: op, From: from}, true }
+	if base != nil && !guard {
+		return order(Shield, base.ID)
 	}
-	if l := s.line(front.ID, enemy.ID); l == nil || l.Rating < 8 {
-		return build(front.ID, enemy.ID)
+	if front != nil {
+		return order(Shooter, front.ID)
 	}
-	if trunk.Rating < 8 {
-		return build(side, front.ID)
+	if pending {
+		return Command{}, false
+	}
+	if home.Level == 1 && guard {
+		return order("upgrade", side)
+	}
+	if reinforce != nil {
+		return Command{Action: "build", From: side, To: reinforce.ID}, true
+	}
+	if home.Level == 2 && guns >= 2 && s.Snapshot().Connected[side] >= 2 {
+		return order("upgrade", side)
+	}
+	// Spread the firing line around the opponent, without merging occupied points.
+	offsets := []int{0, -125, 125, -222, 222, -65, 65}
+	for i := 0; i < 21; i++ {
+		var x, y int
+		if !guard && i < 6 {
+			x = home.X + dir*125
+			y = home.Y + []int{-120, 120, 0}[(i+seed)%3]
+			if i >= 3 {
+				x = home.X - dir*15
+				y = home.Y + []int{-170, 170, 135}[(i+seed)%3]
+			}
+		} else {
+			x = enemy.X - dir*[]int{231, 128, 285}[i/7]
+			y = enemy.Y + offsets[(i+seed)%len(offsets)]
+			if dist2(*enemy, Node{X: x, Y: y}) > ShooterRange*ShooterRange {
+				continue
+			}
+		}
+		clear := true
+		for _, v := range s.Nodes {
+			if dist2(v, Node{X: x, Y: y}) < 108*108 {
+				clear = false
+				break
+			}
+		}
+		if clear {
+			return Command{Action: "build", From: side, To: -1, X: x, Y: y}, true
+		}
 	}
 	return Command{}, false
 }

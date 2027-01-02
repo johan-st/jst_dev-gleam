@@ -2,7 +2,7 @@
 //// and status messages are updated locally during a live match.
 
 import games/grid
-import gleam/dict.{type Dict}
+import gleam/dict
 import gleam/dynamic/decode
 import gleam/int
 import gleam/json
@@ -44,17 +44,13 @@ pub type Frame {
     round: Int,
     last: Int,
     offline: List(Int),
-    hits: List(Int),
-    targets: List(Int),
     connected: Int,
-    reach: Dict(Int, Int),
     requested: Bool,
   )
 }
 
 pub type Msg {
   Action(grid.Msg)
-  Widen(Int, Int)
   Start(String)
   LocalGame
   Exit
@@ -90,20 +86,7 @@ pub fn init() -> Model {
   Model(
     Menu,
     grid.init(),
-    Frame(
-      0,
-      -1,
-      False,
-      False,
-      1,
-      0,
-      [0, 0],
-      [0, 0],
-      [-1, -1],
-      0,
-      dict.new(),
-      False,
-    ),
+    Frame(0, -1, False, False, 1, 0, [0, 0], 0, False),
     0,
     0,
     "",
@@ -129,6 +112,7 @@ pub fn enter(m: Model) -> #(Model, Effect(Msg)) {
 /// Retire the socket before clearing room data on navigation or sign-out.
 pub fn leave(m: Model, clear: Bool) -> #(Model, Effect(Msg)) {
   case m.phase {
+    Local if m.game.menu_open -> update(m, Action(grid.ToggleMenu))
     Local -> #(m, effect.none())
     _ -> #(
       Model(..init(), generation: m.generation + 1),
@@ -162,6 +146,17 @@ fn flag(items: List(Bool), role: Int) -> Bool {
   }
 }
 
+type Site {
+  Site(
+    node: grid.Node,
+    charge: Int,
+    device: String,
+    build: Int,
+    damage: Int,
+    ready_at: Int,
+  )
+}
+
 fn node_decoder() {
   use id <- decode.field("ID", decode.int)
   use side <- decode.field("Side", decode.int)
@@ -169,7 +164,18 @@ fn node_decoder() {
   use y <- decode.field("Y", decode.int)
   use level <- decode.field("Level", decode.int)
   use charge <- decode.field("Charge", decode.int)
-  decode.success(#(grid.Node(id, seat(side), grid.Point(x, y), level), charge))
+  use device <- decode.field("Device", decode.string)
+  use build <- decode.field("Build", decode.int)
+  use damage <- decode.field("Damage", decode.int)
+  use ready <- decode.field("ReadyAt", decode.int)
+  decode.success(Site(
+    grid.Node(id, seat(side), grid.Point(x, y), level),
+    charge,
+    device,
+    build,
+    damage,
+    ready,
+  ))
 }
 
 fn line_decoder() {
@@ -194,12 +200,6 @@ fn line_decoder() {
   ))
 }
 
-fn pulse_decoder() {
-  use hit <- decode.field("Hit", decode.int)
-  use to <- decode.field("To", decode.int)
-  decode.success(#(hit, to))
-}
-
 fn decoder(role: Int) {
   use tick <- decode.field("Tick", decode.int)
   use winner <- decode.field("Winner", decode.int)
@@ -211,16 +211,45 @@ fn decoder(role: Int) {
   use devices <- decode.field("Nodes", decode.list(node_decoder()))
   use wires <- decode.field("Lines", decode.list(line_decoder()))
   use offline <- decode.field("Offline", decode.list(decode.int))
-  use pulses <- decode.field("Pulses", decode.list(pulse_decoder()))
   use connected <- decode.field("Connected", decode.list(decode.int))
   use available <- decode.field("Available", decode.list(decode.int))
-  use defense <- decode.field("Defense", decode.list(decode.int))
-  use reach <- decode.field("Reach", decode.list(decode.int))
-  let side = seat(role)
-  let nodes = list.map(devices, fn(pair) { pair.0 })
+  let nodes = list.map(devices, fn(d) { d.node })
   let ids = list.map(nodes, fn(n) { n.id })
   let charges =
-    list.map(devices, fn(pair) { #({ pair.0 }.id, pair.1) }) |> dict.from_list
+    list.map(devices, fn(d) { #(d.node.id, d.charge) }) |> dict.from_list
+  let damage =
+    list.map(devices, fn(d) { #(d.node.id, d.damage) }) |> dict.from_list
+  let cooling =
+    list.filter_map(devices, fn(d) {
+      case d.ready_at > tick {
+        True -> Ok(#(d.node.id, { d.ready_at - tick + 9 } / 10))
+        False -> Error(Nil)
+      }
+    })
+    |> dict.from_list
+  let installed =
+    list.filter_map(devices, fn(d) {
+      case d.device {
+        "shooter" -> Ok(#(d.node.id, grid.Shooter))
+        "shield" -> Ok(#(d.node.id, grid.Shield))
+        _ -> Error(Nil)
+      }
+    })
+    |> dict.from_list
+  let installations =
+    list.filter_map(devices, fn(d) {
+      case dict.get(installed, d.node.id) {
+        Ok(kind) if d.build > 0 ->
+          Ok(grid.Project(
+            d.node.id,
+            d.node.id,
+            grid.device_cost(kind),
+            d.build,
+            False,
+          ))
+        _ -> Error(Nil)
+      }
+    })
   // The shared field resolves crossings oldest first from a newest-first list.
   let links = list.map(wires, fn(w) { w.0 }) |> list.reverse
   let paused =
@@ -249,26 +278,17 @@ fn decoder(role: Int) {
     grid.Board(
       dict.from_list(list.zip(ids, nodes)),
       links,
-      projects,
+      list.append(projects, installations),
       paused,
       down,
       charges,
+      installed,
+      damage,
+      cooling,
     )
-  let values =
-    list.map2(nodes, list.zip(available, defense), fn(n, score) {
-      #(n.id, case n.owner == side {
-        True -> score.0
-        False -> score.1
-      })
-    })
-    |> dict.from_list
-  let hits = list.map(pulses, fn(p) { p.0 })
+  let values = dict.from_list(list.zip(ids, available))
   let locked =
-    !ready
-    || winner != -1
-    || role == 2
-    || value(offline, role) > tick
-    || value(hits, role) > tick
+    !ready || winner != -1 || role == 2 || value(offline, role) > tick
   let data = grid.Telemetry(values, flows, locked)
   let frame =
     Frame(
@@ -279,10 +299,7 @@ fn decoder(role: Int) {
       round,
       value(last, role),
       offline,
-      hits,
-      list.map(pulses, fn(p) { p.1 }),
       value(connected, role),
-      dict.from_list(list.zip(ids, reach)),
       flag(requested, role),
     )
   decode.success(#(frame, board, data))
@@ -353,7 +370,19 @@ fn act(m: Model, msg: grid.Msg) {
     grid.CheckUpgrade(True), grid.Focus(id) ->
       request(m, "upgrade", id, 0, 0, 0)
     grid.ToggleLine(a, b), _ -> request(m, "switch", a, b, 0, 0)
-    grid.Overload, grid.Focus(id) -> request(m, "overload", m.role, id, 0, 0)
+    grid.Install(kind), grid.Focus(id) ->
+      request(
+        m,
+        case kind {
+          grid.Shooter -> "shooter"
+          grid.Shield -> "shield"
+        },
+        id,
+        0,
+        0,
+        0,
+      )
+    grid.Upgrade, grid.Wire(a, b) -> build(m, grid.redraw(g, a, b))
     grid.EndTurn, _ | grid.Undo, _ | grid.Restart, _ | grid.Upgrade, _ -> #(
       m,
       effect.none(),
@@ -455,7 +484,6 @@ pub fn update(m: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         Live -> act(m, action)
         _ -> #(m, effect.none())
       }
-    Widen(a, b) -> build(m, grid.redraw(m.game, a, b))
     PlayAgain -> request(m, "rematch", m.role, 0, 0, 0)
     Resign ->
       request(

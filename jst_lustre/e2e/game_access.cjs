@@ -1075,7 +1075,9 @@ async function gridGame(browser) {
         await page.mouse.up();
       }
     }
-    const at = (x, y) => ({ x: box.x + box.width * x / 960, y: box.y + box.height * y / 720 });
+    const at = (x, y) => mobile
+      ? { x: box.x + box.width * y / 720, y: box.y + box.height * (1 - x / 960) }
+      : { x: box.x + box.width * x / 960, y: box.y + box.height * y / 720 };
     const display = text => page.getByText(text, { exact: true }).waitFor();
     await display("4 / 4");
     const dest = at(278, 360);
@@ -1084,7 +1086,7 @@ async function gridGame(browser) {
     const node = await junction.boundingBox();
     assert.ok(Math.abs(node.x + node.width / 2 - dest.x) < 2);
     assert.ok(Math.abs(node.y + node.height / 2 - dest.y) < 2);
-    await page.getByText(/^1\.3\d \/ 4$/).waitFor();
+    await visible(page, "assigned this turn.");
     await button(page, "Undo").click();
     await junction.waitFor({ state: "detached" });
     await pull(home, at(636, 150));
@@ -1092,7 +1094,7 @@ async function gridGame(browser) {
     const placed = await junction.boundingBox();
     assert.ok(Math.abs(placed.x + placed.width / 2 - at(636, 150).x) < 2);
     assert.ok(await tray.isEnabled());
-    await display("0 / 4");
+    await visible(page, "4 assigned this turn.");
     await pull(home, at(636, 560));
     const other = page.getByRole("button", { name: /^Teal junction 4/ });
     await other.waitFor();
@@ -1104,7 +1106,8 @@ async function gridGame(browser) {
     await end.click();
     await display("Turn 2");
     const rival = page.getByRole("button", { name: /^Pink core 2/ });
-    await pull(rival, at(298, 141));
+    // The local view turns around for the other seat.
+    await pull(rival, at(960 - 298, 720 - 141));
     await page.getByRole("button", { name: /^Pink junction 4/ }).waitFor();
     for (const n of [3, 4, 5]) {
       await end.click();
@@ -1114,21 +1117,19 @@ async function gridGame(browser) {
     const crossing = page.getByRole("button", { name: /^Crossing 1 · 1 energy cancelled/ });
     await crossing.click();
     await button(page, "Switch off").click();
-    await display("4 / 4");
+    await visible(page, "Crossing inactive.");
     await button(page, "Undo").click();
     await display("3 / 4");
-    for (const name of ["Conduits", "Flow", "Available"]) {
-      await button(page, name).press("Enter");
-      await page.getByRole("button", { name, exact: true, pressed: true }).waitFor();
-    }
+    for (const name of ["Conduits", "Flow", "Available"]) assert.equal(await button(page, name).count(), 0);
+    await button(page, "Match menu").click();
     await button(page, "Restart game").click();
     await button(page, "Restart").press("Enter");
     await display("Turn 1");
 
     if (mobile) await rival.tap();
     else await rival.click();
-    await visible(page, "Need 5 to capture. 5 short.");
-    await button(page, "Close selection").click();
+    await visible(page, "Pink core · 100 HP");
+    await rival.press("Enter");
     await tray.press("Enter");
     await page.locator(".grid-ghost").waitFor();
     await tray.press("ArrowDown");
@@ -1139,7 +1140,14 @@ async function gridGame(browser) {
     await visible(page, "Pink’s turn");
     const requests = [];
     page.on("request", r => requests.push(r.url()));
+    await button(page, "Match menu").click();
     await page.getByRole("link", { name: "‹ Games" }).click();
+    if (!mobile) {
+      await page.locator("nav button").first().click();
+      await login(page, "johan-st");
+      assert.equal(page.url(), baseURL + "/games");
+      requests.length = 0;
+    }
     await page.getByRole("link", { name: /Play Grid/ }).press("Enter");
     await visible(page, "Pink’s turn");
     await page.goBack();
@@ -1147,18 +1155,13 @@ async function gridGame(browser) {
     await page.goForward();
     await visible(page, "Pink’s turn");
     assert.deepEqual(requests, []);
-    if (!mobile) {
-      await page.locator("nav button").first().click();
-      await login(page, "johan-st");
-      assert.equal(page.url(), baseURL + path);
-      await visible(page, "Pink’s turn");
-    }
+    assert.equal(await button(page, "Close menu").count(), 0);
     await end.click();
     await visible(page, "Turn 3");
-    await display("Stored · +1 at end");
+    await display("4 / 4");
     await end.click();
     await visible(page, "Turn 4");
-    await page.getByRole("button", { name: /^Teal junction 3 · 2 defense · 1 of 2 stored/ }).waitFor();
+    await page.getByRole("button", { name: /^Teal junction 3 · 2 available here · 1 of 2 stored/ }).waitFor();
     await end.click();
     await visible(page, "Turn 5");
     assert.equal(await junction.locator('circle[pathLength="200"]').count(), 1);
@@ -1166,13 +1169,19 @@ async function gridGame(browser) {
     else await junction.click();
     const upgrade = page.getByRole("checkbox", { name: /^Upgrade to 8/ });
     assert.equal(await upgrade.count(), 0);
-    await pull(home, at(846, 360));
-    await visible(page, "Start attacks at a powered junction.");
+    await button(page, "Shooter 3").click();
+    await page.getByRole("button", { name: /^Teal shooter 3/ }).waitFor();
+    await button(page, "Undo").click();
+    await junction.waitFor();
+    const enemy = await rival.boundingBox();
+    await pull(home, { x: enemy.x + enemy.width / 2, y: enemy.y + enemy.height / 2 });
+    await page.locator(".grid-ghost").waitFor({ state: "detached" });
+    await visible(page, "Conduits only connect your nodes.");
     if (mobile) await home.tap();
     else await home.click();
     await upgrade.check();
     await page.getByRole("button", { name: /^Teal core 1 · offline/ }).waitFor();
-    await display("0 this turn");
+    await visible(page, "Core offline");
     assert.ok(await tray.isDisabled());
     await button(page, "Close selection").click();
     await upgrade.waitFor({ state: "detached" });
@@ -1181,7 +1190,7 @@ async function gridGame(browser) {
     assert.ok(await upgrade.isChecked());
     await end.click();
     await visible(page, "Turn 6");
-    await page.getByRole("button", { name: /^Teal junction 3 · 1 defense · 1 of 2 stored/ }).waitFor();
+    await page.getByRole("button", { name: /^Teal junction 3 · 0 available here · 1 of 2 stored/ }).waitFor();
     await end.click();
     await display("8 / 8");
     const target = await page.getByRole("button", { name: /^Teal junction 3 · 2 available here · 1 of 2 stored/ }).boundingBox();
@@ -1192,21 +1201,19 @@ async function gridGame(browser) {
     await end.click();
     await display("8 / 8");
     await pull(junction, at(620, 150));
-    await button(page, "Flow").click();
     await page.getByRole("button", { name: /Conduit 1–3 .*flow 2\/2/ }).waitFor();
-    await display("2/2");
-    await display("6 / 8");
-    await display("Stored · 2 used");
+    await visible(page, "4 assigned this turn.");
     assert.equal(await junction.locator('circle[pathLength="200"]').count(), 0);
     await button(page, "Undo").click();
     await page.getByRole("button", { name: /^Teal junction 3 · 4 available here · 2 of 2 stored/ }).waitFor();
 
+    await button(page, "Match menu").click();
     await button(page, "Restart game").click();
     await button(page, "Restart").press("Enter");
     await visible(page, "Turn 1");
     await page.close();
   }
-  console.log("PASS Grid capacitors, shared builds, unrestricted range, crossings, blackout, core upgrade, junction attacks, Flow, retrace, touch, mouse, keyboard, history, sign-in and restart");
+  console.log("PASS Grid capacitors, shared builds, unrestricted range, crossings, blackout, core upgrade, shooter install, flow, retrace, touch, mouse, keyboard, history, sign-in and restart");
 }
 
 async function gridLive(browser) {
@@ -1221,37 +1228,64 @@ async function gridLive(browser) {
     const field = await page.locator("#grid-field").boundingBox();
     const core = page.getByRole("button", { name: /^Teal core 1/ });
     const teal = page.getByRole("button", { name: /^Teal junction/ }).first();
-    const pink = page.getByRole("button", { name: /^Pink junction/ }).first();
+    const pink = page.getByRole("button", { name: /^Pink (junction|shield)/ }).first();
     const area = await core.boundingBox();
     const session = await page.context().newCDPSession(page);
     const touch = (type, point) => session.send("Input.dispatchTouchEvent", { type, touchPoints: point ? [point] : [] });
     await touch("touchStart", { x: area.x + area.width / 2, y: area.y + area.height / 2 });
-    await touch("touchMove", { x: field.x + field.width * 0.3, y: field.y + field.height / 2 });
+    await touch("touchMove", { x: field.x + field.width * 0.25, y: field.y + field.height * (1 - 114 / 960) });
     await page.locator(".grid-ghost").waitFor();
     // Hold the gesture through a server snapshot.
-    await page.getByText(/^4:5\d$/).waitFor();
+    await page.getByText(/^9:5\d$/).waitFor();
     await touch("touchEnd");
     await session.detach();
     await teal.waitFor();
     await pink.waitFor();
+    const completed = page.getByRole("button", { name: /^Teal junction [0-9]+ · [0-9]/ }).first();
+    await completed.tap();
+    await button(page, "Shield 2").waitFor();
+    for (const [width, height] of [[844, 390], [568, 320], [320, 568], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      const landscape = width > height;
+      const arena = await page.locator("#grid-arena").boundingBox();
+      const bounds = await page.locator("#grid-field").boundingBox();
+      assert.equal(arena.width, width);
+      assert.equal(arena.height, height);
+      const n = await completed.boundingBox();
+      const x = landscape ? 114 / 960 : 0.25;
+      const y = landscape ? 0.25 : 1 - 114 / 960;
+      assert.ok(Math.abs(n.x + n.width / 2 - bounds.x - bounds.width * x) < 3);
+      assert.ok(Math.abs(n.y + n.height / 2 - bounds.y - bounds.height * y) < 3);
+      const left = await button(page, "Shooter 3").boundingBox();
+      const right = await button(page, "Shield 2").boundingBox();
+      const bottom = await button(page, "Connect").boundingBox();
+      assert.ok(left.x < right.x && left.y < bottom.y);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight && scrollY === 0));
+    }
+    await button(page, "Shield 2").tap();
+    const guard = page.getByRole("button", { name: /^Teal shield/ });
+    await guard.waitFor();
     await core.tap();
     await page.getByRole("checkbox", { name: /^Upgrade to 8/ }).tap();
     await visible(page, "Core offline");
     await page.reload();
     await visible(page, "You play Teal");
-    await teal.waitFor();
+    await guard.waitFor();
     await pink.waitFor();
+    await button(page, "Match menu").tap();
     await button(page, "Resign match").tap();
     await button(page, "Resign").tap();
     await visible(page, "Pink wins");
     await button(page, "Play again").tap();
+    await page.getByText("Pink wins", { exact: true }).waitFor({ state: "detached" });
     await visible(page, "You play Teal");
-    assert.equal(await teal.count(), 0);
+    assert.equal(await guard.count(), 0);
+    await button(page, "Match menu").tap();
     await button(page, "Resign match").tap();
     await button(page, "Resign").tap();
     await button(page, "Back to setup").tap();
     assert.deepEqual(errors, []);
-    console.log("PASS Grid live touch, computer, clock, upgrade, refresh and rematch");
+    console.log("PASS Grid full-screen rotation, radial menu, live touch, computer, clock, upgrade, refresh and rematch");
     await gridPrivate(browser, page);
   } finally {
     await page.close();
@@ -1280,22 +1314,25 @@ async function gridPrivate(browser, host) {
     const core = await guest.getByRole("button", { name: /^Pink core 2/ }).boundingBox();
     await guest.mouse.move(core.x + core.width / 2, core.y + core.height / 2);
     await guest.mouse.down();
-    await guest.mouse.move(field.x + field.width * 0.63, field.y + field.height / 2, { steps: 8 });
+    await guest.mouse.move(field.x + field.width * 0.37, field.y + field.height / 2, { steps: 8 });
     await guest.mouse.up();
     const pink = page => page.getByRole("button", { name: /^Pink junction/ }).first();
     await Promise.all([host, spectator, guest].map(page => pink(page).waitFor()));
     await guest.reload();
     await visible(guest, "You play Pink");
     await pink(guest).waitFor();
+    await button(host, "Match menu").click();
     await button(host, "Resign match").click();
     await button(host, "Resign").click();
     await Promise.all([host, spectator, guest].map(page => visible(page, "Pink wins")));
     await button(host, "Play again").click();
     await visible(host, "Waiting for the other player.");
     await button(guest, "Play again").click();
+    await host.getByText("Pink wins", { exact: true }).waitFor({ state: "detached" });
     await visible(host, "You play Teal");
     await visible(guest, "You play Pink");
     await visible(spectator, "Spectating");
+    await button(guest, "Match menu").click();
     await button(guest, "Resign match").click();
     await button(guest, "Resign").click();
     await visible(host, "Teal wins");

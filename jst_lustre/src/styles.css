@@ -56,20 +56,117 @@ select[data-ui="select"]:disabled { @apply cursor-not-allowed text-zinc-400; }
 }
 .game-rules summary { @apply cursor-pointer text-zinc-300 text-base hover:text-pink-400 transition-colors; }
 
+/* Shared board controls */
+.ui-radial {
+  position: relative;
+  width: 196px;
+  height: 196px;
+  border-radius: 50%;
+  isolation: isolate;
+  overflow: hidden;
+  @apply bg-zinc-950 text-zinc-100 ring-1 ring-zinc-500 shadow-2xl;
+}
+.ui-sector {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+.ui-sector > button { position: absolute; inset: 0; }
+.ui-sector > button:focus-visible { @apply bg-zinc-700 text-white underline; }
+.ui-sector:nth-child(1) { clip-path: polygon(0 0,49.5% 0,49.5% 50%,0 78%); }
+.ui-sector:nth-child(2) { clip-path: polygon(50.5% 0,100% 0,100% 78%,50.5% 50%); }
+.ui-sector:nth-child(3) { clip-path: polygon(0 79%,50% 50.5%,100% 79%,100% 100%,0 100%); }
+.ui-sector:nth-child(1) > button { width: 50%; height: 80%; padding: 0 0 10% 4%; }
+.ui-sector:nth-child(2) > button { left: 50%; width: 50%; height: 80%; padding: 0 4% 10% 0; }
+.ui-sector:nth-child(3) > button { top: 50%; height: 50%; padding-top: 12%; }
+.ui-radial[data-count="2"] .ui-sector:first-child { clip-path: inset(0 50.5% 0 0); }
+.ui-radial[data-count="2"] .ui-sector:nth-child(2) { clip-path: inset(0 0 0 50.5%); }
+.ui-radial[data-count="2"] .ui-sector:first-child > button { height: 100%; padding: 0 7% 0 0; }
+.ui-radial[data-count="2"] .ui-sector:nth-child(2) > button { height: 100%; padding: 0 0 0 7%; }
+.ui-hub {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%,-50%);
+  @apply rounded-full bg-zinc-900 ring-1 ring-zinc-500;
+}
+
 /* Grid positions are percentages of a continuous 960 × 720 field. */
 .grid-page { max-width: 1240px; }
-.grid-bench {
-  display: grid;
-  grid-template-columns: 80px minmax(0, 1fr);
-  grid-template-areas: ". layers" "tray field" ". legend";
-  align-items: center;
-  gap: .5rem .75rem;
+.grid-stage {
+  position: absolute;
+  inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
-.grid-layers { grid-area: layers; }
-.grid-legend { grid-area: legend; }
-.grid-dock { grid-area: tray; }
+.grid-arena {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  @apply bg-zinc-950/60;
+}
+.grid-score, .grid-console {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  gap: clamp(.5rem, 3vw, 2rem);
+  padding-inline: clamp(.5rem, 2vw, 2rem);
+}
+.grid-score { height: clamp(48px, 7dvh, 68px); }
+.grid-console { height: clamp(56px, 8dvh, 72px); padding-left: 0; }
+.grid-dock { width: 56px; flex-shrink: 0; }
+.grid-frame {
+  position: relative;
+  container-type: size;
+  overflow: clip;
+  flex: 1;
+  min-height: 0;
+}
+/* The world remains 960 x 720. Rotate only the presentation. */
+.grid-frame .grid-field {
+  --turn: 0deg;
+  --upright: calc(-1 * var(--turn));
+  container-type: size;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 100cqw;
+  height: 100cqh;
+  transform: translate(-50%, -50%) rotate(var(--turn));
+}
+.grid-frame .grid-field[data-seat="pink"] { --turn: 180deg; }
+@media (orientation: portrait) {
+  .grid-frame .grid-field { --turn: -90deg; width: 100cqh; height: 100cqw; }
+  .grid-frame .grid-field[data-seat="pink"] { --turn: 90deg; }
+}
+.grid-frame .grid-pin, .grid-frame .grid-marker, .grid-frame .grid-radial {
+  transform: translate(-50%, -50%) rotate(var(--upright));
+}
+.grid-frame .grid-pin:not(.grid-pin-line), .grid-frame .grid-ghost {
+  width: clamp(36px, min(10.5cqw,14cqh),96px);
+}
+.grid-frame .grid-pin-line {
+  width: clamp(26px,min(6cqw,8cqh),52px);
+}
+.grid-radial {
+  position: absolute;
+  z-index: 20;
+  transform: translate(-50%,-50%);
+  left: clamp(100px, var(--x), 100% - 100px);
+  top: clamp(100px, var(--y), 100% - 100px);
+}
+.grid-sheet {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  @apply bg-zinc-950/95;
+}
+
 .grid-field {
-  grid-area: field;
   container-type: inline-size;
   background:
     radial-gradient(ellipse at 9% 50%, rgb(13 148 136 / .12), transparent 49%),
@@ -92,20 +189,19 @@ select[data-ui="select"]:disabled { @apply cursor-not-allowed text-zinc-400; }
 @media (min-width: 821px) and (pointer: fine) {
   [data-ui="board-tool"] { flex-direction: column; padding-block: 1rem; }
 }
-@media (max-width: 820px), (pointer: coarse) {
-  .grid-bench {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: "layers" "field" "tray" "legend";
-  }
-}
 @media (max-width: 820px) {
   .grid-page { max-width: 680px; }
-  /* Keep the field still when drag hints replace a taller inspector on a
-     scrolled phone. Otherwise the page can shrink under the pointer. */
-  .grid-actions { min-height: 23rem; }
 }
-@media (max-width: 360px) {
-  .grid-actions { min-height: 25rem; }
+@media (orientation: landscape) {
+  .grid-frame { margin-left: 64px; }
+  .grid-dock { position: absolute; top: 50%; left: 4px; transform: translateY(-50%); }
+  .grid-console { padding-left: 1rem; }
+}
+@media (orientation: landscape) and (max-height: 450px) {
+  .grid-score, .grid-console { height: 44px; }
+}
+@media (max-height: 340px) {
+  .grid-sheet { font-size: .75rem; }
 }
 
 /* Hnefatafl */

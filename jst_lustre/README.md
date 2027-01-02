@@ -19,22 +19,45 @@ reconnects to your seat while the match continues.
 
 ### Real time
 
-Pull from your core to open ground. Retrace the conduit to double its
-capacity and drag from the finished junction to the enemy core. Tap the
-target to compare your reach with the required power. Deliver 5 in one
-overload to win. A charged junction can make up the difference between
-the starting core's 4 and the 5 you need.
+The board fills the viewport. The active side starts at the bottom in
+portrait and at the left in landscape. Rotation only changes the camera.
+The game keeps the same 960 × 720 coordinates, distances and clock.
+Spectators see Teal's perspective.
 
-- Both sides play continuously. Energy and conduit ratings are per 5 seconds.
-  Builds share power automatically. Spare current charges junctions up to 2.
-  The map shows what could be delivered to each node in a cycle. These
-  amounts share supply and cannot be added together.
-- Core upgrades require one more connected junction per level. Upgrading
-  stops generation and construction for 8 seconds. Junctions keep their
-  stored defense. Cores always defend with 4.
-- An overload commits your network for 5 seconds. The target and required
-  power are fixed at launch. Capturing a junction severs its old supply.
-  Simultaneous core hits and the 5-minute timeout are draws.
+Pull from the core or the **+** handle to build a junction. Connect
+friendly nodes by dragging one to another. Retrace a line to double its
+capacity. Tap a node or conduit for its radial menu. The central **×**
+dismisses it. A device is a permanent upgrade to a completed junction.
+
+| Upgrade | Build cost | Operating cost | Effect |
+| --- | ---: | ---: | --- |
+| Shooter | 3 | 2 per shot | Fires at the nearest completed enemy node within 320 map units |
+| Shield | 2 | 1 per block | Intercepts a shot aimed at itself or a friendly node within 200 map units |
+
+- Both devices spend their own capacitor charge and take 8 seconds to
+  recover. The closest ready shield intercepts at impact. Two simultaneous
+  hits can get past a single shield. Power alone cannot damage anything.
+- Shots travel for 1.2 seconds. Each unblocked hit removes 1 HP. Five hits
+  capture a junction and remove its old lines, device, stored charge and
+  attached work. The core has 100 HP. Simultaneous core losses are a draw.
+- Matches target about 8 minutes. The clock counts down from a 10-minute
+  hard limit, with a draw at zero.
+- Node numbers show energy available over a 5-second cycle. These values
+  share supply. Gold rings show stored energy, moving dots show current,
+  and line numbers show usable capacity. Tap a line for exact flow.
+- Only cores generate power, starting at 4 per cycle. Each level adds 4
+  up to 20 and requires one more connected junction. Upgrading pauses
+  generation, work and devices for 8 seconds.
+- A junction costs 1 plus 0.01 per map unit of new conduit. Each new lane
+  costs the length of the route at that rate. There is no range limit on
+  construction. New lines carry 1 per cycle. Older lanes keep working
+  during upgrades.
+- Each active crossing cancels 1 unit and 1 lane on both sides. Tap the
+  crossing to switch your line. After crossings, reachable builds and
+  installations split power equally. Surplus core output charges completed
+  junctions up to 2 through spare capacity.
+- Use **Menu** to read the rules, share a spectator link as host, resign or
+  return to Games. A live match keeps running while you browse.
 
 The [Go owner](../server/games/grid/service.go) advances each live room at
 10 ticks per second. It publishes snapshots over NATS at 5 Hz and after
@@ -53,64 +76,15 @@ seeded bot matches.
 Choose **Local turns** for two people sharing a device. This version stays
 in the Lustre model while you navigate. Reload to return to setup.
 
-Pull from a powered node to anywhere on the field. Release on open ground
-for a level 0 junction or on an existing node to connect. The **Junction** tool
-on the left (bottom on touch screens) uses the nearest powered source.
-It also supports Enter, arrow keys and Enter to place.
+The board uses the same gestures, prices, damage and ranges. On a
+keyboard, focus **+**, press Enter, move with the arrows and press Enter
+again to place a junction. The arrows follow screen orientation.
 
-- **Available** shows how much you can spend at each of your nodes now
-  and how much the opponent can defend at each of theirs. These values
-  share the same supply. Tap a node to preview routes and bottlenecks.
-- **Capacitors** hold up to 2 energy per junction. Gold rings show each
-  balance. Construction and attacks use core power first, then draw from
-  reachable capacitors, respecting every conduit’s remaining capacity.
-  The core and stored energy have separate readouts. Tap a junction to
-  check its balance and predicted gain.
-- **Charging** happens at the end of your turn. Only spare core production
-  charges capacitors. It splits evenly among completed junctions over
-  unused lanes, redistributing any excess. Newly built junctions start
-  empty. They can first charge at the end of your next turn.
-- **Flow** shows current / usable capacity. It only animates real loads.
-  **Conduits** shows usable capacity alone. New lines carry 1 per turn.
-  Retrace a line to double capacity to 2, 4, 8 and beyond. The old
-  capacity stays available until the upgrade finishes.
-- **Construction** costs 0.01 energy per map unit per new lane, rounded
-  to the nearest hundredth. A new junction adds 1. Pulling 159 units
-  to a new junction costs 2.59, pulling 161 costs 2.61. There is no
-  maximum length. Long lines take more turns to build and to widen.
-- **Sharing** applies to all unfinished work, including any orders you
-  add this turn. Each project gets an equal share where its supply path
-  permits. Spare energy goes to other projects. An indivisible hundredth
-  goes to the older order. The preview estimates turns assuming current
-  routes and demand. To build in sequence, let the first project finish
-  before starting the second.
-- **Generation** starts at 4 per turn. Only your core produces energy.
-  Before placing orders, tap it and check **Upgrade** to increase output
-  to 8, 12, 16 or 20. These steps require 1, 2, 3 or 4 connected junctions,
-  respectively. Each needs a live route from the core before construction.
-  Upgrading takes the whole turn. Work, charging and crossings pause. Each
-  junction defends with its own stored charge through your rival’s turn.
-  The core restarts on your next turn. Uncheck to cancel or use **×** to
-  close the selection while keeping the upgrade.
-- **Crossings** marked with an orange **×** consume 1 energy and 1
-  capacity from each side. Both completed lines must have power and a
-  free lane. Older crossings resolve first. Gray crossings are inactive.
-  Friendly crossings, shared endpoints and violet attack lines are exempt.
-  Tap × to switch your line off or on before issuing orders.
-- **End turn** charges capacitors, discards surplus power and activates
-  finished work. **Undo** restores the previous plan, including charge.
-- **Overload** a junction by delivering 1 more than its incoming core
-  power plus its local charge. Start attacks at junctions. A violet line
-  between junctions works both ways. A core can only receive attacks.
-  Capturing a junction destroys its charge, cuts its old supply lines
-  and cancels attached work. Delivering 5 to the opposing core in one
-  turn wins at any level. For example, a junction fed by a capacity-4
-  line can send 4 fresh plus 1 stored down a capacity-8 attack line.
-
-For a quick opening, pull a 200-unit line from your core. The first
-junction plus its line cost 3. Add a second 200-unit branch this turn
-and both builds receive 2 each. End your turn with just the first branch
-to have a usable junction and the option to upgrade on your next turn.
+Power is allocated once per turn. **Undo** restores the previous plan.
+Choose core upgrades and switches before placing orders. Upgrading takes
+one turn. **End turn** completes funded builds, charges existing capacitors,
+resolves automatic fire and hands the board to the other player. A device
+can act once per round. Each player sees their own core at the near edge.
 
 The [power model](src/games/grid/power.gleam) uses integer hundredths
 for generation, loads and flow. Junctions conserve current. A conduit

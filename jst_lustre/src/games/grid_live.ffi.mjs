@@ -195,8 +195,26 @@ function paint(c, now) {
             dot(a, b, line.Flow < 0 ? 1 - t : t, 4, colors[a.Side], 5);
           }
         }
-      f.Pulses.forEach((p, side) => {
-        if (p.Hit <= 0) return;
+      // A shield can itself take damage between blocks. Show the latest event.
+      for (const n of f.Nodes) {
+        const blockedAt = n.Device === "shield" ? n.ReadyAt - 80 : 0;
+        const guard = blockedAt > n.HitAt;
+        const eventTick = guard ? blockedAt : n.HitAt;
+        const age = tick - eventTick;
+        if (!reduced && eventTick > 0 && age >= 0 && age < 7) {
+          ctx.save();
+          ctx.shadowBlur = 0;
+          ctx.strokeStyle = guard ? "#93c5fd" : "#fb923c";
+          ctx.lineWidth = 7;
+          ctx.globalAlpha = 1 - age / 7;
+          ctx.beginPath();
+          ctx.arc(n.X, n.Y, 46 + age * (guard ? 18 : 6), 0, 2 * Math.PI);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+      f.Shots.forEach((p) => {
+        const side = p.Side;
         const a = nodes.get(p.From),
           b = nodes.get(p.To);
         if (!a || !b) return;

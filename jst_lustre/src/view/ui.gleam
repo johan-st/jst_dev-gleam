@@ -1851,6 +1851,68 @@ pub fn choice_strip(
   )
 }
 
+/// Two or three actions around a central dismiss button. The clipping
+/// follows the visible sectors so adjacent controls cannot steal a tap.
+pub fn radial_menu(
+  label: String,
+  options: List(Element(msg)),
+  close: msg,
+) -> Element(msg) {
+  html.div(
+    [
+      attr.class("ui-radial"),
+      attr.role("group"),
+      attr.attribute("aria-label", label),
+      attr.attribute("data-count", int.to_string(list.length(options))),
+    ],
+    list.append(
+      list.map(options, fn(content) {
+        html.div([attr.class("ui-sector")], [content])
+      }),
+      [
+        html.div([attr.class("ui-hub")], [
+          close_button("Close selection", close),
+        ]),
+      ],
+    ),
+  )
+}
+
+/// A keyboard and touch action for a radial menu, with an optional cost.
+pub fn radial_action(
+  label: String,
+  hint: String,
+  icon: Element(msg),
+  color: Color,
+  enabled: Bool,
+  action: msg,
+) -> Element(msg) {
+  let state = case enabled {
+    True -> ButtonStateNormal
+    False -> ButtonStateDisabled
+  }
+  html.button(
+    [
+      attr.type_("button"),
+      attr.disabled(!enabled),
+      attr.class(
+        "flex flex-col items-center justify-center gap-0.5 w-full h-full text-xs font-semibold focus-visible:ring-inset focus-visible:ring-2 focus-visible:ring-white "
+        <> button_colors(color, state),
+      ),
+      event.on_click(action),
+    ],
+    [
+      icon,
+      html.span([], [html.text(label)]),
+      case hint {
+        "" -> element_none()
+        _ ->
+          html.span([attr.class("font-mono text-zinc-200")], [html.text(hint)])
+      },
+    ],
+  )
+}
+
 /// A pointer tool with an equivalent keyboard action. Limit touch capture
 /// to the handle so scrolling still works on the rest of the page.
 pub fn board_tool(

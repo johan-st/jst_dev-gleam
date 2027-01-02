@@ -1,7 +1,6 @@
 import games/grid.{
-  type Model, BeginLink, Board, CheckUpgrade, Drop, EndTurn, Link, Node,
-  Overload, Pick, PickLink, Pink, Point, Release, Stretch, Teal, Undo, Upgrade,
-  update,
+  type Model, BeginLink, Board, CheckUpgrade, Drop, EndTurn, Install, Link, Node,
+  Pick, Pink, Point, Release, Shield, Shooter, Stretch, Teal, Undo, update,
 }
 import games/grid/power
 import gleam/dict
@@ -27,6 +26,9 @@ fn network(nodes: List(grid.Node), links: List(grid.Link)) -> Model {
       [],
       set.new(),
       set.new(),
+      dict.new(),
+      dict.new(),
+      dict.new(),
       dict.new(),
     )
   grid.Model(..m, start: board, plan: grid.fresh(board, Teal))
@@ -135,7 +137,7 @@ pub fn only_cores_can_upgrade_and_they_need_live_completed_junctions_test() {
   grid.can_upgrade(upgraded, 0) |> should.be_false
 }
 
-pub fn upgrade_suspends_work_and_defense_for_one_round_and_can_be_undone_test() {
+pub fn upgrade_suspends_work_and_generation_for_one_round_and_can_be_undone_test() {
   let m = opening() |> update(Release(0, Point(697, 530))) |> next
   let busy = m.start.projects
   m.plan.board.projects |> should.not_equal(busy)
@@ -155,8 +157,8 @@ pub fn upgrade_suspends_work_and_defense_for_one_round_and_can_be_undone_test() 
   let on = closed |> update(Pick(0)) |> update(CheckUpgrade(False))
   on.plan |> should.equal(m.plan)
   let pink = update(dark, EndTurn)
-  grid.defense(pink, 2) |> should.equal(0)
-  grid.defense(pink, 0) |> should.equal(400)
+  grid.available(pink, 2) |> should.equal(0)
+  grid.available(pink, 0) |> should.equal(0)
   grid.output(pink, Teal) |> should.equal(0)
   pink.plan.board.projects |> should.equal(busy)
   let ready = update(pink, EndTurn)
@@ -264,7 +266,7 @@ pub fn spare_energy_shares_equally_and_redistributes_at_capacity_test() {
   grid.stored(first, 2) |> should.equal(100)
   grid.stored(first, 3) |> should.equal(150)
   grid.stored(first, 4) |> should.equal(150)
-  grid.defense(first, 2) |> should.equal(200)
+  grid.available(first, 2) |> should.equal(200)
   let teal = update(first, EndTurn)
   grid.next_charge(teal)
   |> should.equal(dict.from_list([#(2, 200), #(3, 200), #(4, 200)]))
@@ -326,57 +328,39 @@ pub fn using_the_core_first_preserves_stored_energy_and_undo_restores_it_test() 
   grid.next_charge(second) |> should.equal(dict.from_list([#(2, 62)]))
 }
 
-pub fn a_charged_junction_can_overload_a_core_without_upgrading_generation_test() {
-  let m =
-    network([Node(2, Teal, Point(565, 360), 0)], [Link(0, 2, 4), Link(2, 1, 8)])
-  grid.delivery(m, 1).amount |> should.equal(400)
-  let loaded = next(m)
-  grid.delivery(loaded, 1).amount |> should.equal(600)
-  grid.stored(loaded, 2) |> should.equal(200)
-  let paid = loaded |> update(Pick(1)) |> update(Overload)
-  paid.plan.overload |> should.equal(Some(1))
-  grid.stored(paid, 2) |> should.equal(100)
-  remaining(paid) |> should.equal(0)
-  grid.current(paid, Link(0, 2, 4)) |> should.equal(400)
-  grid.current(paid, Link(2, 1, 8)) |> should.equal(500)
-  update(paid, Undo).plan |> should.equal(loaded.plan)
-  grid.won(update(paid, EndTurn).start) |> should.be_true
-  let narrow =
-    network([Node(2, Teal, Point(565, 360), 0)], [Link(0, 2, 2), Link(2, 1, 4)])
-    |> next
-  grid.delivery(narrow, 1).amount |> should.equal(400)
-  let failed = narrow |> update(Pick(1)) |> update(Overload)
-  failed.plan |> should.equal(narrow.plan)
-  grid.stored(failed, 2) |> should.equal(200)
+pub fn installations_share_energy_and_respect_undo_test() {
+  let m = opening()
+  let paying = m |> update(Pick(2)) |> update(Install(Shooter))
+  let assert Ok(p) = grid.project(paying.plan.board, 2, 2)
+  p.left |> should.equal(200)
+  update(paying, Install(Shield)).plan |> should.equal(paying.plan)
+  update(paying, Undo).plan |> should.equal(m.plan)
+  let sharing = update(paying, Release(2, Point(386, 451)))
+  let assert Ok(work) = grid.project(sharing.plan.board, 2, 2)
+  work.left |> should.equal(250)
 }
 
-pub fn blackout_preserves_local_defense_and_capture_destroys_charge_test() {
-  let m =
-    network(
-      [
-        Node(2, Teal, Point(302, 350), 0),
-        Node(3, Pink, Point(639, 360), 0),
-        Node(4, Teal, Point(490, 362), 0),
-      ],
-      [Link(0, 2, 4), Link(2, 4, 2), Link(1, 3, 4), Link(4, 3, 4)],
-    )
+pub fn devices_take_power_to_operate_and_cannot_attack_out_of_range_test() {
+  let m = network([Node(2, Teal, Point(645, 360), 0)], [Link(0, 2, 4)])
+  let s = m |> update(Pick(2)) |> update(Install(Shooter)) |> next
+  grid.health(s.start, 1) |> should.equal(100)
+  grid.stored(s, 2) |> should.equal(100)
+  let fired = next(s)
+  grid.health(fired.start, 1) |> should.equal(99)
+  grid.stored(fired, 2) |> should.equal(0)
+  let win = list.fold(list.range(1, 99), fired, fn(m, _) { next(m) })
+  grid.won(win.start) |> should.be_true
+  let far =
+    opening()
+    |> update(Pick(2))
+    |> update(Install(Shooter))
     |> next
-  grid.stored(m, 2) |> should.equal(200)
-  grid.stored(m, 4) |> should.equal(200)
-  let dark = upgrade(m, 0)
-  grid.available(dark, 4) |> should.equal(0)
-  grid.stored(dark, 4) |> should.equal(200)
-  let pink = update(dark, EndTurn)
-  grid.defense(pink, 4) |> should.equal(200)
-  grid.output(pink, Teal) |> should.equal(0)
-  let paid = pink |> update(Pick(4)) |> update(Overload)
-  remaining(paid) |> should.equal(100)
-  grid.stored(paid, 3) |> should.equal(200)
-  let teal = update(paid, EndTurn)
-  grid.node(teal.start, 4).owner |> should.equal(Pink)
-  grid.stored(teal, 4) |> should.equal(0)
-  grid.stored(teal, 2) |> should.equal(200)
-  grid.output(teal, Teal) |> should.equal(800)
+    |> next
+    |> next
+    |> next
+    |> next
+  grid.health(far.start, 1) |> should.equal(100)
+  grid.stored(far, 2) |> should.equal(200)
 }
 
 pub fn series_has_a_shared_limit_and_parallel_paths_add_test() {
@@ -471,8 +455,7 @@ pub fn connecting_distant_endpoints_and_preventing_duplicate_orders_test() {
   let m = opening()
   let linking = m |> update(Pick(2)) |> update(BeginLink)
   let distant = update(linking, Pick(1))
-  distant.plan.board.projects
-  |> should.equal([grid.Project(2, 1, 593, 493, False)])
+  distant.plan |> should.equal(m.plan)
   let third = m |> update(Drop(Point(175, 466))) |> next
   let linked = third |> update(Pick(2)) |> update(BeginLink) |> update(Pick(3))
   remaining(linked) |> should.equal(300)
@@ -480,101 +463,55 @@ pub fn connecting_distant_endpoints_and_preventing_duplicate_orders_test() {
   grid.line(next(next(linked)).start, 3, 2) |> should.equal(Ok(Link(2, 3, 1)))
 }
 
-pub fn attacking_requires_a_junction_and_cores_cannot_reverse_hostile_lines_test() {
-  let m =
-    network(
-      [Node(2, Teal, Point(645, 363), 0), Node(3, Pink, Point(693, 192), 0)],
-      [Link(0, 2, 8), Link(2, 1, 8), Link(1, 3, 1)],
-    )
+pub fn conduits_only_join_friendly_nodes_test() {
+  let m = opening()
   update(m, Release(0, Point(846, 360))).plan |> should.equal(m.plan)
-  update(m, Release(0, Point(693, 192))).plan |> should.equal(m.plan)
-  let attack = grid.circuit(m.start, Teal)
-  power.available(attack, 3) |> should.equal(0)
-  power.available(attack, 1) |> should.equal(400)
-  power.available(grid.circuit(m.start, Pink), 2) |> should.equal(0)
-  let pink = update(m, EndTurn)
-  update(pink, Release(1, Point(645, 363))).plan |> should.equal(pink.plan)
-  grid.current(pink, Link(2, 1, 8)) |> should.equal(0)
-  let launch = update(pink, Release(3, Point(645, 363)))
-  list.length(launch.plan.board.projects) |> should.equal(1)
+  update(m, Release(2, Point(846, 360))).plan |> should.equal(m.plan)
+  let illegal =
+    network([Node(2, Teal, Point(640, 350), 0)], [Link(0, 2, 4), Link(2, 1, 8)])
+  power.available(grid.circuit(illegal.start, Teal), 1) |> should.equal(0)
 }
 
-pub fn a_core_always_requires_five_even_at_maximum_level_test() {
+pub fn a_shield_blocks_once_and_the_next_hit_can_capture_it_test() {
   let m =
     network(
       [
-        Node(0, Teal, Point(114, 360), 2),
-        Node(1, Pink, Point(846, 360), 5),
-        Node(2, Teal, Point(545, 352), 0),
-        Node(3, Teal, Point(694, 360), 0),
+        Node(2, Teal, Point(560, 250), 0),
+        Node(3, Teal, Point(560, 470), 0),
+        Node(4, Pink, Point(740, 360), 0),
       ],
-      [Link(0, 2, 8), Link(2, 3, 8), Link(3, 1, 4)],
+      [Link(0, 2, 2), Link(0, 3, 2), Link(1, 4, 1)],
     )
-  grid.output(m, Pink) |> should.equal(2000)
-  grid.defense(m, 1) |> should.equal(400)
-  let attack = m |> update(Pick(1)) |> update(Overload)
-  attack.plan.overload |> should.equal(None)
-  let improved = m |> update(PickLink(3, 1)) |> update(Upgrade) |> next
-  let paid = improved |> update(Pick(1)) |> update(Overload)
-  paid.plan.overload |> should.equal(Some(1))
-  remaining(paid) |> should.equal(300)
-  update(paid, Undo).plan |> should.equal(improved.plan)
-  let won = update(paid, EndTurn)
-  grid.won(won.start) |> should.be_true
-  grid.active(won) |> should.equal(Teal)
-  update(won, EndTurn) |> should.equal(won)
-  update(won, grid.Restart) |> should.equal(grid.init())
+  let b =
+    Board(
+      ..m.start,
+      devices: dict.from_list([#(2, Shooter), #(3, Shooter), #(4, Shield)]),
+      charge: dict.from_list([#(4, 200)]),
+      damage: dict.from_list([#(4, 3)]),
+    )
+  let m = grid.Model(..m, start: b, plan: grid.fresh(b, Teal))
+  let after = update(m, EndTurn)
+  grid.stored(after, 4) |> should.equal(100)
+  grid.health(after.start, 4) |> should.equal(1)
+  let lost = next(after)
+  grid.node(lost.start, 4).owner |> should.equal(Teal)
+  grid.stored(lost, 4) |> should.equal(0)
+  grid.line(lost.start, 1, 4) |> should.equal(Error(Nil))
+  dict.has_key(lost.start.devices, 4) |> should.be_false
 }
 
-pub fn pink_can_reverse_a_shared_line_and_cut_off_downstream_junctions_test() {
-  let m =
-    network(
-      [
-        Node(2, Teal, Point(302, 350), 0),
-        Node(3, Pink, Point(639, 360), 0),
-        Node(4, Teal, Point(490, 362), 0),
-        Node(5, Teal, Point(490, 540), 0),
-      ],
-      [
-        Link(0, 2, 1),
-        Link(1, 3, 4),
-        Link(2, 4, 1),
-        Link(4, 3, 8),
-        Link(4, 5, 2),
-      ],
+pub fn upgrading_the_core_pauses_shooters_test() {
+  let m = network([Node(2, Teal, Point(615, 330), 0)], [Link(0, 2, 2)])
+  let b =
+    Board(
+      ..m.start,
+      devices: dict.from_list([#(2, Shooter)]),
+      charge: dict.from_list([#(2, 200)]),
     )
-  let m = update(m, Release(4, Point(490, 165)))
-  let pink = update(m, EndTurn)
-  grid.active(pink) |> should.equal(Pink)
-  grid.defense(pink, 4) |> should.equal(100)
-  let paid = pink |> update(Pick(4)) |> update(Overload)
-  grid.current(paid, Link(4, 3, 8)) |> should.equal(-200)
-  remaining(paid) |> should.equal(200)
-  let after = update(paid, EndTurn)
-  grid.active(after) |> should.equal(Teal)
-  grid.won(after.start) |> should.be_false
-  grid.node(after.start, 4) |> should.equal(Node(4, Pink, Point(490, 362), 0))
-  grid.line(after.start, 2, 4) |> should.equal(Error(Nil))
-  grid.line(after.start, 3, 4) |> should.equal(Ok(Link(4, 3, 8)))
-  power.available(after.plan.net, 5) |> should.equal(0)
-  dict.has_key(after.start.nodes, 6) |> should.be_false
-  after.start.projects |> should.equal([])
-}
-
-pub fn a_blackout_exposes_junctions_to_a_one_energy_attack_test() {
-  let m =
-    network(
-      [Node(2, Teal, Point(402, 350), 0), Node(3, Pink, Point(639, 360), 0)],
-      [Link(0, 2, 4), Link(1, 3, 1), Link(3, 2, 1)],
-    )
-  let guarded = m |> update(EndTurn) |> update(Pick(2)) |> update(Overload)
-  guarded.plan.overload |> should.equal(None)
-  let exposed =
-    m |> upgrade(0) |> update(EndTurn) |> update(Pick(2)) |> update(Overload)
-  remaining(exposed) |> should.equal(300)
-  let after = update(exposed, EndTurn)
-  grid.node(after.start, 2).owner |> should.equal(Pink)
-  grid.output(after, Teal) |> should.equal(800)
+  let m = grid.Model(..m, start: b, plan: grid.fresh(b, Teal))
+  let dark = m |> upgrade(0) |> update(EndTurn)
+  grid.stored(dark, 2) |> should.equal(200)
+  grid.health(dark.start, 1) |> should.equal(100)
 }
 
 pub fn restart_and_keyboard_placement_test() {
@@ -609,14 +546,14 @@ pub fn opposing_currents_cancel_and_switches_are_reversible_test() {
   |> should.equal([grid.Crossing(Point(420, 360), t, p, True)])
   grid.capacity(m, t) |> should.equal(0)
   grid.available(m, 2) |> should.equal(0)
-  grid.defense(m, 3) |> should.equal(300)
+  grid.available(m, 3) |> should.equal(300)
   remaining(m) |> should.equal(300)
   let selected = update(m, grid.InspectClash(0))
   update(selected, grid.ToggleLine(3, 4)).plan |> should.equal(m.plan)
   let open = update(selected, grid.ToggleLine(2, 0))
   remaining(open) |> should.equal(400)
   grid.available(open, 2) |> should.equal(0)
-  grid.defense(open, 4) |> should.equal(100)
+  grid.available(open, 4) |> should.equal(100)
   update(open, Undo).plan |> should.equal(m.plan)
   let resumed = next(open)
   grid.paused(resumed.start, t) |> should.be_true
@@ -692,7 +629,7 @@ pub fn crossing_cannot_spend_the_same_lane_twice_or_draw_from_a_dead_line_test()
   update(paid, Undo).plan |> should.equal(m.plan)
   let dark = upgrade(m, 0)
   remaining(dark) |> should.equal(0)
-  grid.defense(dark, 3) |> should.equal(400)
+  grid.available(dark, 3) |> should.equal(400)
   grid.current(dark, Link(1, 3, 4)) |> should.equal(0)
   grid.current(m, Link(1, 3, 4)) |> should.equal(100)
   let m =
@@ -751,12 +688,12 @@ pub fn a_selected_target_reports_the_real_bottleneck_without_spending_energy_tes
       [Link(0, 2, 1), Link(2, 3, 2), Link(1, 3, 4), Link(4, 3, 2)],
     )
   let m = update(m, Release(0, Point(114, 190)))
-  let d = grid.delivery(m, 3)
+  let d = grid.delivery(m, 2)
   d.amount |> should.equal(100)
   remaining(m) |> should.equal(130)
   grid.available(m, 3) |> should.equal(400)
   grid.bottleneck(m, d, Link(0, 2, 1)) |> should.be_true
-  let selected = m |> update(Pick(3)) |> update(grid.ShowLayer(grid.Flow))
+  let selected = m |> update(Pick(3))
   selected.plan |> should.equal(m.plan)
   selected.selected |> should.equal(grid.Focus(3))
 }

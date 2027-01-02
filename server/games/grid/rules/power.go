@@ -45,13 +45,6 @@ func (s *State) networks(unit int) [2]network {
 		if a.Side == b.Side {
 			nets[a.Side].link(l.A, l.B, l.Rating*unit, true)
 			own[a.Side] = append(own[a.Side], l)
-		} else {
-			if l.A >= 2 {
-				nets[a.Side].link(l.A, l.B, l.Rating*unit, false)
-			}
-			if l.B >= 2 {
-				nets[b.Side].link(l.B, l.A, l.Rating*unit, false)
-			}
 		}
 	}
 	for _, a := range own[0] {
@@ -196,14 +189,6 @@ func (n *network) draw(id, limit int) int {
 	return paid
 }
 
-func defense(s *State, n *network, v *Node) int {
-	if v.ID < 2 {
-		return 400
-	}
-	copy := *n
-	return copy.draw(v.ID, 2000) + v.Charge
-}
-
 type load struct{ id, left int }
 
 // A centi-unit at a time keeps simultaneous sites fair. Rotate who gets
@@ -243,12 +228,21 @@ func (s *State) work(side int, n *network) {
 			indices = append(indices, i)
 		}
 	}
+	// Installations and conduits compete for the same fair share at their source.
+	for _, v := range s.Nodes {
+		if v.Side == side && v.Build > 0 {
+			jobs = append(jobs, load{v.ID, v.Build})
+		}
+	}
 	if len(jobs) > 0 {
 		n.addCharge(s, side, 100/Cycle)
 		n.share(jobs, s.Tick)
 		n.saveCharge(s, side)
 		for i, index := range indices {
 			s.Lines[index].Left = jobs[i].left
+		}
+		for _, install := range jobs[len(indices):] {
+			s.node(install.id).Build = install.left
 		}
 	}
 	s.recordFlow(n)
@@ -282,11 +276,11 @@ func (s *State) work(side int, n *network) {
 	}
 }
 
-// Snapshot includes legal attack and defense amounts calculated by the server.
+// Snapshot includes power deliverable at each node in one cycle.
 type Snapshot struct {
 	State
-	Defense, Reach, Available []int
-	Connected                 [2]int
+	Available []int
+	Connected [2]int
 }
 
 // Snapshot returns the board and the amounts visible to both players.
@@ -296,20 +290,12 @@ func (s *State) Snapshot() Snapshot {
 	for side := range 2 {
 		out.Connected[side] = nets[side].connected(s, side)
 	}
-	for _, v := range s.Nodes {
-		out.Defense = append(out.Defense, defense(s, &nets[v.Side], &v))
-	}
 	for side := range 2 {
 		nets[side].addCharge(s, side, 100)
-		if s.Pulses[side].Hit > s.Tick {
-			// A committed pulse reserves the whole work cycle.
-			nets[side].source = [MaxNodes]int{}
-		}
 	}
 	for _, v := range s.Nodes {
-		own, other := nets[v.Side], nets[1-v.Side]
+		own := nets[v.Side]
 		out.Available = append(out.Available, own.draw(v.ID, 10000))
-		out.Reach = append(out.Reach, other.draw(v.ID, 10000))
 	}
 	return out
 }

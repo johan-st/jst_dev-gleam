@@ -108,7 +108,6 @@ pub opaque type Samples {
     public_account: Bool,
     choice: Bool,
     cell_selected: Bool,
-    grid_layer: grid.Layer,
     choice_sound: Bool,
     act: Bool,
     can_delegate: Bool,
@@ -144,7 +143,6 @@ fn initial_samples() -> Samples {
     public_account: True,
     choice: True,
     cell_selected: False,
-    grid_layer: grid.Available,
     choice_sound: True,
     act: False,
     can_delegate: False,
@@ -2309,6 +2307,13 @@ fn view(model: Model) -> Element(Msg) {
       kv_url: model.short_url_kv,
     )
   case page, session.permission_any(model.session, ["phos.view"]) {
+    page.PageGrid, _
+      if model.grid.phase == live_grid.Live || model.grid.phase == live_grid.Local
+    -> html.main([
+      mouse.navigation("mousedown", Navigate),
+      mouse.navigation("click", Navigate),
+      attr.class("fixed inset-0 h-dvh bg-zinc-900 text-zinc-100"),
+    ], [element.map(live_grid_page.view(model.grid), GridMsg)])
     page.PageDashboard(_), True ->
       html.main([attr.class("fixed inset-0")], [
         page_debug.phos_frame(model.session, model.dashboard_initial),
@@ -4871,9 +4876,15 @@ fn view_ui_components(
         ui.close_button("Clear selection", SampleChanged(fn(s) { Samples(..s, cell_selected: False) })),
       ),
       ui.help_text("Try the node tool with a pointer or keyboard. Gold rings show full and half charge. The second node is disabled."),
-      ui.choice_strip("Map numbers", grid_page.layers(samples.grid_layer, fn(layer) {
-        SampleChanged(fn(s) { Samples(..s, grid_layer: layer) })
-      })),
+      ui.choice_strip("Board tool state", [
+        #("Idle", !samples.cell_selected, SampleChanged(fn(s) { Samples(..s, cell_selected: False) })),
+        #("Selected", samples.cell_selected, SampleChanged(fn(s) { Samples(..s, cell_selected: True) })),
+      ]),
+      ui.radial_menu("Junction actions", [
+        ui.radial_action("Shooter", "3", grid_page.device_icon(grid.Shooter), ui.ColorOrange, True, SampleChanged(fn(s) { Samples(..s, cell_selected: True) })),
+        ui.radial_action("Shield", "2", grid_page.device_icon(grid.Shield), ui.ColorTeal, False, NoOp),
+        ui.radial_action("Connect", "", element.none(), ui.ColorNeutral, True, SampleChanged(fn(s) { Samples(..s, cell_selected: True) })),
+      ], SampleChanged(fn(s) { Samples(..s, cell_selected: False) })),
       html.div([attr.class("w-28")], [
         ui.board_tool(
           "Select node tool", ui.ColorTeal, False, samples.cell_selected,

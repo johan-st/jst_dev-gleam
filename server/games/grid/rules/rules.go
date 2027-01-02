@@ -12,7 +12,7 @@ const (
 	Height      = 720
 	Cycle       = 50
 	UpgradeTime = 80
-	Limit       = 3000
+	Limit       = 6000
 	MaxNodes    = 48
 	MaxLines    = 96
 	Storage     = 200
@@ -23,6 +23,8 @@ const (
 // Node is a core (IDs 0 and 1) or a junction. IDs survive captures.
 type Node struct {
 	ID, Side, X, Y, Level, Charge int
+	Device                        string
+	Build, Damage, ReadyAt, HitAt int
 }
 
 // Line carries its original capacity during a widening project.
@@ -34,9 +36,9 @@ type Line struct {
 	Junction         bool
 }
 
-// Pulse commits one channel for a full cycle. Its target cannot be changed.
-type Pulse struct {
-	From, To, Start, Hit, Cost int
+// Shot has a fixed target and side, even if its shooter changes hands.
+type Shot struct {
+	Side, From, To, Start, Hit int
 }
 
 // State is the complete checkpoint. Slice order is part of the rules.
@@ -45,7 +47,7 @@ type State struct {
 	Nodes        []Node
 	Lines        []Line
 	Offline      [2]int
-	Pulses       [2]Pulse
+	Shots        []Shot
 	NextID       int
 }
 
@@ -61,13 +63,14 @@ func New() State {
 	return State{Winner: Playing, NextID: 2, Nodes: []Node{
 		{ID: 0, Side: 0, X: 114, Y: 360, Level: 1},
 		{ID: 1, Side: 1, X: 846, Y: 360, Level: 1},
-	}, Lines: []Line{}}
+	}, Lines: []Line{}, Shots: []Shot{}}
 }
 
 // Clone isolates a state for replay and checkpointing.
 func (s State) Clone() State {
 	s.Nodes = slices.Clone(s.Nodes)
 	s.Lines = slices.Clone(s.Lines)
+	s.Shots = slices.Clone(s.Shots)
 	return s
 }
 
@@ -135,9 +138,6 @@ func (s *State) Apply(side int, c Command) error {
 	if s.Offline[side] > s.Tick {
 		return errors.New("Your core is upgrading.")
 	}
-	if s.Pulses[side].Hit > s.Tick {
-		return errors.New("An overload is in flight.")
-	}
 	from := s.node(c.From)
 	if from == nil || from.Side != side || s.pending(c.From) {
 		return errors.New("Choose an active friendly node.")
@@ -162,38 +162,23 @@ func (s *State) Apply(side int, c Command) error {
 		s.Offline[side] = s.Tick + UpgradeTime
 		return nil
 	}
-	if c.Action == "overload" {
-		victim := s.node(c.To)
-		if victim == nil || victim.Side == side || s.pending(c.To) {
-			return errors.New("Choose an enemy target.")
-		}
-		cost := defense(s, &grids[1-side], victim) + 100
-		net.addCharge(s, side, 100)
-		if net.draw(c.To, cost) != cost {
-			return errors.New("Insufficient flow. Widen your route or wait for charge.")
-		}
-		// Commit only after the full cost can be delivered.
-		net.saveCharge(s, side)
-		launch := -1
-		for _, l := range s.Lines {
-			if l.A == c.To && net.flow[l.B][l.A] > 0 {
-				launch = l.B
-				break
-			}
-			if l.B == c.To && net.flow[l.A][l.B] > 0 {
-				launch = l.A
-				break
-			}
-		}
-		s.Pulses[side] = Pulse{launch, c.To, s.Tick, s.Tick + Cycle, cost}
-		return nil
-	}
-	if c.Action != "build" {
+	if c.Action != "build" && c.Action != Shooter && c.Action != Shield {
 		return errors.New("Unknown order.")
 	}
 	net.addCharge(s, side, 100)
 	if !net.reachable()[from.ID] {
 		return errors.New("No power can reach the source.")
+	}
+	if c.Action == Shooter || c.Action == Shield {
+		if from.ID < 2 || from.Device != "" {
+			return errors.New("Choose an unmodified junction.")
+		}
+		from.Device = c.Action
+		from.Build = ShooterCost
+		if c.Action == Shield {
+			from.Build = ShieldCost
+		}
+		return nil
 	}
 	if c.To == -1 {
 		if len(s.Lines) >= MaxLines || s.NextID >= MaxNodes {
@@ -218,8 +203,8 @@ func (s *State) Apply(side int, c Command) error {
 	if to == nil || from == to || s.pending(c.To) {
 		return errors.New("Select a different, completed node.")
 	}
-	if to.Side != side && from.ID == side {
-		return errors.New("Start attacks at a junction.")
+	if to.Side != side {
+		return errors.New("Conduits only connect friendly nodes. Upgrade a junction to a shooter.")
 	}
 	l := s.line(from.ID, to.ID)
 	if l != nil {
@@ -242,7 +227,7 @@ func (s *State) Apply(side int, c Command) error {
 }
 
 // Step resolves both networks from the same boundary. Neither side gets a
-// head start when lines finish, cores restart or opposing pulses arrive.
+// head start when lines finish, cores restart or opposing shots arrive.
 func (s *State) Step() {
 	if s.Winner != Playing {
 		return
@@ -252,7 +237,7 @@ func (s *State) Step() {
 		s.Lines[i].Flow = 0
 	}
 	for side := 0; side < 2; side++ {
-		if s.Offline[side] <= s.Tick && s.Pulses[side].Hit <= s.Tick {
+		if s.Offline[side] <= s.Tick {
 			s.work(side, &nets[side])
 		}
 	}
@@ -265,23 +250,14 @@ func (s *State) Step() {
 		}
 	}
 	s.Tick++
-	wins := [2]bool{}
 	for side := range 2 {
 		if s.Offline[side] == s.Tick {
 			s.node(side).Level++
 			s.Offline[side] = 0
 		}
-		shot := s.Pulses[side]
-		if shot.Hit != s.Tick {
-			continue
-		}
-		s.Pulses[side] = Pulse{}
-		if shot.To < 2 {
-			wins[side] = true
-		} else {
-			s.capture(shot.To, side)
-		}
 	}
+	s.combat()
+	wins := [2]bool{s.node(1).Damage >= CoreHP, s.node(0).Damage >= CoreHP}
 	switch {
 	case wins[0] && wins[1]:
 		s.Winner = Draw
@@ -299,8 +275,7 @@ func (s *State) capture(id, side int) {
 	if n == nil {
 		return
 	}
-	n.Side = side
-	n.Charge = 0
+	*n = Node{ID: id, Side: side, X: n.X, Y: n.Y}
 	var orphan [MaxNodes]bool
 	s.Lines = slices.DeleteFunc(s.Lines, func(l Line) bool {
 		if l.A != id && l.B != id {
@@ -309,15 +284,7 @@ func (s *State) capture(id, side int) {
 		if l.Junction && l.From == id {
 			orphan[l.B] = true
 		}
-		return l.Rating == 0 || s.node(l.A).Side != side || s.node(l.B).Side != side
+		return true
 	})
-	for i := range s.Lines {
-		l := &s.Lines[i]
-		if l.A == id || l.B == id {
-			l.Cost = 0
-			l.Left = 0
-			l.Off = false
-		}
-	}
 	s.Nodes = slices.DeleteFunc(s.Nodes, func(n Node) bool { return orphan[n.ID] })
 }
