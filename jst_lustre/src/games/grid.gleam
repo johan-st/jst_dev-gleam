@@ -211,6 +211,7 @@ pub type Tech {
   Tech(
     modes: Set(#(Int, Int)),
     fractions: Dict(#(Int, Int), Int),
+    growth_carry: Dict(#(Int, Int), Int),
     priority: Dict(Int, Int),
     headings: Dict(Int, Int),
     work: Dict(Int, Int),
@@ -224,6 +225,7 @@ pub type Tech {
 pub fn tech() -> Tech {
   Tech(
     set.new(),
+    dict.new(),
     dict.new(),
     dict.new(),
     dict.new(),
@@ -295,6 +297,11 @@ pub type Supply {
   )
 }
 
+/// Offered power and excess before any actual work draws energy.
+pub type Push {
+  Push(amount: Int, overflow: Int)
+}
+
 pub type Plan {
   Plan(
     board: Board,
@@ -303,6 +310,7 @@ pub type Plan {
     // Work before this turn's allocation. A second pull shares the same supply.
     orders: List(Project),
     transit: Option(Transit),
+    pushes: Dict(#(Int, Int), Push),
   )
 }
 
@@ -341,7 +349,7 @@ pub type Telemetry {
     absorbed: Dict(Int, Int),
     cycle_seconds: Int,
     boosts: Dict(#(Int, Int), Int),
-    boost_prices: Dict(#(Int, Int), Int),
+    pushes: Dict(#(Int, Int), Push),
     locked: Bool,
   )
 }
@@ -351,8 +359,7 @@ pub type Press {
   Press(
     token: Int,
     id: Int,
-    a: Int,
-    b: Int,
+    site: Int,
     x: Int,
     y: Int,
     left: Int,
@@ -399,7 +406,6 @@ pub type Msg {
   BeginLink
   Show(Panel)
   Destroy
-  Upgrade
   Boost
   CheckUpgrade(Bool)
   Install(Device)
@@ -424,7 +430,7 @@ pub fn cycle_seconds(m: Model) -> Int {
   }
 }
 
-/// A core boost has an output target. A conduit boost has a remaining bill.
+/// A core boost restarts production at its target output.
 pub fn boost(m: Model, a: Int, b: Int) -> Int {
   case m.live {
     Some(data) -> result.unwrap(dict.get(data.boosts, key(a, b)), 0)
@@ -526,9 +532,7 @@ pub fn capacity(model: Model, l: Link) -> Int {
 }
 
 fn closed(board: Board, l: Link) -> Bool {
-  paused(board, l)
-  || upgrading(board, l.a, l.b)
-  || project(board, l.a, l.b) != Error(Nil)
+  paused(board, l) || project(board, l.a, l.b) != Error(Nil)
 }
 
 // During installation the site is a load. It cannot serve as a relay.
@@ -974,7 +978,7 @@ fn estimate(
 ) -> Int {
   let no_devices = dict.size(board.devices) == 0
   case jobs {
-    [last] if no_devices -> {
+    [last] if no_devices && last.from < 2 -> {
       let first = power.available(net, last.from)
       let fresh = power.available(power.with_charge(net, dict.new()), last.from)
       case first >= last.left, fresh {
@@ -992,11 +996,13 @@ fn estimate(
           || upgrading(board, before.from, before.to)
         })
       case list.last(after), stalled {
-        Ok(p), False if p.left > 0 ->
+        Ok(p), False if p.left > 0 -> {
+          let grown = grow_lines(board, pushes(board, side))
+          let next = team(resolve(grown), side)
           estimate(
-            board,
+            grown,
             side,
-            power.with_charge(net, power.charges(spent)),
+            power.with_charge(next, power.charges(spent)),
             list.map2(jobs, after, fn(before, current) {
               case upgrading(board, before.from, before.to) {
                 True -> before
@@ -1006,9 +1012,81 @@ fn estimate(
               |> list.filter(fn(job) { job.left > 0 }),
             turn + 1,
           )
+        }
         _, True -> 0
         _, _ -> turn
       }
+    }
+  }
+}
+
+// Pressure is independent of spending. Each wave pools incoming power,
+// splits it between the remaining exits and retires each visited line.
+fn pushes(board: Board, side: Side) -> Dict(#(Int, Int), Push) {
+  let home = case side {
+    Teal -> 0
+    Pink -> 1
+  }
+  case set.contains(board.offline, side) {
+    True -> dict.new()
+    False -> {
+      let open =
+        list.filter(board.links, fn(l) {
+          l.rating > 0 && !closed(board, l) && owner(board, l) == Some(side)
+        })
+      let input =
+        dict.from_list([#(home, production(node(board, home).invest))])
+      wave(board, open, input, dict.new())
+    }
+  }
+}
+
+fn add_power(amounts: Dict(Int, Int), id: Int, amount: Int) -> Dict(Int, Int) {
+  let before = result.unwrap(dict.get(amounts, id), 0)
+  dict.insert(amounts, id, before + amount)
+}
+
+fn wave(
+  board: Board,
+  open: List(Link),
+  incoming: Dict(Int, Int),
+  result: Dict(#(Int, Int), Push),
+) -> Dict(#(Int, Int), Push) {
+  let #(front, rest) =
+    list.partition(open, fn(l) {
+      dict.has_key(incoming, l.a) || dict.has_key(incoming, l.b)
+    })
+  case front {
+    [] -> result
+    _ -> {
+      let exits =
+        list.fold(front, dict.new(), fn(out, l) {
+          out |> add_power(l.a, 1) |> add_power(l.b, 1)
+        })
+      let share = fn(id) {
+        result.unwrap(dict.get(incoming, id), 0)
+        / result.unwrap(dict.get(exits, id), 1)
+      }
+      let #(next, result) =
+        list.fold(front, #(dict.new(), result), fn(acc, l) {
+          let #(next, result) = acc
+          let diff = share(l.a) - share(l.b)
+          let to = case diff > 0 {
+            True -> l.b
+            False -> l.a
+          }
+          let amount = int.absolute_value(diff)
+          let sent = int.min(amount, width_of(board, l))
+          let next = case sent > 0 {
+            True -> add_power(next, to, sent)
+            False -> next
+          }
+          #(
+            next,
+            dict.insert(result, key(l.a, l.b), Push(amount, amount - sent)),
+          )
+        })
+      wave(board, rest, next, result)
     }
   }
 }
@@ -1027,21 +1105,12 @@ fn allocate(board: Board, side: Side, supply: Supply) -> Plan {
   let amount = power.remaining(net)
   let upgrades =
     set.to_list(board.tech.modes)
-    |> list.sort(fn(x, y) {
-      case int.compare(x.0, y.0) {
-        order.Eq -> int.compare(x.1, y.1)
-        order -> order
-      }
-    })
-    |> list.filter_map(fn(pair) {
-      let #(a, b) = pair
-      case node(board, a).owner == side && { a != b || !core(a) } {
+    |> list.map(fn(pair) { pair.0 })
+    |> list.sort(int.compare)
+    |> list.filter_map(fn(id) {
+      case !core(id) && node(board, id).owner == side {
         False -> Error(Nil)
-        True ->
-          case a != b && power.available(net, b) > power.available(net, a) {
-            True -> Ok(Project(b, a, amount, amount, False))
-            False -> Ok(Project(a, b, amount, amount, False))
-          }
+        True -> Ok(Project(id, id, amount, amount, False))
       }
     })
   let board = Board(..board, projects: list.append(jobs, upgrades))
@@ -1050,7 +1119,14 @@ fn allocate(board: Board, side: Side, supply: Supply) -> Plan {
     False -> share(board, side, net, board.projects)
   }
   let plan =
-    Plan(Board(..board, projects:, feed:), net, supply, board.projects, None)
+    Plan(
+      Board(..board, projects:, feed:),
+      net,
+      supply,
+      board.projects,
+      None,
+      pushes(board, side),
+    )
   apply_walls(plan, side)
 }
 
@@ -1086,7 +1162,14 @@ pub fn observe(
 ) -> Model {
   let supply = resolve(board)
   let plan =
-    Plan(board, budget(board, side, supply), supply, board.projects, None)
+    Plan(
+      board,
+      budget(board, side, supply),
+      supply,
+      board.projects,
+      None,
+      telemetry.pushes,
+    )
   let selected = case model.selected {
     Focus(id) | Pulling(id, _) | Linking(id) ->
       case dict.has_key(board.nodes, id) {
@@ -1111,11 +1194,7 @@ pub fn observe(
   }
   let press = case model.press {
     Some(p) ->
-      case
-        !telemetry.locked
-        && dict.has_key(board.nodes, p.a)
-        && { p.a == p.b || line(board, p.a, p.b) != Error(Nil) }
-      {
+      case !telemetry.locked && dict.has_key(board.nodes, p.site) {
         True -> model.press
         False -> None
       }
@@ -1247,16 +1326,9 @@ fn nearest(model: Model, p: Point) -> Result(Int, String) {
 }
 
 /// The drag preview and the committed work order use the same snap point,
-/// source, labour cost and target rating.
+/// source and construction cost.
 pub type Proposal {
-  Proposal(
-    from: Int,
-    to: Int,
-    at: Point,
-    junction: Bool,
-    rating: Int,
-    cost: Int,
-  )
+  Proposal(from: Int, to: Int, at: Point, junction: Bool, cost: Int)
 }
 
 // Round once per new segment.
@@ -1291,10 +1363,6 @@ fn proposal(
     Some(id) -> #(id, node(board, id).at, False)
     None -> #(next_id(board), p, True)
   }
-  let rating = case line(board, a, b) {
-    Ok(l) -> l.rating
-    Error(_) -> 0
-  }
   case a == b {
     True -> Error("Pull away from the node.")
     _
@@ -1304,9 +1372,9 @@ fn proposal(
       || at.y > height - margin
     -> Error("Drop inside the field, away from the edge.")
     _ ->
-      case online(model, a), project(board, a, b) {
+      case online(model, a), line(board, a, b) {
         False, _ -> Error("Pull from one of your online nodes.")
-        _, Ok(_) -> Error("Work is already underway on this line.")
+        _, Ok(_) -> Error("Already connected. Conduits widen automatically.")
         True, _ -> {
           let overlaps =
             junction
@@ -1325,14 +1393,7 @@ fn proposal(
             _, _, True, _ -> Error("Conduits only connect your nodes.")
             _, _, _, 0 -> Error("No energy can reach this source.")
             _, _, _, _ ->
-              Ok(Proposal(
-                a,
-                b,
-                at,
-                junction,
-                rating + 1,
-                price(source.at, at, junction),
-              ))
+              Ok(Proposal(a, b, at, junction, price(source.at, at, junction)))
           }
         }
       }
@@ -1392,7 +1453,6 @@ fn commit(
 fn build(model: Model, proposal: Result(Proposal, String)) -> Model {
   case proposal {
     Error(reason) -> reject(select(model, Idle), reason)
-    Ok(q) if q.rating > 1 -> mode(model, q.from, q.to, True)
     Ok(q) -> {
       let board = model.plan.board
       let work = order(q)
@@ -1401,14 +1461,8 @@ fn build(model: Model, proposal: Result(Proposal, String)) -> Model {
           dict.insert(board.nodes, q.to, Node(q.to, active(model), q.at, 0))
         False -> board.nodes
       }
-      let l = case line(board, q.from, q.to) {
-        Ok(l) -> l
-        Error(_) -> Link(q.from, q.to, 0)
-      }
-      let links = case l.rating {
-        0 -> [l, ..board.links]
-        _ -> board.links
-      }
+      let l = Link(q.from, q.to, 0)
+      let links = [l, ..board.links]
       let next =
         Board(
           ..board,
@@ -1466,48 +1520,27 @@ pub fn can_upgrade(model: Model, id: Int) -> Bool {
   && { upgrading(b, id, id) || project(b, id, id) == Error(Nil) }
 }
 
-fn mode(model: Model, a: Int, b: Int, enabled: Bool) -> Model {
+fn mode(model: Model, id: Int, enabled: Bool) -> Model {
   let board = unspent(model.plan)
   let side = active(model)
-  let pair = key(a, b)
-  let allowed = case a == b, line(board, a, b) {
-    True, _ -> can_upgrade(model, a)
-    False, Ok(l) -> l.rating > 0 && owner(board, l) == Some(side)
-    _, _ -> False
-  }
-  case allowed && upgrading(board, a, b) != enabled {
+  let pair = key(id, id)
+  case can_upgrade(model, id) && upgrading(board, id, id) != enabled {
     False -> model
     True -> {
       let modes = case enabled {
         True -> set.insert(board.tech.modes, pair)
         False -> set.delete(board.tech.modes, pair)
       }
-      let offline = case a == b && core(a), enabled {
+      let offline = case core(id), enabled {
         True, True -> set.insert(board.offline, side)
         True, False -> set.delete(board.offline, side)
         _, _ -> board.offline
       }
-      let work = case a == b {
-        True -> dict.delete(board.tech.work, a)
-        False -> board.tech.work
-      }
+      let work = dict.delete(board.tech.work, id)
       let board =
         Board(..board, tech: Tech(..board.tech, modes:, work:), offline:)
-      let selected = case a == b {
-        True -> Focus(a)
-        False -> Wire(a, b)
-      }
-      commit(model, fresh(board, side), selected, "")
+      commit(model, fresh(board, side), Focus(id), "")
     }
-  }
-}
-
-/// Keyboard equivalent of retracing the selected line.
-pub fn redraw(model: Model, a: Int, b: Int) -> Result(Proposal, String) {
-  let board = model.plan.board
-  case proposal(model, a, node(board, b).at, Some(b)) {
-    Ok(q) -> Ok(q)
-    Error(_) -> proposal(model, b, node(board, a).at, Some(a))
   }
 }
 
@@ -1516,7 +1549,6 @@ pub fn redraw(model: Model, a: Int, b: Int) -> Result(Proposal, String) {
 pub fn can_switch(model: Model, l: Link) -> Bool {
   let board = model.plan.board
   l.rating > 0
-  && !upgrading(board, l.a, l.b)
   && project(board, l.a, l.b) == Error(Nil)
   && owner(board, l) == Some(active(model))
   && before_orders(model)
@@ -1726,6 +1758,32 @@ fn settle(plan: Plan, side: Side, t: Transit) -> Plan {
   Plan(..plan, board:, transit: Some(Transit(..t, balances:)))
 }
 
+// The drag estimate and the real turn apply the same fractional growth.
+fn grow_lines(board: Board, pressure: Dict(#(Int, Int), Push)) -> Board {
+  let #(tech, links) =
+    list.map_fold(board.links, board.tech, fn(tech, l) {
+      let pair = key(l.a, l.b)
+      case dict.get(pressure, pair) {
+        Ok(push) if push.overflow > 0 -> {
+          let overflow =
+            push.overflow + result.unwrap(dict.get(tech.growth_carry, pair), 0)
+          let spent =
+            result.unwrap(dict.get(tech.fractions, pair), 0) + overflow / 10
+          let #(rating, rest) = widen(line_price(board, l), l.rating, spent)
+          let tech =
+            Tech(
+              ..tech,
+              fractions: dict.insert(tech.fractions, pair, rest),
+              growth_carry: dict.insert(tech.growth_carry, pair, overflow % 10),
+            )
+          #(tech, Link(..l, rating:))
+        }
+        _ -> #(tech, l)
+      }
+    })
+  Board(..board, tech:, links:)
+}
+
 fn activate(plan: Plan, side: Side) -> Board {
   let board = plan.board
   let nodes =
@@ -1740,18 +1798,12 @@ fn activate(plan: Plan, side: Side) -> Board {
         _, _, _ -> n
       }
     })
-  let #(fractions, links) =
-    list.map_fold(board.links, board.tech.fractions, fn(fractions, l) {
-      let pair = key(l.a, l.b)
-      case project(board, l.a, l.b), upgrading(board, l.a, l.b) {
-        Ok(p), True -> {
-          let spent =
-            result.unwrap(dict.get(fractions, pair), 0) + p.total - p.left
-          let #(rating, rest) = widen(line_price(board, l), l.rating, spent)
-          #(dict.insert(fractions, pair, rest), Link(..l, rating:))
-        }
-        Ok(p), False if p.left == 0 -> #(fractions, Link(..l, rating: 1))
-        _, _ -> #(fractions, l)
+  let grown = grow_lines(board, plan.pushes)
+  let links =
+    list.map(grown.links, fn(l) {
+      case project(board, l.a, l.b) {
+        Ok(p) if p.left == 0 -> Link(..l, rating: 1)
+        _ -> l
       }
     })
   let #(devices, funding) =
@@ -1782,7 +1834,7 @@ fn activate(plan: Plan, side: Side) -> Board {
     nodes:,
     links:,
     devices:,
-    tech: Tech(..board.tech, fractions:, funding:),
+    tech: Tech(..grown.tech, funding:),
     projects: list.filter(real_orders(board, board.projects), fn(p) {
       p.left > 0
     }),
@@ -1906,6 +1958,7 @@ fn remove_node(board: Board, id: Int) -> Board {
       ..t,
       modes: set.filter(t.modes, keep),
       fractions: dict.filter(t.fractions, fn(pair, _) { keep(pair) }),
+      growth_carry: dict.filter(t.growth_carry, fn(pair, _) { keep(pair) }),
       priority: dict.filter(t.priority, fn(_, to) { to != id }),
       aim: dict.filter(t.aim, fn(_, to) { to != id }),
       work: dict.filter(t.work, fn(gun, _) { dict.get(t.aim, gun) != Ok(id) }),
@@ -2195,9 +2248,7 @@ pub fn update(model: Model, msg: Msg) -> Model {
         }
       }
     }
-    CheckUpgrade(checked), _, Focus(id) -> mode(model, id, id, checked)
-    Upgrade, _, Wire(a, b) ->
-      mode(model, a, b, !upgrading(model.plan.board, a, b))
+    CheckUpgrade(checked), _, Focus(id) -> mode(model, id, checked)
 
     Install(kind), _, Focus(id) -> install(model, id, kind)
     _, _, _ -> model

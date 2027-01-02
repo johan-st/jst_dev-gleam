@@ -113,7 +113,8 @@ fn instructions(m: Model) {
             "Your core supplies 4 energy every 8 seconds. Numbers on nodes show available power. A gold ring shows stored energy.",
             "Every junction starts at zero. Hold still, slide onto a field, then keep holding to spend incoming power. Lift to stop. Paid dots finish their trip. You can grow all three capabilities on the same node.",
             "Tap to inspect. The buttons below the map queue a fixed spend of 3 energy on attack or 2 on shield or storage. Stop early to keep partial work.",
-            "Hold a conduit to widen it or your core to raise output. They pause while upgrading. Boost restarts them automatically. Equal gains cost twice as much every +4 output or storage, +40 attack or shield reach, or +2 slots.",
+            "Hold your core to raise output. It pauses while upgrading. Boost restarts it automatically after +4 output.",
+            "Push splits equally across outgoing conduits, even on idle branches. Each line uses 10% of its overflow to widen automatically. Tap a line to compare push and actual flow.",
             "Attack uses 1 energy per shot and a dot per 45° turn. Aim locks a target. Shields shrink under fire. A dot of shield charge intercepts 3 enemy dots. Hits consume up to 1.25 shield energy. Empty shields block nothing.",
             "Storage fills from spare power. Crossing conduits lose 1 slot and 1 energy each. Five hits remove a junction and its lines. Cores have 60 HP.",
           ],
@@ -332,23 +333,9 @@ fn actions(m: Model) -> List(Element(Msg)) {
     grid.Wire(a, z) ->
       case grid.line(b, a, z) {
         Ok(l) if l.rating > 0 ->
-          case grid.owner(b, l) == Some(own), grid.upgrading(b, a, z) {
-            False, _ -> []
-            True, True -> [
-              tool("Stop", "upgrade", ui.ColorOrange, True, grid.Upgrade),
-            ]
-            True, _ -> {
-              let wider =
-                tool("Upgrade", "Capacity", ui.ColorOrange, True, grid.Upgrade)
-              case m.phase {
-                live.Live -> [
-                  wider,
-                  tool("Boost", "×2", ui.ColorTeal, True, grid.Boost),
-                  switch(m, l),
-                ]
-                _ -> [wider, switch(m, l)]
-              }
-            }
+          case grid.owner(b, l) == Some(own) {
+            True -> [switch(m, l)]
+            False -> []
           }
         _ -> []
       }
@@ -374,16 +361,12 @@ fn switch(m: Model, l: grid.Link) {
 fn holding(m: Model, p: grid.Press) {
   let b = m.game.plan.board
   let value = case p.command {
-    "hold_attack" -> "Attack range " <> num(grid.reach(b, p.a))
-    "hold_shield" -> "Shield width " <> num(2 * grid.span(b, p.a))
-    "hold_storage" -> "Storage capacity " <> energy(grid.storage_size(b, p.a))
+    "hold_attack" -> "Attack range " <> num(grid.reach(b, p.site))
+    "hold_shield" -> "Shield width " <> num(2 * grid.span(b, p.site))
+    "hold_storage" ->
+      "Storage capacity " <> energy(grid.storage_size(b, p.site))
     "hold_core" ->
-      "Core output " <> energy(grid.production(grid.node(b, p.a).invest))
-    "hold_line" ->
-      case grid.line(b, p.a, p.b) {
-        Ok(l) -> "Line capacity " <> energy(grid.width_of(b, l))
-        _ -> ""
-      }
+      "Core output " <> energy(grid.production(grid.node(b, p.site).invest))
     _ -> ""
   }
   case value, m.phase {
@@ -392,9 +375,7 @@ fn holding(m: Model, p: grid.Press) {
     _, _ ->
       value
       <> " · Release to stop\n"
-      <> case
-        p.a == p.b && !grid.core(p.a) && grid.available(m.game, p.a) == 0
-      {
+      <> case !grid.core(p.site) && grid.available(m.game, p.site) == 0 {
         True -> "Waiting for power"
         False -> "Collecting power"
       }
@@ -516,7 +497,7 @@ fn help(m: Model) {
     live.Local ->
       "Release on a field to order work for the turn. Undo changes before ending your turn."
     _ ->
-      "Stay on a field to spend incoming power. Lift to stop. Paid dots finish their trip. Hold a core or conduit to upgrade it directly."
+      "Stay on a field to spend incoming power. Lift to stop. Paid dots finish their trip. Hold your core to raise output."
   }
   sheet(
     "How to play",
@@ -527,6 +508,9 @@ fn help(m: Model) {
       ),
       ui.help_text(
         "Every junction starts at zero. Tap an action below the board to spend the shown energy. You can add all three abilities to one node. Work pauses the node. Costs rise exponentially.",
+      ),
+      ui.help_text(
+        "Push splits equally across outgoing lines, even when idle. Each line passes on what fits and uses 10% of the overflow to widen. Tap a line to inspect push and flow. ↗ means it is growing.",
       ),
       ui.help_text(
         "Attack fires automatically. Aim marks a target. A shot costs 1 energy, each 45° turn costs one dot. 10 dots = 1 energy.",

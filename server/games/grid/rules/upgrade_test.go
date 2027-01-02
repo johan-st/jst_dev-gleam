@@ -116,9 +116,6 @@ func TestSequentialCoreBoostsStopAtExactPrice(t *testing.T) {
 func TestLegacyWideLineCannotOverflow(t *testing.T) {
 	s := feeder(314, 150)
 	l := &s.Lines[0]
-	if s.boostCost(l) <= 0 {
-		t.Fatal("overflow in legacy boost quote")
-	}
 	s.investLine(l, 10)
 	if l.Rating != 150 || l.Invest != 10 {
 		t.Fatal("legacy upgrade overflow", l)
@@ -139,20 +136,6 @@ func TestExponentialConduitPrices(t *testing.T) {
 			t.Fatal("wrong incremental slot price", l)
 		}
 	}
-	s = feeder(314, 2)
-	quote := s.Snapshot().Lines[0].BoostCost
-	if quote != 690 {
-		t.Fatal("incorrect price for two more slots", quote)
-	}
-	apply(t, &s, 0, Command{Action: "boost", From: 0, To: 2})
-	advance(&s, Cycle)
-	if !s.Lines[0].Mode || s.Lines[0].Boost != quote-400 {
-		t.Fatal("second boost undercharged", s.Lines)
-	}
-	advance(&s, Cycle)
-	if s.Lines[0].Mode || s.Lines[0].Rating != 4 || s.Lines[0].Invest != 7 {
-		t.Fatal("lost partial slot", s.Lines)
-	}
 }
 
 func TestBoostUsesPaidWorkAndReopensWithoutAnOrder(t *testing.T) {
@@ -164,29 +147,13 @@ func TestBoostUsesPaidWorkAndReopensWithoutAnOrder(t *testing.T) {
 		t.Fatal("boost must grow continuously while offline", n)
 	}
 	advance(&s, 2*Cycle)
-	if n.Mode || n.Goal != 0 || n.output() < 800 || s.Snapshot().Available[2] != 100 {
+	if n.Mode || n.Goal != 0 || n.output() < 800 || s.Snapshot().Available[2] != s.lineWidth(&s.Lines[0]) || s.Lines[0].Invest == 0 {
 		t.Fatal("boost failed to restore supply", n)
 	}
 	saved := n.Invest
 	advance(&s, Cycle)
 	if n.Invest != saved {
 		t.Fatal("core boost ran past its goal")
-	}
-	l := &s.Lines[0]
-	l.Invest = 50
-	apply(t, &s, 0, Command{Action: "boost", From: 2, To: 0})
-	if !l.Mode || l.Boost != 300 || s.Snapshot().Available[2] != 0 {
-		t.Fatal("unfunded double", l)
-	}
-	advance(&s, Cycle)
-	if l.Mode || l.Boost != 0 || s.lineWidth(l) != 257 || s.Snapshot().Available[2] != 257 {
-		t.Fatal("fractional width was lost or exceeded", l)
-	}
-	apply(t, &s, 0, Command{Action: "boost", From: 0, To: 2})
-	advance(&s, 3)
-	apply(t, &s, 0, Command{Action: "reopen", From: 0, To: 2})
-	if l.Mode || l.Boost != 0 || s.lineWidth(l) <= 257 {
-		t.Fatal("stopping must keep work", l)
 	}
 }
 
@@ -213,13 +180,10 @@ func TestEarlyDeviceWaitsForJunctionAndFullPayment(t *testing.T) {
 			t.Fatal("device received power before junction was built", s)
 		}
 		advance(&s, Cycle)
-		// Nine arrivals. The tenth dot still occupies the single slot.
-		if s.Nodes[2].Build != cost-90 || len(s.Dots) != 1 || s.Dots[0].Amount != DotEnergy {
-			t.Fatal("installation bypassed the feeder", s.Nodes[2])
-		}
-		advance(&s, 2)
-		if s.Nodes[2].Build != cost-100 {
-			t.Fatal("tenth dot missing")
+		// Pressure shortens the trip. Only arrivals pay for the device.
+		line := s.Lines[0]
+		if line.Flow <= 90 || line.Invest <= 0 || s.Nodes[2].Build != cost-line.Flow || len(s.Dots) != 1 || s.Dots[0].Amount != DotEnergy {
+			t.Fatal("installation bypassed the feeder", s.Nodes[2], line)
 		}
 		advance(&s, 2*Cycle)
 		if !s.Nodes[2].active() || s.Nodes[2].Funding != "" || s.Nodes[2].Attack+s.Nodes[2].Bank+s.Nodes[2].Barrier/Interception != cost {
@@ -262,18 +226,17 @@ func TestHoldRoutesOnlyPaidDotsToIndependentCapabilities(t *testing.T) {
 
 func TestHoldsExpireWithoutClosingOtherWork(t *testing.T) {
 	s := feeder(314, 1)
-	for _, c := range []Command{{Action: "hold_core"}, {Action: "hold_line", From: 0, To: 2}} {
-		apply(t, &s, 0, c)
-		advance(&s, 6)
-		apply(t, &s, 0, c)
-		advance(&s, 6)
-		if !s.Nodes[0].Mode && !s.Lines[0].Mode {
-			t.Fatal("lost hold before lease expired")
-		}
-		advance(&s, holdTicks)
-		if s.Nodes[0].Mode || s.Lines[0].Mode {
-			t.Fatal("hold leaked")
-		}
+	c := Command{Action: "hold_core"}
+	apply(t, &s, 0, c)
+	advance(&s, 6)
+	apply(t, &s, 0, c)
+	advance(&s, 6)
+	if !s.Nodes[0].Mode {
+		t.Fatal("lost hold before lease expired")
+	}
+	advance(&s, holdTicks)
+	if s.Nodes[0].Mode {
+		t.Fatal("hold leaked")
 	}
 	apply(t, &s, 0, Command{Action: "boost"})
 	apply(t, &s, 0, Command{Action: "release"})
@@ -352,9 +315,7 @@ func TestEvenTheLongestConduitBenefitsFromOneDot(t *testing.T) {
 func TestFractionalCapacityImprovesTravel(t *testing.T) {
 	s := feeder(314, 1)
 	l := &s.Lines[0]
-	apply(t, &s, 0, Command{Action: "widen", From: 0, To: 2})
-	advance(&s, 2)
-	apply(t, &s, 0, Command{Action: "reopen", From: 2, To: 0})
+	s.investLine(l, DotEnergy)
 	if l.Rating != 1 || s.Snapshot().Available[2] != 106 {
 		t.Fatal("first dot", s)
 	}
@@ -366,10 +327,5 @@ func TestFractionalCapacityImprovesTravel(t *testing.T) {
 	}
 	if total != 250 {
 		t.Fatal("53 trips at 1.06 slots should take 250 ticks", total)
-	}
-	apply(t, &s, 0, Command{Action: "widen", From: 0, To: 2})
-	advance(&s, 17*Cycle)
-	if l.Rating != 8 || !l.Mode || s.Snapshot().Available[2] != 0 {
-		t.Fatal("exponential price or flow during upgrade", l)
 	}
 }

@@ -18,14 +18,16 @@ func TestDotArrivesOnlyAfterFlight(t *testing.T) {
 	s := feeder(314, 1)
 	s.Nodes[2].Bank = AccumulatorCost
 	advance(&s, 2)
-	if len(s.Dots) != 1 || s.Dots[0].Amount != 10 || s.Dots[0].End != 7 || s.Snapshot().Lines[0].Used != 1 {
+	if len(s.Dots) != 1 || s.Dots[0].Amount != 10 || s.Dots[0].End <= s.Tick || s.Snapshot().Lines[0].Used != 1 {
 		t.Fatal("one occupied slot", s)
 	}
-	advance(&s, 4)
+	advance(&s, s.Dots[0].End-s.Tick-1)
 	if len(s.Dots) != 1 || s.Nodes[2].Charge != 0 {
 		t.Fatal("credited before arrival", s)
 	}
-	advance(&s, 46)
+	for s.Nodes[2].Charge < 100 && s.Tick < Cycle+2 {
+		s.Step()
+	}
 	if s.Nodes[2].Charge != 100 || s.Lines[0].Flow != 100 || len(s.Dots) != 1 {
 		t.Fatal("ten received dots must equal one energy", s)
 	}
@@ -37,36 +39,17 @@ func TestDotArrivesOnlyAfterFlight(t *testing.T) {
 	}
 }
 
-func TestWidenClosesBothDirectionsAndCostsDots(t *testing.T) {
-	for _, reverse := range []bool{false, true} {
-		s := feeder(314, 1)
-		s.Nodes[2].Bank = AccumulatorCost
-		advance(&s, 2)
-		a, b := 0, 2
-		if reverse {
-			a, b = b, a
-		}
-		apply(t, &s, 0, Command{Action: "build", From: a, To: b})
-		l := &s.Lines[0]
-		if len(s.Dots) != 0 || !l.Mode || l.Invest != 10 || s.lineWidth(l) != 106 || s.Snapshot().Available[2] != 0 {
-			t.Fatal("in-flight energy must pay the closed line", s)
-		}
-		if s.Apply(0, Command{Action: "switch", From: b, To: a}) == nil {
-			t.Fatal("reopened before payment")
-		}
-		for l.Rating < 2 && s.Tick < 30 {
-			s.Step()
-			if len(s.Dots) > 0 || s.Nodes[2].Charge != 0 || l.Flow != 0 {
-				t.Fatal("power leaked during work", s)
+func TestConduitsRejectManualUpgradesWithoutDisturbingFlow(t *testing.T) {
+	s := feeder(314, 1)
+	s.Nodes[2].Bank = AccumulatorCost
+	advance(&s, 2)
+	before := s.Clone()
+	for _, action := range []string{"widen", "reopen", "hold_line", "boost", "build"} {
+		for _, ends := range [][2]int{{0, 2}, {2, 0}} {
+			c := Command{Action: action, From: ends[0], To: ends[1]}
+			if s.Apply(0, c) == nil || !reflect.DeepEqual(before, s) {
+				t.Fatalf("manual command changed a live line: %+v", c)
 			}
-		}
-		if l.Rating != 2 || s.Tick != 25 {
-			t.Fatal("wrong widening bill", s)
-		}
-		apply(t, &s, 0, Command{Action: "reopen", From: a, To: b})
-		advance(&s, 3)
-		if len(s.Dots) != 2 || s.Snapshot().Lines[0].Used != 2 {
-			t.Fatal("slots did not double", s)
 		}
 	}
 }

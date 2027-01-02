@@ -6,6 +6,11 @@ import "math"
 // Current holds always have a lease. An old open-ended site upgrade has
 // no chosen capability and must not keep drawing power after a restart.
 func (s *State) RestoreCapabilities() {
+	// Resume old manual upgrades as open lines. Keep their paid Invest
+	// and honor any upgrade dots already travelling to an endpoint.
+	for i := range s.Lines {
+		s.Lines[i].LegacyMode, s.Lines[i].LegacyBoost = false, 0
+	}
 	for i := range s.Nodes {
 		n := &s.Nodes[i]
 		if n.ID < 2 {

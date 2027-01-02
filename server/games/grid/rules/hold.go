@@ -56,26 +56,7 @@ const holdTicks = 9
 func (s *State) hold(n *Node, c Command) error {
 	until := s.Tick + holdTicks
 	if c.From != c.To {
-		l := s.line(c.From, c.To)
-		if l == nil || l.Rating == 0 {
-			return errors.New("Choose a completed conduit.")
-		}
-		if c.Action == "release" {
-			if l.HoldUntil > 0 {
-				l.HoldUntil, l.Mode = 0, false
-			}
-			return nil
-		}
-		if c.Action != "hold_line" {
-			return errors.New("Choose a conduit.")
-		}
-		if l.HoldUntil == 0 {
-			if err := s.setLineMode(l, n.ID, true, false); err != nil {
-				return err
-			}
-		}
-		l.HoldUntil = until
-		return nil
+		return errors.New("Choose a node.")
 	}
 	if c.Action == "release" {
 		if n.HoldUntil > 0 {
@@ -110,12 +91,6 @@ func (s *State) expireHolds() {
 		n := &s.Nodes[i]
 		if n.HoldUntil > 0 && n.HoldUntil < s.Tick {
 			n.Mode, n.Funding, n.HoldUntil = false, "", 0
-		}
-	}
-	for i := range s.Lines {
-		l := &s.Lines[i]
-		if l.HoldUntil > 0 && l.HoldUntil < s.Tick {
-			l.HoldUntil, l.Mode = 0, false
 		}
 	}
 }

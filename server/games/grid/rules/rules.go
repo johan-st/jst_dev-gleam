@@ -50,16 +50,17 @@ type Node struct {
 	LegacyDebt   int    `json:"Debt"`
 }
 
-// A completed line has one slot per rating. Work closes every slot.
-// History counts actual deliveries and shield losses in five-tick bins.
+// A completed line has one slot per rating. Push and Overflow are
+// independent of actual deliveries, both measured per cycle.
 type Line struct {
-	A, B, Rating    int
-	Flow, Used      int
-	Mode            bool
-	Invest, Phase   int
-	Boost           int // remaining automatic work in hundredths of an energy
-	HoldUntil       int
-	BoostCost       int `json:",omitempty"` // quoted by Snapshot for an idle line
+	A, B, Rating   int
+	Flow, Used     int
+	Invest, Phase  int
+	Push, Overflow int
+	GrowthCarry    int
+	// Older clients require these keys while a release rolls out.
+	LegacyMode      bool `json:"Mode"`
+	LegacyBoost     int  `json:"Boost"`
 	Delivered, Lost [10]int
 	// Signed power stopped at enemy barriers, in the same units as Flow.
 	Stopped, StopX   int
@@ -193,7 +194,7 @@ func (s *State) Apply(side int, c Command) error {
 	}
 	kind := c.Action == Shooter || c.Action == Shield || c.Action == Accumulator
 	switch c.Action {
-	case "release", "hold_line", "hold_core", "hold_attack", "hold_shield", "hold_storage":
+	case "release", "hold_core", "hold_attack", "hold_shield", "hold_storage":
 		return s.hold(from, c)
 	case "stop":
 		if from.Build <= 0 {
@@ -210,26 +211,20 @@ func (s *State) Apply(side int, c Command) error {
 	}
 	switch c.Action {
 	case "boost":
-		if c.From == c.To {
-			if from.ID >= 2 {
-				return errors.New("Choose a core or a completed conduit.")
-			}
-			if err := s.setMode(from, true); err != nil {
-				return err
-			}
-			from.Goal = from.output() + 400
-			// Doubling 1 + Invest/600 adds exactly four output.
-			from.Boost = from.Invest + 600
-			return nil
+		if c.From != c.To || from.ID >= 2 {
+			return errors.New("Only a core can boost.")
 		}
-		return s.setLineMode(s.line(c.From, c.To), from.ID, true, true)
+		if err := s.setMode(from, true); err != nil {
+			return err
+		}
+		from.Goal = from.output() + 400
+		from.Boost = from.Invest + 600
+		return nil
 	case "upgrade", "resume":
 		if from.ID >= 2 {
 			return errors.New("Choose attack, shield or storage.")
 		}
 		return s.setMode(from, c.Action == "upgrade")
-	case "widen", "reopen":
-		return s.setLineMode(s.line(c.From, c.To), from.ID, c.Action == "widen", false)
 	case "target":
 		if from.Attack <= 0 || !from.active() {
 			return errors.New("Choose an active shooter.")
@@ -243,7 +238,7 @@ func (s *State) Apply(side int, c Command) error {
 	}
 	if c.Action == "switch" {
 		l := s.line(c.From, c.To)
-		if l == nil || l.Rating == 0 || l.Mode || l.Cost > 0 || s.node(c.To).Side != side {
+		if l == nil || l.Rating == 0 || l.Cost > 0 || s.node(c.To).Side != side {
 			return errors.New("Only a completed supply line can switch.")
 		}
 		l.Off = !l.Off
@@ -292,9 +287,8 @@ func (s *State) Apply(side int, c Command) error {
 	if to.Side != side {
 		return errors.New("Conduits only connect friendly nodes.")
 	}
-	l := s.line(from.ID, to.ID)
-	if l != nil {
-		return s.setLineMode(l, from.ID, true, false)
+	if s.line(from.ID, to.ID) != nil {
+		return errors.New("Already connected. Blocked power widens conduits automatically.")
 	}
 	if len(s.Lines) >= MaxLines {
 		return errors.New("The field is full.")
@@ -312,6 +306,7 @@ func (s *State) Step() {
 	}
 	s.Tick++
 	s.expireHolds()
+	s.growConduits()
 	for i := range s.Nodes {
 		if s.Nodes[i].Attack > 0 {
 			s.aim(&s.Nodes[i])
@@ -321,7 +316,7 @@ func (s *State) Step() {
 	s.transport(&nets)
 	for i := range s.Lines {
 		l := &s.Lines[i]
-		if !l.Mode && l.Cost > 0 && l.Left == 0 {
+		if l.Cost > 0 && l.Left == 0 {
 			l.Rating = 1
 			l.Cost = 0
 			l.Junction = false

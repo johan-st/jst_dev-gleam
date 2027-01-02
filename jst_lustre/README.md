@@ -55,11 +55,22 @@ power or blocking a shot shortens it. A direct hit on the node costs both
 HP and shield charge. At zero width nothing is blocked, even at the center.
 Use Shield to recharge. There is no passive reset.
 
-Hold a core to increase production or a conduit to increase capacity.
-Lifting restarts it. To keep upgrading hands-free, select **Upgrade** or
-retrace a conduit. Select **Stop upgrade** to restart. **Boost** restarts
-automatically after adding 4 output or doubling the actual line capacity.
-A core spends its entire output internally during upgrades.
+Hold a core to increase production. Lifting restarts it. To keep upgrading
+hands-free, select **Upgrade** and then **Stop upgrade** to restart.
+**Boost** restarts automatically after adding 4 output. A core spends
+its entire output internally during upgrades.
+
+Conduits grow automatically. Tap a line to compare **Push** with **Flow**.
+Push starts at the core and splits evenly among completed, switched-on
+lines. Each junction combines incoming push and splits it across its other
+lines. With 4 output and two short one-slot lines, each starts with 2 push,
+passes 1 onward and invests 10% of the remaining 1 in capacity per cycle.
+The overflow falls as the line grows. Long trips reduce throughput.
+
+Push ignores demand, stored power and interceptions. Even idle branches
+grow. A loop carries each wave across each line once. Simultaneous opposed
+pushes cancel. Actual dots still follow demand and pay the full cost of
+work. Growth never closes a line or draws dots away from consumers.
 
 An equal gain costs twice as much for each extra 4 output, 4 storage,
 40 attack range, 40 shield reach per side or 2 conduit slots. The first
@@ -75,8 +86,7 @@ Upgrade speed depends on delivered power. There is no timer or level cap.
   the number of dots in transit and the fraction speeds up trips. A
   basic trip takes at least 0.8 seconds and covers up to 60 map units
   per tick. A dot waiting to hop holds its slot. Shorter hops can improve
-  throughput. While upgrading, both directions close. Dots already inside
-  the line fund the upgrade and either end can supply it.
+  throughput. A ↗ next to the capacity means the line is growing.
 - A live conduit crossing costs each side 1 energy and 1 slot per cycle.
   Tap the crossing to switch a line. Construction, upgrades and weapons
   share reachable power one dot at a time. Surplus that cannot be stored
@@ -114,12 +124,12 @@ keyboard, focus **+**, press Enter, move with the arrows and press Enter
 again to place a junction. The arrows follow screen orientation.
 
 Releasing on a capability orders one fixed payment. Holding and releasing a
-core or conduit starts its ongoing upgrade. Power is allocated once per
-turn. Each slot carries up to 10 dots per turn. **Undo** restores the
+core starts its ongoing upgrade. Power is allocated once per turn. Each
+slot carries up to 10 dots per turn. Lines widen at handoff. **Undo** restores the
 previous plan. Switch lines before placing orders. **End turn** applies
 the power spent on upgrades, completes funded builds, stores surplus,
 resolves shots and hands the board to the other player. Interceptions
-consume shield charge. Core and conduit upgrades persist until stopped.
+consume shield charge. Core upgrades persist until stopped.
 
 The [power model](src/games/grid/power.gleam) uses integer hundredths
 for generation, loads and flow. Junctions conserve current. A conduit
