@@ -75,11 +75,12 @@ func accessSiteWithContext(t *testing.T, parent context.Context) (*httpServer, M
 		cancel()
 		t.Fatal(err)
 	}
-	storage, err := roomspace.Open(ctx, nc)
+	storage, closeStorage, err := roomspace.Open(ctx, nc)
 	if err != nil {
 		cancel()
 		t.Fatal(err)
 	}
+	t.Cleanup(closeStorage)
 	games, err := hnefatafl.NewWithStorage(ctx, nc, storage)
 	if err != nil {
 		cancel()

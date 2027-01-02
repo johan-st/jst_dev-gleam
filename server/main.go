@@ -227,10 +227,11 @@ func run(
 	}
 	defer articleRepo.Close()
 
-	storage, err := roomspace.Open(ctx, nc)
+	storage, closeStorage, err := roomspace.Open(ctx, nc)
 	if err != nil {
 		return startupFailure("room_storage", err)
 	}
+	defer closeStorage()
 	games, err := hnefatafl.NewWithStorage(ctx, nc, storage)
 	if err != nil {
 		return startupFailure("hnefatafl", err)
