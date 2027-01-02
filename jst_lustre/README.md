@@ -14,14 +14,14 @@ gleam test
 Open `/games/grid` and choose **Play computer** to start as Teal, or
 **Invite a friend** to share a private Pink seat. Guests can play without
 an account. The host can share a separate read-only spectator link.
-The clock starts once both players have joined. Refreshing the same tab
+The match starts once both players have joined. Refreshing the same tab
 reconnects to your seat while the match continues.
 
 ### Real time
 
 The board fills the viewport. The active side starts at the bottom in
 portrait and at the left in landscape. Rotation only changes the camera.
-The game keeps the same 960 × 720 coordinates, distances and clock.
+The game keeps the same 960 × 720 coordinates, distances and simulation state.
 Spectators see Teal's perspective.
 
 Pull from the core or the **+** handle to build a junction. Connect
@@ -31,31 +31,33 @@ dismisses it. A device is a permanent upgrade to a completed junction.
 
 | Upgrade | Build cost | Operating cost | Effect |
 | --- | ---: | ---: | --- |
-| Shooter | 3 | 2 per shot | Fires at the nearest completed enemy node within 320 map units |
-| Shield | 2 | 1 per block | Intercepts a shot aimed at itself or a friendly node within 200 map units |
+| Shooter | 3 | 1 per shot | Fires at the nearest completed enemy node within 320 map units |
+| Shield | 2 | 1.25 per block | Intercepts a shot aimed at itself or a friendly node within 200 map units |
 
-- Both devices spend their own capacitor charge and take 8 seconds to
-  recover. The closest ready shield intercepts at impact. Two simultaneous
-  hits can get past a single shield. Power alone cannot damage anything.
-- Shots travel for 1.2 seconds. Each unblocked hit removes 1 HP. Five hits
-  capture a junction and remove its old lines, device, stored charge and
-  attached work. The core has 100 HP. Simultaneous core losses are a draw.
-- Matches target about 8 minutes. The clock counts down from a 10-minute
-  hard limit, with a draw at zero.
-- Node numbers show energy available over a 5-second cycle. These values
-  share supply. Gold rings show stored energy, moving dots show current,
-  and line numbers show usable capacity. Tap a line for exact flow.
+- Shoot as soon as the capacitor can pay. A full shooter can fire twice.
+  The closest charged shield intercepts each hit it can afford. An unblocked
+  hit takes 1 HP. Both sides fire before captures and damage are resolved.
+  The moving tracer shows a shot that has already resolved.
+- Five hits capture a junction and remove its old lines, device, stored charge
+  and attached work. The core has 60 HP. Simultaneous core losses are a draw.
+  Matches aim for about four minutes and have no deadline.
+- The number and gold ring on each junction show stored energy out of 2.
+  Cores show generation. Labels on working lines show flow / usable capacity
+  per five-second cycle. Tap a shooter to see the last second of incoming
+  energy and the firing rate that supply supports. Select a junction to check available power.
 - Only cores generate power, starting at 4 per cycle. Each level adds 4
-  up to 20 and requires one more connected junction. Upgrading pauses
-  generation, work and devices for 8 seconds.
+  up to 20 and requires one more connected junction. Upgrading stops generation
+  and construction for 8 seconds. Capacitors keep devices running.
 - A junction costs 1 plus 0.01 per map unit of new conduit. Each new lane
   costs the length of the route at that rate. There is no range limit on
   construction. New lines carry 1 per cycle. Older lanes keep working
   during upgrades.
 - Each active crossing cancels 1 unit and 1 lane on both sides. Tap the
-  crossing to switch your line. After crossings, reachable builds and
-  installations split power equally. Surplus core output charges completed
-  junctions up to 2 through spare capacity.
+  crossing to switch your line. Reachable builds, installations, shooters with
+  targets and recharging shields share the remaining supply equally. A full or
+  bottlenecked consumer releases its unused share. Spare generation precharges
+  plain junctions and idle shooters. Plain junctions can supply other loads.
+  Installed devices reserve their own charge.
 - Use **Menu** to read the rules, share a spectator link as host, resign or
   return to Games. A live match keeps running while you browse.
 
@@ -64,12 +66,15 @@ The [Go owner](../server/games/grid/service.go) advances each live room at
 accepted player orders. [The gateway](../server/web/grid.go) authenticates
 the WebSocket. The browser sends intentions and interpolates movement.
 JetStream keeps the latest checkpoint, command log and results for up to
-24 hours. Preview uses the machine's local storage, so a redeploy can clear it.
+24 hours. A room with no connected clients can release its worker after three
+minutes. Resuming restores the checkpoint and simulates up to ten minutes
+of missed play. Preview uses the machine's local storage, so a redeploy can clear it.
 
 From `server/`, run `go test ./games/grid/...` for simulation, replay and
 worker recovery tests. Set `GRID_DUELS=1` and run
 `go test -count=1 -v ./games/grid/rules -run TestDuelBalance` for 1,000
-seeded bot matches.
+seeded bot matches in mirrored pairs. The harness reports time to first shot,
+match duration, seat results and games still running after 12 minutes.
 
 ### Local turns
 
@@ -83,8 +88,8 @@ again to place a junction. The arrows follow screen orientation.
 Power is allocated once per turn. **Undo** restores the previous plan.
 Choose core upgrades and switches before placing orders. Upgrading takes
 one turn. **End turn** completes funded builds, charges existing capacitors,
-resolves automatic fire and hands the board to the other player. A device
-can act once per round. Each player sees their own core at the near edge.
+resolves all shots the active side can afford and hands the board to the
+other player. Each player sees their own core at the near edge.
 
 The [power model](src/games/grid/power.gleam) uses integer hundredths
 for generation, loads and flow. Junctions conserve current. A conduit

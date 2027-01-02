@@ -12,7 +12,6 @@ const (
 	Height      = 720
 	Cycle       = 50
 	UpgradeTime = 80
-	Limit       = 6000
 	MaxNodes    = 48
 	MaxLines    = 96
 	Storage     = 200
@@ -24,7 +23,10 @@ const (
 type Node struct {
 	ID, Side, X, Y, Level, Charge int
 	Device                        string
-	Build, Damage, ReadyAt, HitAt int
+	Build, Damage, HitAt, BlockAt int
+	// Last second of incoming capacitor energy in hundredths. A device
+	// can spend each delivery immediately regardless of the displayed rate.
+	Intake [10]int
 }
 
 // Line carries its original capacity during a widening project.
@@ -36,9 +38,9 @@ type Line struct {
 	Junction         bool
 }
 
-// Shot has a fixed target and side, even if its shooter changes hands.
+// Shot records a resolved hit for the renderer. It never schedules damage.
 type Shot struct {
-	Side, From, To, Start, Hit int
+	Side, From, To, Tick, Count int
 }
 
 // State is the complete checkpoint. Slice order is part of the rules.
@@ -165,7 +167,7 @@ func (s *State) Apply(side int, c Command) error {
 	if c.Action != "build" && c.Action != Shooter && c.Action != Shield {
 		return errors.New("Unknown order.")
 	}
-	net.addCharge(s, side, 100)
+	net.addCharge(s, side)
 	if !net.reachable()[from.ID] {
 		return errors.New("No power can reach the source.")
 	}
@@ -227,7 +229,7 @@ func (s *State) Apply(side int, c Command) error {
 }
 
 // Step resolves both networks from the same boundary. Neither side gets a
-// head start when lines finish, cores restart or opposing shots arrive.
+// head start when lines finish, cores restart or opposing shots fire.
 func (s *State) Step() {
 	if s.Winner != Playing {
 		return
@@ -237,9 +239,7 @@ func (s *State) Step() {
 		s.Lines[i].Flow = 0
 	}
 	for side := 0; side < 2; side++ {
-		if s.Offline[side] <= s.Tick {
-			s.work(side, &nets[side])
-		}
+		s.work(side, &nets[side])
 	}
 	for i := range s.Lines {
 		l := &s.Lines[i]
@@ -265,8 +265,6 @@ func (s *State) Step() {
 		s.Winner = 0
 	case wins[1]:
 		s.Winner = 1
-	case s.Tick >= Limit:
-		s.Winner = Draw
 	}
 }
 

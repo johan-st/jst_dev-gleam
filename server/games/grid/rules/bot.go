@@ -12,7 +12,7 @@ func (s *State) Bot(side, seed int) (Command, bool) {
 	guard := false
 	guns := 0
 	pending := false
-	var base, front, reinforce *Node
+	var defense, base, front, reinforce *Node
 	for i := range s.Nodes {
 		n := &s.Nodes[i]
 		if n.Side != side || n.ID < 2 {
@@ -35,6 +35,9 @@ func (s *State) Bot(side, seed int) (Command, bool) {
 		}
 		if n.Device == Shield {
 			guard = true
+			if path.Rating < 2 {
+				defense = n
+			}
 			continue
 		}
 		if n.Device == Shooter {
@@ -60,6 +63,10 @@ func (s *State) Bot(side, seed int) (Command, bool) {
 	}
 	if home.Level == 1 && guard {
 		return order("upgrade", side)
+	}
+	// Match the first firing line with enough supply for the home shield.
+	if guns > 0 && defense != nil {
+		return Command{Action: "build", From: side, To: defense.ID}, true
 	}
 	if reinforce != nil {
 		return Command{Action: "build", From: side, To: reinforce.ID}, true

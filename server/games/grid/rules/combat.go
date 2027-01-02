@@ -6,18 +6,19 @@ const (
 	Shield       = "shield"
 	ShooterCost  = 300
 	ShieldCost   = 200
-	ShotCost     = 200
-	BlockCost    = 100
+	ShotCost     = 100
+	BlockCost    = 125
 	ShooterRange = 320
 	ShieldRange  = 200
-	CoreHP       = 100
+	CoreHP       = 60
 	JunctionHP   = 5
-	Reload       = 80
-	flight       = 12
 )
 
-func (s *State) ready(n *Node, kind string, cost int) bool {
-	return n.Device == kind && n.Build == 0 && n.ReadyAt <= s.Tick && n.Charge >= cost && s.Offline[n.Side] <= s.Tick
+// A completed device keeps its own charge even when its core goes offline.
+func (s *State) target(n *Node) *Node {
+	return s.nearest(n, ShooterRange, func(other *Node) bool {
+		return other.Side != n.Side && !s.pending(other.ID)
+	})
 }
 
 // Ties use the oldest node. An installation cannot use a remote capacitor
@@ -35,30 +36,41 @@ func (s *State) nearest(center *Node, radius int, eligible func(*Node) bool) *No
 }
 
 func (s *State) combat() {
-	// All impacts at this boundary see the same territory. A shield can
-	// intercept only one and must recover for eight seconds before blocking again.
-	var damage [MaxNodes]int
-	pending := s.Shots[:0]
+	// Keep recent volleys visible across snapshots. Damage never depends on
+	// this history or the time it takes the client to draw a projectile.
+	recent := s.Shots[:0]
 	for _, shot := range s.Shots {
-		if shot.Hit > s.Tick {
-			pending = append(pending, shot)
-			continue
-		}
-		target := s.node(shot.To)
-		if target == nil || target.Side == shot.Side {
-			continue
-		}
-		guard := s.nearest(target, ShieldRange, func(n *Node) bool {
-			return n.Side == target.Side && s.ready(n, Shield, BlockCost)
-		})
-		if guard != nil {
-			guard.Charge -= BlockCost
-			guard.ReadyAt = s.Tick + Reload
-		} else {
-			damage[target.ID]++
+		if s.Tick-shot.Tick < 5 {
+			recent = append(recent, shot)
 		}
 	}
-	s.Shots = pending
+	s.Shots = recent
+	var damage [MaxNodes]int
+	for i := range s.Nodes {
+		n := &s.Nodes[i]
+		if n.Device != Shooter || n.Build > 0 || n.Charge < ShotCost {
+			continue
+		}
+		target := s.target(n)
+		if target == nil {
+			continue
+		}
+		count := n.Charge / ShotCost
+		n.Charge -= count * ShotCost
+		s.Shots = append(s.Shots, Shot{n.Side, n.ID, target.ID, s.Tick, count})
+		for range count {
+			guard := s.nearest(target, ShieldRange, func(g *Node) bool {
+				return g.Side == target.Side && g.Device == Shield && g.Build == 0 && g.Charge >= BlockCost
+			})
+			if guard == nil {
+				damage[target.ID]++
+			} else {
+				guard.Charge -= BlockCost
+				guard.BlockAt = s.Tick
+			}
+		}
+	}
+	// Both sides fire from the same board, including shooters lost this tick.
 	for id, hits := range damage {
 		if hits == 0 {
 			continue
@@ -69,23 +81,5 @@ func (s *State) combat() {
 		if id >= 2 && target.Damage >= JunctionHP {
 			s.capture(id, 1-target.Side)
 		}
-	}
-	if s.node(0).Damage >= CoreHP || s.node(1).Damage >= CoreHP || s.Tick >= Limit {
-		return
-	}
-	for i := range s.Nodes {
-		n := &s.Nodes[i]
-		if !s.ready(n, Shooter, ShotCost) {
-			continue
-		}
-		target := s.nearest(n, ShooterRange, func(other *Node) bool {
-			return other.Side != n.Side && !s.pending(other.ID)
-		})
-		if target == nil {
-			continue
-		}
-		n.Charge -= ShotCost
-		n.ReadyAt = s.Tick + Reload
-		s.Shots = append(s.Shots, Shot{n.Side, n.ID, target.ID, s.Tick, s.Tick + flight})
 	}
 }

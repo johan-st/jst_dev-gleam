@@ -26,7 +26,7 @@ func intersects(a, b, c, d *Node) bool {
 	return orient(a, b, c)*orient(a, b, d) < 0 && orient(c, d, a)*orient(c, d, b) < 0
 }
 
-// Build the same topology for a 100 ms slice or a full attack cycle.
+// Build the same topology for a 100 ms slice or a full power cycle.
 // Crossings are paid by both cores before stored power becomes available.
 func (s *State) networks(unit int) [2]network {
 	var nets [2]network
@@ -71,15 +71,13 @@ func (n *network) intercept(l Line, unit int) bool {
 	return n.send(a, b, unit) == unit
 }
 
-func (n *network) addCharge(s *State, side, unit int) {
-	if s.Offline[side] > s.Tick {
-		return
-	}
+// Plain junctions can feed reachable loads, including during a blackout.
+// Installed devices keep a private capacitor, never a source for another job.
+func (n *network) addCharge(s *State, side int) {
 	for _, v := range s.Nodes {
-		if v.Side == side && v.ID >= 2 {
-			// A capacitor can release two energy per cycle, at most its balance.
-			n.charge[v.ID] = min(v.Charge, 2*unit)
-			n.source[v.ID] = n.charge[v.ID]
+		if v.Side == side && v.ID >= 2 && (v.Device == "" || v.Build > 0) {
+			n.charge[v.ID] = v.Charge
+			n.source[v.ID] = v.Charge
 		}
 	}
 }
@@ -219,30 +217,58 @@ func (s *State) recordFlow(n *network) {
 	}
 }
 
+func (v *Node) receive(tick, amount int) {
+	v.Intake[tick%len(v.Intake)] += amount
+	v.Charge += amount
+}
+
 func (s *State) work(side int, n *network) {
+	online := s.Offline[side] <= s.Tick
 	var jobs []load
-	var indices []int
-	for i, l := range s.Lines {
-		if l.Left > 0 && s.node(l.From).Side == side {
-			jobs = append(jobs, load{l.From, l.Left})
-			indices = append(indices, i)
+	var balances []*int
+	add := func(id int, balance *int) {
+		jobs = append(jobs, load{id, *balance})
+		balances = append(balances, balance)
+	}
+	if online {
+		for i := range s.Lines {
+			l := &s.Lines[i]
+			if l.Left > 0 && s.node(l.From).Side == side {
+				add(l.From, &l.Left)
+			}
 		}
 	}
-	// Installations and conduits compete for the same fair share at their source.
-	for _, v := range s.Nodes {
-		if v.Side == side && v.Build > 0 {
-			jobs = append(jobs, load{v.ID, v.Build})
+	for i := range s.Nodes {
+		v := &s.Nodes[i]
+		if v.Side != side {
+			continue
+		}
+		v.Intake[s.Tick%len(v.Intake)] = 0
+		if online && v.Build > 0 {
+			add(v.ID, &v.Build)
+		}
+	}
+	// Construction and devices draw from one fair queue. Idle shooters
+	// precharge only with surplus, leaving active sites their full share.
+	for i := range s.Nodes {
+		v := &s.Nodes[i]
+		if v.Side != side || v.Build > 0 || v.Charge == Storage {
+			continue
+		}
+		if v.Device == Shield || v.Device == Shooter && s.target(v) != nil {
+			jobs = append(jobs, load{v.ID, Storage - v.Charge})
 		}
 	}
 	if len(jobs) > 0 {
-		n.addCharge(s, side, 100/Cycle)
+		n.addCharge(s, side)
 		n.share(jobs, s.Tick)
 		n.saveCharge(s, side)
-		for i, index := range indices {
-			s.Lines[index].Left = jobs[i].left
+		for i, balance := range balances {
+			*balance = jobs[i].left
 		}
-		for _, install := range jobs[len(indices):] {
-			s.node(install.id).Build = install.left
+		for _, job := range jobs[len(balances):] {
+			v := s.node(job.id)
+			v.receive(s.Tick, Storage-job.left-v.Charge)
 		}
 	}
 	s.recordFlow(n)
@@ -272,7 +298,8 @@ func (s *State) work(side int, n *network) {
 	n.share(charges, s.Tick)
 	s.recordFlow(n)
 	for _, job := range charges {
-		s.node(job.id).Charge = Storage - job.left
+		v := s.node(job.id)
+		v.receive(s.Tick, Storage-job.left-v.Charge)
 	}
 }
 
@@ -291,7 +318,7 @@ func (s *State) Snapshot() Snapshot {
 		out.Connected[side] = nets[side].connected(s, side)
 	}
 	for side := range 2 {
-		nets[side].addCharge(s, side, 100)
+		nets[side].addCharge(s, side)
 	}
 	for _, v := range s.Nodes {
 		own := nets[v.Side]

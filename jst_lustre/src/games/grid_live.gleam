@@ -153,7 +153,7 @@ type Site {
     device: String,
     build: Int,
     damage: Int,
-    ready_at: Int,
+    feed: Int,
   )
 }
 
@@ -167,14 +167,14 @@ fn node_decoder() {
   use device <- decode.field("Device", decode.string)
   use build <- decode.field("Build", decode.int)
   use damage <- decode.field("Damage", decode.int)
-  use ready <- decode.field("ReadyAt", decode.int)
+  use intake <- decode.field("Intake", decode.list(decode.int))
   decode.success(Site(
     grid.Node(id, seat(side), grid.Point(x, y), level),
     charge,
     device,
     build,
     damage,
-    ready,
+    int.sum(intake),
   ))
 }
 
@@ -219,14 +219,9 @@ fn decoder(role: Int) {
     list.map(devices, fn(d) { #(d.node.id, d.charge) }) |> dict.from_list
   let damage =
     list.map(devices, fn(d) { #(d.node.id, d.damage) }) |> dict.from_list
-  let cooling =
-    list.filter_map(devices, fn(d) {
-      case d.ready_at > tick {
-        True -> Ok(#(d.node.id, { d.ready_at - tick + 9 } / 10))
-        False -> Error(Nil)
-      }
-    })
-    |> dict.from_list
+  // Scale the last second of actual deliveries to the same five-second units as line flow.
+  let feed =
+    list.map(devices, fn(d) { #(d.node.id, d.feed * 5) }) |> dict.from_list
   let installed =
     list.filter_map(devices, fn(d) {
       case d.device {
@@ -284,7 +279,7 @@ fn decoder(role: Int) {
       charges,
       installed,
       damage,
-      cooling,
+      feed,
     )
   let values = dict.from_list(list.zip(ids, available))
   let locked =

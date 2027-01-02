@@ -46,7 +46,7 @@ fn setup(m: Model) {
     ])
     _, "join" -> #(
       "Private match",
-      "You’ll play Pink. The clock starts when you join.",
+      "You’ll play Pink. Join to start the match.",
       [
         button("Join match", ui.ColorPink, live.Start("join")),
         button("Back", ui.ColorNeutral, live.Exit),
@@ -108,29 +108,19 @@ fn instructions(m: Model) {
         [a.class("mt-3 space-y-3 text-sm text-zinc-300 leading-relaxed")],
         list.map(
           [
-            "Pull from your core to open ground. A junction costs 1 plus 0.01 per unit of line. Your builds share power automatically.",
-            "The core produces 4 over 5 seconds. New conduits carry 1 per 5 seconds. Retrace the line to double capacity. A gold ring stores up to 2 spare energy.",
-            "Tap the core to upgrade. Each step needs one more connected junction. Generation and devices pause for 8 seconds.",
-            "Tap a junction. A shooter costs 3 and spends 2 stored energy per shot. It automatically targets the nearest enemy within 320.",
-            "A shield costs 2 and spends 1 stored energy per block. It protects nodes within 200. Devices take 8 seconds to recover.",
-            "5 hits take a junction and cut its old lines. Cores have 100 HP. Simultaneous wins and the 10-minute timeout are draws.",
-            "An orange × cancels 1 capacity and 1 power on both sides. Tap it to inspect. Node numbers show available power. Line numbers show capacity.",
+            "Pull from your core to open ground. A junction costs 1 plus 0.01 per unit of line. Retrace a line to double capacity.",
+            "Your core generates 4 every 5 seconds. Line labels show flow / capacity over 5 seconds. Crossings cost both sides 1 power and 1 lane.",
+            "Construction, active shooters and shields share power. Extra energy fills junctions. Their numbers and gold rings show charge out of 2.",
+            "Tap a junction to upgrade it. A shooter costs 3 and fires at the nearest enemy within 320 for 1 energy per shot.",
+            "A shield costs 2 and spends 1.25 per block within 200. Devices act as soon as they have enough charge.",
+            "Tap your core to upgrade. Each level needs another connected junction. Generation and construction stop for 8 seconds. Stored energy keeps devices working.",
+            "Five hits capture a junction and cut its lines. Cores have 60 HP. Simultaneous core losses are a draw.",
           ],
           fn(t) { h.p([], [text(t)]) },
         ),
       ),
     ],
   )
-}
-
-fn clock(tick: Int) {
-  let left = int.max(0, { 6000 - tick + 9 } / 10)
-  num(left / 60)
-  <> ":"
-  <> case left % 60 {
-    x if x < 10 -> "0" <> num(x)
-    x -> num(x)
-  }
 }
 
 fn seconds(ticks: Int) {
@@ -173,14 +163,14 @@ fn team_status(m: Model, id: Int) {
         a.attribute("aria-valuemax", num(grid.core_hp)),
         a.attribute("aria-valuemin", "0"),
         a.attribute("aria-valuenow", num(hp)),
-        a.title(num(hp) <> " of 100 HP"),
+        a.title(num(hp) <> " of " <> num(grid.core_hp) <> " HP"),
       ],
       [
         h.span([a.class("h-1.5 w-full bg-zinc-700")], [
           h.span(
             [
               a.class("block h-full bg-current"),
-              a.style([#("width", num(hp) <> "%")]),
+              a.style([#("width", num(hp * 100 / grid.core_hp) <> "%")]),
             ],
             [],
           ),
@@ -191,10 +181,6 @@ fn team_status(m: Model, id: Int) {
 }
 
 fn score(m: Model) {
-  let time = case m.phase {
-    live.Local -> "Turn " <> num(m.game.turn)
-    _ -> clock(m.frame.tick)
-  }
   let role = case m.phase, m.role {
     live.Local, _ ->
       case grid.active(m.game) {
@@ -207,9 +193,16 @@ fn score(m: Model) {
   h.div([a.class("grid-score")], [
     team_status(m, 0),
     h.div([a.class("px-1 text-center leading-none")], [
-      h.div([a.class("font-mono text-base font-semibold tabular-nums")], [
-        text(time),
-      ]),
+      case m.phase {
+        live.Local ->
+          h.div([a.class("font-mono text-base font-semibold tabular-nums")], [
+            text("Turn " <> num(m.game.turn)),
+          ])
+        _ ->
+          h.div([a.class("text-[11px] font-mono text-zinc-300")], [
+            text("⚡ / 5s"),
+          ])
+      },
       h.span([a.class("text-[11px] text-zinc-300")], [text(role)]),
     ]),
     team_status(m, 1),
@@ -251,7 +244,9 @@ fn console_text(m: Model) {
     live.Live, _ if !m.online -> "Reconnecting…"
     live.Live, _ if m.role == 2 -> "Spectating · Core power per 5s"
     live.Live, _ if sleep > 0 ->
-      "Core offline · " <> seconds(sleep) <> " to restart"
+      "Core offline · "
+      <> seconds(sleep)
+      <> " left\nDevices run on stored energy"
     _, _ if m.notice != "" -> m.notice
     _, _ if g.feedback != "" -> g.feedback
     live.Local, grid.Idle -> {
@@ -315,26 +310,26 @@ fn sheet(title: String, contents: List(Element(Msg)), close: Element(Msg)) {
 }
 
 fn help(m: Model) {
-  let cycle = case m.phase {
-    live.Local -> "turn"
-    _ -> "8 seconds"
+  let outage = case m.phase {
+    live.Local -> "one turn"
+    _ -> "8s"
   }
   sheet(
     "How to play",
     [
       ui.help_text(
-        "Drag to build. Retrace a line to double capacity. Tap a junction to upgrade it.",
+        "Drag to build. Retrace to double capacity. Lines show flow / capacity. Rings show charge out of 2.",
       ),
       ui.help_text(
-        "Shooters cost 3 and spend 2 stored energy per shot. They target the nearest rival within 320.",
+        "Tap a junction. Shooters cost 3 and spend 1 per shot within 320. Shields cost 2 and spend 1.25 per block within 200.",
       ),
       ui.help_text(
-        "Shields cost 2 and spend 1 to block a hit within 200. Each device acts once per "
-        <> cycle
-        <> ".",
+        "Devices share power with builds. Core upgrades stop generation for "
+        <> outage
+        <> ". Devices use stored charge.",
       ),
       ui.help_text(
-        "5 hits take a junction. 100 hits destroy a core. A crossing costs both sides 1 power and 1 lane.",
+        "5 hits take a junction. 60 destroy a core. Crossings cost 1 power and 1 lane each.",
       ),
     ],
     ui.close_button("Close rules", Action(grid.ToggleRules)),
@@ -441,7 +436,7 @@ fn overlay(m: Model) {
       sheet(
         "Waiting for a player",
         [
-          ui.help_text("The clock starts when both players join."),
+          ui.help_text("The match starts when both players join."),
           case m.role {
             0 ->
               h.div([a.class("space-y-2")], [

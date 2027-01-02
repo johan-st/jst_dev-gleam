@@ -151,7 +151,8 @@ func (s *service) open(msg *nats.Msg) {
 		}
 		m.rev = entry.Revision()
 		if m.ready() {
-			m.advance(min(rules.Limit, int(time.Since(m.Saved)/step)))
+			// Bound catch-up work after an outage without ending a long game.
+			m.advance(min(int(10*time.Minute/step), int(time.Since(m.Saved)/step)))
 		}
 	default:
 		respond(msg, api.Reply{Err: "Unknown room type."})
@@ -218,7 +219,7 @@ func (m *match) publish() {
 }
 
 func (m *match) apply(side int, c rules.Command) error {
-	if len(m.History) >= 2400 {
+	if len(m.History) >= 2400 && c.Action != "resign" {
 		return errors.New("Order limit reached.")
 	}
 	if err := m.State.Apply(side, c); err != nil {
@@ -308,7 +309,7 @@ func (m *match) run(sub *nats.Subscription) {
 	timer := time.NewTicker(step)
 	defer timer.Stop()
 	boundary := time.Now()
-	idle := boundary
+	lastClient := boundary
 	for {
 		select {
 		case <-m.server.ctx.Done():
@@ -322,12 +323,18 @@ func (m *match) run(sub *nats.Subscription) {
 				respond(msg, api.Reply{Err: "Invalid order."})
 				continue
 			}
+			if req.Op == "present" {
+				lastClient = time.Now()
+				continue
+			}
 			ready, round := m.ready(), m.Round
 			out, changed := m.handle(req)
+			if out.Err == "" {
+				lastClient = time.Now()
+			}
 			if changed {
 				if !ready || round != m.Round {
 					boundary = time.Now()
-					idle = boundary
 				}
 				if err := m.save(); err != nil {
 					respond(msg, api.Reply{Err: "Match storage interrupted."})
@@ -337,17 +344,18 @@ func (m *match) run(sub *nats.Subscription) {
 			}
 			respond(msg, out)
 		case now := <-timer.C:
+			// With no game deadline, retire unattended workers independently of
+			// the result. A returning player can restore the latest checkpoint.
+			if now.Sub(lastClient) > 3*time.Minute {
+				return
+			}
 			if !m.ready() || m.State.Winner != rules.Playing {
-				if now.Sub(idle) > 3*time.Minute {
-					return
-				}
 				if now.Sub(boundary) >= time.Second {
 					m.publish()
 					boundary = now
 				}
 				continue
 			}
-			idle = now
 			steps := int(now.Sub(boundary) / step)
 			if steps < 1 {
 				continue

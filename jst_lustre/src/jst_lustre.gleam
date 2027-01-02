@@ -4903,11 +4903,11 @@ fn view_ui_components(
           [mouse.primary_down(SampleChanged(fn(s) {
             Samples(..s, cell_selected: !s.cell_selected)
           }))],
-          grid_page.piece(grid.Teal, "4", False, grid.storage_limit),
+          grid_page.piece(grid.Teal, "2", False, grid.storage_limit),
         ),
         ui.board_cell(
           "Pink node", False, True, NoOp, False, [],
-          grid_page.piece(grid.Pink, "2", False, grid.unit),
+          grid_page.piece(grid.Pink, "1", False, grid.unit),
         ),
       ]),
     ]),

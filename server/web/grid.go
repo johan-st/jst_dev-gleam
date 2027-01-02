@@ -154,12 +154,23 @@ func (b gameBoundary) gridSocket(w http.ResponseWriter, r *http.Request, limits 
 			}
 		}
 	}()
+	// Keep an attended match alive even if nobody is issuing orders.
+	presence, err := json.Marshal(api.Request{Op: "present", Principal: principal})
+	if err != nil {
+		return
+	}
+	heartbeat := time.NewTicker(30 * time.Second)
+	defer heartbeat.Stop()
 	silence := time.NewTimer(7 * time.Second)
 	defer silence.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-heartbeat.C:
+			if err := b.nc.Publish(api.Owner(out.ID), presence); err != nil {
+				return
+			}
 		case <-silence.C:
 			return
 		case data := <-frames:

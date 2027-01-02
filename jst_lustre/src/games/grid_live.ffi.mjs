@@ -197,7 +197,7 @@ function paint(c, now) {
         }
       // A shield can itself take damage between blocks. Show the latest event.
       for (const n of f.Nodes) {
-        const blockedAt = n.Device === "shield" ? n.ReadyAt - 80 : 0;
+        const blockedAt = n.BlockAt;
         const guard = blockedAt > n.HitAt;
         const eventTick = guard ? blockedAt : n.HitAt;
         const age = tick - eventTick;
@@ -218,11 +218,12 @@ function paint(c, now) {
         const a = nodes.get(p.From),
           b = nodes.get(p.To);
         if (!a || !b) return;
-        const t = Math.min(1, (tick - p.Start) / (p.Hit - p.Start));
+        // The server has already applied this volley. Only the tracer moves.
+        const t = reduced ? 1 : Math.min(1, (tick - p.Tick) / 4);
         if (!reduced)
           for (let i = 8; i > 0; i--)
             dot(a, b, Math.max(0, t - i * 0.012), 12 - i, colors[side], 8);
-        dot(a, b, t, 14, colors[side], 14);
+        dot(a, b, t, p.Count > 1 ? 19 : 14, colors[side], 14);
         dot(a, b, t, 7, "#fff", 2);
       });
     }

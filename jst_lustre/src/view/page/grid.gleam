@@ -508,7 +508,11 @@ fn terminal(
     _, True, _ -> "Ⅱ"
     _, _, True -> "…"
     Ok(p), _, _ -> num(grid.progress(p)) <> "%"
-    _, _, _ -> energy(local)
+    _, _, _ ->
+      case grid.core(n.id) {
+        True -> energy(grid.production(n.level))
+        False -> energy(grid.stored(model, n.id))
+      }
   }
   let title =
     name(n.owner)
@@ -617,7 +621,10 @@ fn rating(model: Model, trace: Trace, locked: Bool) -> Element(Msg) {
   }
   let flow =
     energy(int.absolute_value(grid.current(model, l))) <> "/" <> energy(cap)
-  let value = mark
+  let value = case grid.project(board, l.a, l.b), paused {
+    Error(_), False -> flow
+    _, _ -> mark
+  }
   let label =
     "Conduit "
     <> num(l.a + 1)
@@ -700,10 +707,7 @@ fn crossing(
 fn estimate(model: Model, q: grid.Proposal) -> String {
   case model.live {
     None -> duration(grid.turns(model, q))
-    Some(_) -> {
-      let rate = int.max(1, grid.build_power(model, q.from))
-      "≈" <> num(int.max(1, { q.cost * 5 + rate - 1 } / rate)) <> "s"
-    }
+    Some(_) -> energy(grid.build_power(model, q.from)) <> " available"
   }
 }
 
@@ -1127,7 +1131,7 @@ fn describe(m: Model, id: Int) -> String {
       case own, grid.offline(m, n.owner), grid.connected(m) < n.level {
         False, _, _ ->
           name(n.owner) <> " core · " <> health <> " · " <> supply <> " power"
-        _, True, _ -> "Core offline · Equipment paused"
+        _, True, _ -> "Core offline · Devices use stored energy"
         _, _, _ if n.level == grid.max_level ->
           "Core at maximum output · " <> health
         _, _, True ->
@@ -1136,7 +1140,7 @@ fn describe(m: Model, id: Int) -> String {
           <> " more to upgrade · "
           <> health
         _, _, False ->
-          "Upgrade pauses your network for "
+          "Upgrade stops generation for "
           <> case m.live {
             None -> "one turn."
             Some(_) -> "8s."
@@ -1146,21 +1150,36 @@ fn describe(m: Model, id: Int) -> String {
       case grid.project(b, id, id) {
         Ok(p) -> device_name(kind) <> " · " <> progress_label(m, p)
         Error(_) -> {
-          let status = case dict.get(b.cooling, id), grid.ready(b, id, kind) {
-            Ok(s), _ ->
-              case m.live {
-                None -> "spent"
-                Some(_) -> num(s) <> "s"
-              }
-            _, True -> "ready"
-            _, False -> "charging"
+          let rate = grid.feed(b, id)
+          let status = case grid.ready(b, id, kind) {
+            True -> "ready"
+            False if rate > 0 -> "charging"
+            False -> "no supply"
           }
-          device_name(kind) <> " " <> status <> " · " <> health <> "\n" <> local
+          let detail = case m.live, kind {
+            Some(_), grid.Shooter -> {
+              let per_second = energy(rate / 5)
+              let shots = case grid.target(b, n) {
+                None -> "No target"
+                Some(_) -> per_second <> " shots/s"
+              }
+              per_second <> " energy/s · " <> shots
+            }
+            Some(_), grid.Shield -> energy(rate / 5) <> " energy/s · 1.25/block"
+            None, _ -> energy(rate) <> " this turn"
+          }
+          device_name(kind)
+          <> " "
+          <> status
+          <> " · "
+          <> health
+          <> "\n"
+          <> detail
         }
       }
     _, _, Error(_) ->
       case own {
-        True -> local <> "\n2 per shot · 1 per block"
+        True -> local <> "\n1 per shot · 1.25 per block"
         False -> name(n.owner) <> " junction · " <> health <> "\n" <> local
       }
   }

@@ -1128,7 +1128,7 @@ async function gridGame(browser) {
 
     if (mobile) await rival.tap();
     else await rival.click();
-    await visible(page, "Pink core · 100 HP");
+    await visible(page, "Pink core · 60 HP");
     await rival.press("Enter");
     await tray.press("Enter");
     await page.locator(".grid-ghost").waitFor();
@@ -1190,7 +1190,7 @@ async function gridGame(browser) {
     assert.ok(await upgrade.isChecked());
     await end.click();
     await visible(page, "Turn 6");
-    await page.getByRole("button", { name: /^Teal junction 3 · 0 available here · 1 of 2 stored/ }).waitFor();
+    await page.getByRole("button", { name: /^Teal junction 3 · 1 available here · 1 of 2 stored/ }).waitFor();
     await end.click();
     await display("8 / 8");
     const target = await page.getByRole("button", { name: /^Teal junction 3 · 2 available here · 1 of 2 stored/ }).boundingBox();
@@ -1235,15 +1235,19 @@ async function gridLive(browser) {
     await touch("touchStart", { x: area.x + area.width / 2, y: area.y + area.height / 2 });
     await touch("touchMove", { x: field.x + field.width * 0.25, y: field.y + field.height * (1 - 114 / 960) });
     await page.locator(".grid-ghost").waitFor();
-    // Hold the gesture through a server snapshot.
-    await page.getByText(/^9:5\d$/).waitFor();
+    // Hold the gesture while the computer places its first junction.
+    await pink.waitFor();
+    await visible(page, "⚡ / 5s");
+    assert.equal(await page.getByRole("meter", { name: "Teal core health" }).getAttribute("aria-valuemax"), "60");
+    assert.equal(await page.getByText(/^\d+:\d\d$/).count(), 0);
     await touch("touchEnd");
     await session.detach();
     await teal.waitFor();
-    await pink.waitFor();
     const completed = page.getByRole("button", { name: /^Teal junction [0-9]+ · [0-9]/ }).first();
+    await page.getByRole("button", { name: /^Conduit 1–.*flow 1\/1/ }).getByText("1/1", { exact: true }).waitFor();
     await completed.tap();
     await button(page, "Shield 2").waitFor();
+    await visible(page, "1 per shot · 1.25 per block");
     for (const [width, height] of [[844, 390], [568, 320], [320, 568], [390, 844]]) {
       await page.setViewportSize({ width, height });
       const landscape = width > height;
@@ -1268,6 +1272,7 @@ async function gridLive(browser) {
     await core.tap();
     await page.getByRole("checkbox", { name: /^Upgrade to 8/ }).tap();
     await visible(page, "Core offline");
+    await visible(page, "Devices run on stored energy");
     await page.reload();
     await visible(page, "You play Teal");
     await guard.waitFor();
@@ -1285,7 +1290,7 @@ async function gridLive(browser) {
     await button(page, "Resign").tap();
     await button(page, "Back to setup").tap();
     assert.deepEqual(errors, []);
-    console.log("PASS Grid full-screen rotation, radial menu, live touch, computer, clock, upgrade, refresh and rematch");
+    console.log("PASS Grid full-screen rotation, radial menu, live touch, computer, power, upgrade, refresh and rematch");
     await gridPrivate(browser, page);
   } finally {
     await page.close();

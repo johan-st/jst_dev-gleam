@@ -83,7 +83,11 @@ pub fn radius(device: Device) -> Int {
   }
 }
 
-pub const core_hp = 100
+pub const core_hp = 60
+
+pub const shot_cost = 100
+
+pub const block_cost = 125
 
 pub const junction_hp = 5
 
@@ -106,7 +110,8 @@ pub type Board {
     charge: Dict(Int, Int),
     devices: Dict(Int, Device),
     damage: Dict(Int, Int),
-    cooling: Dict(Int, Int),
+    // Delivered device energy per 5s cycle (or turn), in hundredths.
+    feed: Dict(Int, Int),
   )
 }
 
@@ -407,17 +412,15 @@ pub fn output(model: Model, side: Side) -> Int {
 
 // Resolve crossings and upgrade prerequisites from core output alone.
 fn budget(board: Board, side: Side, supply: Supply) -> Circuit {
-  let net = team(supply, side)
-  case set.contains(board.offline, side) {
-    True -> net
-    False -> {
-      let charge =
-        dict.filter(board.charge, fn(id, amount) {
-          amount > 0 && node(board, id).owner == side
-        })
-      power.with_charge(net, charge)
-    }
-  }
+  let charge =
+    dict.filter(board.charge, fn(id, amount) {
+      amount > 0 && node(board, id).owner == side && !installed(board, id)
+    })
+  power.with_charge(team(supply, side), charge)
+}
+
+fn installed(board: Board, id: Int) -> Bool {
+  dict.has_key(board.devices, id) && project(board, id, id) == Error(Nil)
 }
 
 fn storage(board: Board, id: Int) -> Int {
@@ -428,7 +431,7 @@ fn storage(board: Board, id: Int) -> Int {
 pub fn stored(model: Model, id: Int) -> Int {
   let board = model.plan.board
   let side = node(board, id).owner
-  case active(model) == side && !offline(model, side) {
+  case active(model) == side && !installed(board, id) && model.live == None {
     True -> dict.get(power.charges(model.plan.net), id) |> result.unwrap(0)
     False -> storage(board, id)
   }
@@ -560,28 +563,53 @@ fn split_power(net: Circuit, jobs: List(Load)) -> #(Circuit, List(Load)) {
   }
 }
 
+// Use a single fair allocation for every active consumer. Only idle
+// capacitors wait for surplus. An installed device reserves its own charge.
 fn share(
   board: Board,
   side: Side,
   net: Circuit,
   jobs: List(Project),
-) -> #(Circuit, List(Project)) {
-  let loads =
+) -> #(Circuit, List(Project), Dict(Int, Int)) {
+  let online = !set.contains(board.offline, side)
+  let builds =
     list.map(jobs, fn(p) {
-      Load(p.from, case node(board, p.from).owner == side {
+      Load(p.from, case online && node(board, p.from).owner == side {
         True -> p.left
         False -> 0
       })
     })
-  let #(net, unpaid) = split_power(net, loads)
+  let devices =
+    dict.keys(board.devices)
+    |> list.sort(int.compare)
+    |> list.filter_map(fn(id) {
+      let n = node(board, id)
+      case
+        n.owner == side && installed(board, id),
+        dict.get(board.devices, id)
+      {
+        True, Ok(Shield) -> Ok(Load(id, storage_limit - storage(board, id)))
+        True, Ok(Shooter) ->
+          case target(board, n) {
+            Some(_) -> Ok(Load(id, power.remaining(net)))
+            None -> Error(Nil)
+          }
+        _, _ -> Error(Nil)
+      }
+    })
+  let #(net, unpaid) = split_power(net, list.append(builds, devices))
+  let #(work, rest) = list.split(unpaid, list.length(jobs))
   let updated =
-    list.map2(jobs, unpaid, fn(p, load) {
-      case node(board, p.from).owner == side {
+    list.map2(jobs, work, fn(p, load) {
+      case online && node(board, p.from).owner == side {
         True -> Project(..p, left: load.left)
         False -> p
       }
     })
-  #(net, updated)
+  let feed =
+    list.map2(devices, rest, fn(d, after) { #(d.from, d.left - after.left) })
+    |> dict.from_list
+  #(net, updated, feed)
 }
 
 fn order(q: Proposal) -> Project {
@@ -606,8 +634,9 @@ fn estimate(
   jobs: List(Project),
   turn: Int,
 ) -> Int {
+  let no_devices = dict.size(board.devices) == 0
   case jobs {
-    [last] -> {
+    [last] if no_devices -> {
       let first = power.available(net, last.from)
       let fresh = power.available(power.with_charge(net, dict.new()), last.from)
       case first >= last.left, fresh {
@@ -617,7 +646,7 @@ fn estimate(
       }
     }
     _ -> {
-      let #(spent, after) = share(board, side, net, jobs)
+      let #(spent, after, _) = share(board, side, net, jobs)
       case list.last(after), after == jobs {
         Ok(p), False if p.left > 0 ->
           estimate(
@@ -634,7 +663,7 @@ fn estimate(
   }
 }
 
-/// Reserve crossing costs, then split supply among all active builds.
+/// Reserve crossing costs, then share energy among work and active devices.
 pub fn fresh(board: Board, side: Side) -> Plan {
   let supply = resolve(board)
   allocate(board, side, supply)
@@ -642,11 +671,11 @@ pub fn fresh(board: Board, side: Side) -> Plan {
 
 fn allocate(board: Board, side: Side, supply: Supply) -> Plan {
   let net = budget(board, side, supply)
-  let #(net, projects) = case won(board) {
-    True -> #(net, board.projects)
+  let #(net, projects, feed) = case won(board) {
+    True -> #(net, board.projects, dict.new())
     False -> share(board, side, net, board.projects)
   }
-  Plan(Board(..board, projects:), net, supply, board.projects)
+  Plan(Board(..board, projects:, feed:), net, supply, board.projects)
 }
 
 fn start_turn(board: Board, turn: Int, rules: Bool) -> Model {
@@ -1152,6 +1181,11 @@ fn charging_circuit(model: Model) -> Circuit {
   }
 }
 
+/// Energy delivered to one device per turn or five-second power cycle.
+pub fn feed(board: Board, id: Int) -> Int {
+  dict.get(board.feed, id) |> result.unwrap(0)
+}
+
 /// Predicted balances at handoff for the active player's completed
 /// junctions. A newly finished junction first charges on its next turn.
 pub fn next_charge(model: Model) -> Dict(Int, Int) {
@@ -1165,7 +1199,15 @@ pub fn next_charge(model: Model) -> Dict(Int, Int) {
         && node(model.start, id).owner == side
         && !pending(model.start, id)
       {
-        True -> Ok(Load(id, storage_limit - stored(model, id)))
+        True -> {
+          // Incoming shooter power goes straight into this turn's volley.
+          let b = model.plan.board
+          let incoming = case dict.get(b.devices, id) {
+            Ok(Shield) -> feed(b, id)
+            _ -> 0
+          }
+          Ok(Load(id, storage_limit - stored(model, id) - incoming))
+        }
         False -> Error(Nil)
       }
     })
@@ -1191,8 +1233,7 @@ fn activate(plan: Plan) -> Board {
   )
 }
 
-// Resolve the active side's shots from one board. A shield can cover one
-// impact per turn. Damage is applied after all targets have been chosen.
+// Resolve all shots from one board, then apply captures.
 fn nearest_in_range(
   board: Board,
   at: Point,
@@ -1246,45 +1287,53 @@ fn capture(board: Board, id: Int, side: Side) -> Board {
     devices: dict.delete(board.devices, id),
     charge: dict.delete(board.charge, id),
     damage: dict.delete(board.damage, id),
-    cooling: dict.delete(board.cooling, id),
+    feed: dict.delete(board.feed, id),
   )
 }
 
+fn intercept(b: Board, victim: Node) -> Board {
+  let shield =
+    nearest_in_range(b, victim.at, radius(Shield), fn(g) {
+      g.owner == victim.owner && ready(b, g.id, Shield)
+    })
+  case shield {
+    Some(g) ->
+      Board(
+        ..b,
+        charge: dict.insert(b.charge, g.id, storage(b, g.id) - block_cost),
+      )
+    None ->
+      Board(
+        ..b,
+        damage: dict.insert(
+          b.damage,
+          victim.id,
+          1 + result.unwrap(dict.get(b.damage, victim.id), 0),
+        ),
+      )
+  }
+}
+
 fn combat(board: Board, side: Side) -> Board {
-  let start = Board(..board, cooling: dict.new())
   let resolved =
     dict.keys(board.devices)
     |> list.sort(int.compare)
-    |> list.fold(start, fn(b, id) {
+    |> list.fold(board, fn(b, id) {
       let shooter = node(b, id)
+      let total = storage(b, id) + feed(board, id)
       case
-        shooter.owner == side && ready(b, id, Shooter),
+        shooter.owner == side
+        && dict.get(b.devices, id) == Ok(Shooter)
+        && installed(b, id)
+        && total >= shot_cost,
         target(board, shooter)
       {
         True, Some(v) -> {
           let b =
-            Board(..b, charge: dict.insert(b.charge, id, storage(b, id) - 200))
-          let shield =
-            nearest_in_range(b, v.at, radius(Shield), fn(g) {
-              g.owner == v.owner && ready(b, g.id, Shield)
-            })
-          case shield {
-            Some(g) ->
-              Board(
-                ..b,
-                charge: dict.insert(b.charge, g.id, storage(b, g.id) - 100),
-                cooling: dict.insert(b.cooling, g.id, 1),
-              )
-            None ->
-              Board(
-                ..b,
-                damage: dict.insert(
-                  b.damage,
-                  v.id,
-                  1 + result.unwrap(dict.get(b.damage, v.id), 0),
-                ),
-              )
-          }
+            Board(..b, charge: dict.insert(b.charge, id, total % shot_cost))
+          list.fold(list.range(1, total / shot_cost), b, fn(b, _) {
+            intercept(b, v)
+          })
         }
         _, _ -> b
       }
@@ -1297,16 +1346,14 @@ fn combat(board: Board, side: Side) -> Board {
   })
 }
 
-/// Devices require a full local operating charge and a working core.
+/// Devices operate on their own stored charge during a core upgrade.
 pub fn ready(board: Board, id: Int, kind: Device) -> Bool {
   let cost = case kind {
-    Shooter -> 200
-    Shield -> 100
+    Shooter -> shot_cost
+    Shield -> block_cost
   }
   dict.get(board.devices, id) == Ok(kind)
-  && project(board, id, id) == Error(Nil)
-  && !dict.has_key(board.cooling, id)
-  && !set.contains(board.offline, node(board, id).owner)
+  && installed(board, id)
   && storage(board, id) >= cost
 }
 

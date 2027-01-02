@@ -343,12 +343,12 @@ pub fn installations_share_energy_and_respect_undo_test() {
 pub fn devices_take_power_to_operate_and_cannot_attack_out_of_range_test() {
   let m = network([Node(2, Teal, Point(645, 360), 0)], [Link(0, 2, 4)])
   let s = m |> update(Pick(2)) |> update(Install(Shooter)) |> next
-  grid.health(s.start, 1) |> should.equal(100)
-  grid.stored(s, 2) |> should.equal(100)
+  grid.health(s.start, 1) |> should.equal(59)
+  grid.stored(s, 2) |> should.equal(0)
   let fired = next(s)
-  grid.health(fired.start, 1) |> should.equal(99)
+  grid.health(fired.start, 1) |> should.equal(55)
   grid.stored(fired, 2) |> should.equal(0)
-  let win = list.fold(list.range(1, 99), fired, fn(m, _) { next(m) })
+  let win = list.fold(list.range(1, 14), fired, fn(m, _) { next(m) })
   grid.won(win.start) |> should.be_true
   let far =
     opening()
@@ -359,7 +359,7 @@ pub fn devices_take_power_to_operate_and_cannot_attack_out_of_range_test() {
     |> next
     |> next
     |> next
-  grid.health(far.start, 1) |> should.equal(100)
+  grid.health(far.start, 1) |> should.equal(grid.core_hp)
   grid.stored(far, 2) |> should.equal(200)
 }
 
@@ -480,7 +480,7 @@ pub fn a_shield_blocks_once_and_the_next_hit_can_capture_it_test() {
         Node(3, Teal, Point(560, 470), 0),
         Node(4, Pink, Point(740, 360), 0),
       ],
-      [Link(0, 2, 2), Link(0, 3, 2), Link(1, 4, 1)],
+      [Link(0, 2, 1), Link(0, 3, 1), Link(1, 4, 1)],
     )
   let b =
     Board(
@@ -491,7 +491,7 @@ pub fn a_shield_blocks_once_and_the_next_hit_can_capture_it_test() {
     )
   let m = grid.Model(..m, start: b, plan: grid.fresh(b, Teal))
   let after = update(m, EndTurn)
-  grid.stored(after, 4) |> should.equal(100)
+  grid.stored(after, 4) |> should.equal(75)
   grid.health(after.start, 4) |> should.equal(1)
   let lost = next(after)
   grid.node(lost.start, 4).owner |> should.equal(Teal)
@@ -500,7 +500,7 @@ pub fn a_shield_blocks_once_and_the_next_hit_can_capture_it_test() {
   dict.has_key(lost.start.devices, 4) |> should.be_false
 }
 
-pub fn upgrading_the_core_pauses_shooters_test() {
+pub fn upgrading_the_core_keeps_capacitors_live_test() {
   let m = network([Node(2, Teal, Point(615, 330), 0)], [Link(0, 2, 2)])
   let b =
     Board(
@@ -510,8 +510,41 @@ pub fn upgrading_the_core_pauses_shooters_test() {
     )
   let m = grid.Model(..m, start: b, plan: grid.fresh(b, Teal))
   let dark = m |> upgrade(0) |> update(EndTurn)
-  grid.stored(dark, 2) |> should.equal(200)
-  grid.health(dark.start, 1) |> should.equal(100)
+  grid.stored(dark, 2) |> should.equal(0)
+  grid.health(dark.start, 1) |> should.equal(58)
+}
+
+pub fn active_devices_and_construction_share_a_bottleneck_test() {
+  let m = network([Node(2, Teal, Point(615, 330), 0)], [Link(0, 2, 2)])
+  let b = Board(..m.start, devices: dict.from_list([#(2, Shooter)]))
+  let m = grid.Model(..m, start: b, plan: grid.fresh(b, Teal))
+  grid.feed(m.plan.board, 2) |> should.equal(200)
+  let work = update(m, Release(2, Point(460, 110)))
+  grid.feed(work.plan.board, 2) |> should.equal(100)
+  let assert [p] = work.plan.board.projects
+  grid.assigned(work, p) |> should.equal(100)
+  update(work, Undo).plan |> should.equal(m.plan)
+  let spent = update(work, EndTurn)
+  grid.health(spent.start, 1) |> should.equal(59)
+  grid.stored(spent, 2) |> should.equal(0)
+}
+
+pub fn shields_can_block_during_a_core_upgrade_test() {
+  let m =
+    network(
+      [Node(2, Teal, Point(124, 224), 0), Node(3, Pink, Point(360, 360), 0)],
+      [Link(0, 2, 1), Link(1, 3, 1)],
+    )
+  let b =
+    Board(
+      ..m.start,
+      devices: dict.from_list([#(2, Shield), #(3, Shooter)]),
+      charge: dict.from_list([#(2, 125)]),
+    )
+  let m = grid.Model(..m, start: b, plan: grid.fresh(b, Teal))
+  let after = next(upgrade(m, 0))
+  grid.health(after.start, 0) |> should.equal(60)
+  grid.stored(after, 2) |> should.equal(0)
 }
 
 pub fn restart_and_keyboard_placement_test() {
