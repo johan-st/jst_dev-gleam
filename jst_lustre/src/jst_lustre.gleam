@@ -464,7 +464,7 @@ fn update_site(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
   let choosing = is_game(next.route)
   let #(room, members) = game.sync_members(model.game, next.game, choosing)
   let conversation = case next.route, next.chat.unread {
-    routes.GameRoom(_, routes.RoomChat(_)), n if n > 0 ->
+    routes.GameRoom(_, routes.RoomChat(_), _), n if n > 0 ->
       chat.mark_read(next.chat)
     _, _ -> next.chat
   }
@@ -585,10 +585,18 @@ fn location_changed(model: Model, uri: Uri) -> #(Model, Effect(Msg)) {
   let route = routes.from_uri(uri)
   let next = Model(..model, route:, profile_menu_open: False)
   case model.route, route, uri.fragment {
-    routes.GameRoom(id, _), routes.GameRoom(target, _), None
-    | routes.ChatRoom(id, _), routes.ChatRoom(target, _), None
+    routes.GameRoom(id, ..), routes.GameRoom(target, _, replay), None
       if id == target
-    -> follow_message(model.route, next)
+    -> {
+      let #(room, effects) = game.restore(model.game, replay)
+      let #(next, chat) = follow_message(model.route, Model(..next, game: room))
+      #(
+        next,
+        effect.batch([chat, effect.map(effects, GameMsg), sync_replay(next)]),
+      )
+    }
+    routes.ChatRoom(id, _), routes.ChatRoom(target, _), None if id == target ->
+      follow_message(model.route, next)
     routes.Dashboard(_), routes.Dashboard(_), _
     | routes.Debug(_), routes.Debug(_), _
     -> #(next, effect.from(fn(_) { sync_dashboard() }))
@@ -615,6 +623,20 @@ fn location_changed(model: Model, uri: Uri) -> #(Model, Effect(Msg)) {
         }
       }
     }
+  }
+}
+
+// Scrubbing changes the current bookmark without adding a Back stop per move.
+fn sync_replay(model: Model) -> Effect(Msg) {
+  case model.route {
+    routes.GameRoom(id, tab, _) ->
+      write_location(
+        model.route,
+        routes.GameRoom(id, tab, model.game.replay),
+        Replace,
+        None,
+      )
+    _ -> effect.none()
   }
 }
 
@@ -667,7 +689,10 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         lobby.opening(games)
       {
         routes.Games, None, Some(reply) ->
-          navigate(model, routes.GameRoom(reply.id, routes.GameLog))
+          navigate(
+            model,
+            routes.GameRoom(reply.id, routes.GameLog, routes.latest),
+          )
         _, _, _ -> effect.none()
       }
       #(
@@ -685,7 +710,7 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       model,
       write_location(
         model.route,
-        routes.GameRoom(id, routes.GameLog),
+        routes.GameRoom(id, routes.GameLog, routes.latest),
         Push,
         case ok {
           True -> None
@@ -694,10 +719,12 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       ),
     )
     GameMsg(action) -> {
-      // Bookmarks always follow the current game. Round and move are local.
       let #(next, effects) = game.update(model.game, action)
       let #(next, socket) = game_chat(Model(..model, game: next))
-      #(next, effect.batch([effect.map(effects, GameMsg), socket]))
+      #(
+        next,
+        effect.batch([effect.map(effects, GameMsg), socket, sync_replay(next)]),
+      )
     }
     // LOGIN FORM HANDLERS
     LoginFormToggled -> {
@@ -755,7 +782,14 @@ fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     }
 
     // NAVIGATION
-    LocationChanged(uri) -> location_changed(model, uri)
+    LocationChanged(uri) -> {
+      let clean = routes.clean_replay(uri)
+      case clean == uri {
+        True -> location_changed(model, uri)
+        // Modem reports the replacement. Admit the room only on that event.
+        False -> #(model, modem.replace(clean.path, clean.query, clean.fragment))
+      }
+    }
     DashboardFilters(uri) -> #(
       model,
       write_location(model.route, routes.from_uri(uri), Replace, None),
@@ -1918,7 +1952,7 @@ fn open_site_socket(model: Model) -> #(Model, Effect(Msg)) {
 
 fn game_page(uri: Uri) -> game.Model {
   case routes.from_uri(uri) {
-    routes.GameRoom(id, _) -> game.init(id, uri.fragment)
+    routes.GameRoom(id, _, replay) -> game.init_at(id, uri.fragment, replay)
     _ -> game.init("", None)
   }
 }
@@ -5424,7 +5458,12 @@ pub fn main() {
 }
 
 fn init(_) -> #(Model, Effect(Msg)) {
-  let uri = result.unwrap(modem.initial_uri(), routes.to_uri(routes.Index))
+  let initial = result.unwrap(modem.initial_uri(), routes.to_uri(routes.Index))
+  let uri = routes.clean_replay(initial)
+  let cleanup = case uri == initial {
+    True -> effect.none()
+    False -> modem.replace(uri.path, uri.query, uri.fragment)
+  }
   let route = routes.from_uri(uri)
   let access = access.empty(result.unwrap(uri.origin(uri), ""))
   // Only the invitation form needs its one-use fragment.
@@ -5531,6 +5570,7 @@ fn init(_) -> #(Model, Effect(Msg)) {
   #(
     model,
     effect.batch([
+      cleanup,
       modem.init(LocationChanged),
       dashboard_links(),
       navigation,

@@ -166,6 +166,7 @@ export function connect(id, round, acceptedAttempt, receive, delivered, status) 
       if (unchanged) return;
       if (error) {
         leave();
+        if (round > 0 && error === "invalid round") return status(error);
         return status(error === "room closed" ? "closed" : "private");
       }
       received = true;

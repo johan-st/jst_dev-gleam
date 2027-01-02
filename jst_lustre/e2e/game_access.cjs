@@ -334,10 +334,28 @@ async function computerControls(board, guest, room, id) {
   await rounds.selectOption("1");
   await visible(board, "Seed 1 · Normal");
   await button(board, "Previous move").click();
+  await board.waitForURL(room + "?round=1&move=1");
+  await panel.click();
+  await board.waitForURL(room + "?tab=computer&round=1&move=1");
+  await board.reload();
+  await button(board, "Use move 2’s settings and step count").waitFor();
+  await log.click();
+  await atMove(board, 1, 2);
+  assert.equal(await picker(), "Round 1");
   await fork.press("Enter");
   await visible(board, "Seed 914");
   assert.match(await picker(), /↳ Round 1\.2/);
   assert.equal(await reply(), first, "same seed and step count must repeat the reply");
+  assert.equal(board.url(), room);
+  await rounds.selectOption("2");
+  await board.waitForURL(room + "?round=2");
+  await board.reload();
+  await visible(board, "From Round 1 · Move 1");
+  assert.equal(await picker(), "↳ Round 1.1");
+  await button(board, "Back to current game").click();
+  await board.waitForURL(room);
+  await board.getByTitle("You · Defenders to move").waitFor();
+  assert.match(await picker(), /↳ Round 1\.2/);
   await button(board, "Starting position").click();
   await fork.click();
   await visible(board, "From ↳ Round 1.2 · Move 0");
@@ -347,6 +365,197 @@ async function computerControls(board, guest, room, id) {
   await visible(board, "Move 2 of 2");
   await visible(board, "1,200 steps");
   console.log("PASS computer settings, replay statistics, deterministic branches and archived positions");
+}
+
+const squares = '[aria-label="Hnefatafl board"] button';
+const atMove = (page, move, total) =>
+  page.getByText(`Move ${move} of ${total}`, { exact: true }).waitFor();
+
+// Capture the original live position before the next move is played.
+async function liveBoard(page, move) {
+  await atMove(page, move, move);
+  const cells = await page.locator(squares).evaluateAll(nodes => nodes.map(n => n.getAttribute("aria-label")));
+  assert.equal(cells.length, 81);
+  return cells;
+}
+
+// Keep the first mismatch, including a jump that corrects itself before the
+// next Playwright assertion. The total move count is allowed to advance.
+async function monitorReplay(page, room, move, total, board) {
+  await atMove(page, move, total);
+  const url = room + "?round=1&move=" + move;
+  assert.equal(page.url(), url);
+  const monitor = await page.evaluateHandle(({ squares, board, move, url }) => {
+    const length = history.length;
+    const slider = () => document.querySelector('[aria-label="Review move"]');
+    function mismatch() {
+      if (location.href !== url) return "URL changed to " + location.search;
+      if (history.length !== length) return "browser history changed";
+      const picker = document.querySelector('[aria-label="Game in this room"]');
+      if (picker && picker.value !== "1") return "round changed to " + picker.value;
+      if (slider()?.value !== move) return "slider changed to " + slider()?.value;
+      const current = document.querySelector('[aria-label="Move history"] [aria-current="step"] > span');
+      if (current?.textContent !== move) return "selected row changed to " + current?.textContent;
+      const cells = document.querySelectorAll(squares);
+      if (cells.length !== board.length) return "board size changed to " + cells.length;
+      for (let i = 0; i < board.length; i++) {
+        const label = cells[i].getAttribute("aria-label");
+        if (label !== board[i]) return board[i] + " changed to " + label;
+      }
+      return null;
+    }
+    let first = null;
+    function inspect() {
+      if (first) return;
+      const problem = mismatch();
+      if (problem) first = `Move ${move} of ${slider()?.max}: ${problem}`;
+    }
+    inspect();
+    const observer = new MutationObserver(inspect);
+    observer.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+    return () => {
+      observer.disconnect();
+      inspect();
+      return first;
+    };
+  }, { squares, board, move: String(move), url });
+  return async label => {
+    const failure = await monitor.evaluate(finish => finish());
+    await monitor.dispose();
+    assert.equal(failure, null, `${label} lost the round 1 replay. ${failure}`);
+  };
+}
+
+async function replayAcrossRematch(host, guest, spectator, linked, { room, id, watch }) {
+  // Both rounds use the legal repetition draw from worker_test.go. The players
+  // swap sides at the rematch and make every move through the real board.
+  const moves = ["E3D3", "E2C2", "D3E3", "C2B2", "E3D3", "B2C2", "D3E3", "C2B2", "E3D3", "B2C2"];
+  const seats = [[host, guest], [guest, host]];
+  const turn = (round, move) => {
+    const player = seats[round - 1][(move - 1) % 2];
+    const pair = moves[move - 1];
+    return play(player, id, pair.slice(0, 2), pair.slice(2));
+  };
+
+  await spectator.goto(watch);
+  await visible(spectator, "Game log");
+  await turn(1, 1);
+  const first = await liveBoard(spectator, 1);
+  await turn(1, 2);
+  for (const page of [guest, spectator]) {
+    await atMove(page, 2, 2);
+    await button(page, "Previous move").click();
+  }
+  const checkGuest = await monitorReplay(guest, room, 1, 2, first);
+  const checkSpectator = await monitorReplay(spectator, room, 1, 2, first);
+  // The spectator keeps the live subscription. A fresh tab with the same
+  // spectator grant starts directly on the round-specific subscription.
+  const [socket] = await Promise.all([
+    linked.waitForEvent("websocket", ws => new URL(ws.url()).pathname === api + id + "/live"),
+    linked.goto(spectator.url()),
+  ]);
+  const checkLink = await monitorReplay(linked, room, 1, 2, first);
+  const firstRoundMove = async move => {
+    await turn(1, move);
+    await Promise.all([atMove(spectator, 1, move), atMove(linked, 1, move)]);
+  };
+  await firstRoundMove(3);
+  await atMove(guest, 1, 3);
+  await checkGuest("Guest after opponent's move");
+  // Selecting the last numbered row resumes live play.
+  await guest.getByLabel("Move history").locator("button").first().click();
+  await atMove(guest, 3, 3);
+  assert.equal(guest.url(), room);
+  for (let move = 4; move <= 9; move++) await firstRoundMove(move);
+  const ninth = await liveBoard(host, 9);
+  await firstRoundMove(10);
+
+  await button(host, "Offer rematch").click();
+  await button(guest, "Accept rematch").waitFor();
+  await button(host, "Previous move").click();
+  const checkHost = await monitorReplay(host, room, 9, 10, ninth);
+  await button(guest, "Accept rematch").click();
+  for (const page of [host, spectator, linked]) {
+    await button(page, "Back to current game").waitFor();
+    const picker = page.getByLabel("Game in this room");
+    assert.equal(await picker.inputValue(), "1");
+    assert.equal(await picker.locator('option[value="2"]').count(), 1);
+  }
+
+  // The archived timeline stays at ten moves. Wait for an actual refresh
+  // from the server so a disconnected replay cannot pass by staying still.
+  const nextRoundMove = move => Promise.all([
+    socket.waitForEvent("framereceived", ({ payload }) => {
+      const frame = JSON.parse(payload);
+      return frame.round === 1 && frame.current_round === 2 && frame.history?.length === 11;
+    }),
+    turn(2, move),
+  ]);
+  await nextRoundMove(1);
+  await atMove(guest, 1, 1);
+  await checkHost("Host across the rematch");
+  await host.reload();
+  const checkReload = await monitorReplay(host, room, 9, 10, ninth);
+  await checkReload("Host after refresh");
+  await switchReplayRounds(host, room);
+
+  await nextRoundMove(2);
+  await checkSpectator("Spectator across the rematch");
+  await spectator.reload();
+  const checkRefreshed = await monitorReplay(spectator, room, 1, 10, first);
+  for (let move = 3; move <= 10; move++) {
+    await nextRoundMove(move);
+    await Promise.all([atMove(host, move, move), atMove(guest, move, move)]);
+  }
+  await checkLink("Shared link across both rounds");
+  await checkRefreshed("Spectator after refresh");
+  await button(spectator, "Back to current game").click();
+  assert.deepEqual(await liveBoard(spectator, 10), await liveBoard(host, 10));
+  assert.equal(await spectator.getByLabel("Game in this room").inputValue(), "2");
+  assert.equal(spectator.url(), room);
+  console.log("PASS player, spectator and shared replay keep all 81 squares, move, URL and history across 20 moves, rematch and refresh");
+}
+
+async function switchReplayRounds(host, room) {
+  const picker = host.getByLabel("Game in this room");
+  assert.equal(await picker.inputValue(), "1");
+  const length = await host.evaluate(() => history.length);
+  await host.getByLabel("Review move").press("ArrowLeft");
+  await host.waitForURL(room + "?round=1&move=8");
+  await button(host, "Latest move").click();
+  await host.waitForURL(room + "?round=1");
+  await button(host, "Back to current game").click();
+  await atMove(host, 1, 1);
+  assert.equal(host.url(), room);
+  assert.equal(await picker.inputValue(), "2");
+  // Hold the next subscription so we can exercise the old board during a switch.
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  await host.route("**/api/games/hnefatafl/session", async route => {
+    await gate;
+    await route.continue();
+  }, { times: 1 });
+  const slider = host.getByLabel("Review move");
+  try {
+    await picker.selectOption("1");
+    await visible(host, "Loading game 1");
+    assert.ok(await picker.isEnabled());
+    assert.ok(await slider.isDisabled());
+    assert.ok(await button(host, "Previous move").isDisabled());
+    assert.equal(await host.getByLabel("Move history").locator("button:enabled").count(), 0);
+  } finally {
+    release();
+  }
+  await atMove(host, 10, 10);
+  assert.ok(await slider.isEnabled());
+  assert.ok(await button(host, "Previous move").isEnabled());
+  assert.equal(await host.getByLabel("Move history").locator("button:enabled").count(), 11);
+  assert.equal(host.url(), room + "?round=1");
+  await picker.selectOption("2");
+  await atMove(host, 1, 1);
+  assert.equal(host.url(), room);
+  assert.equal(await host.evaluate(() => history.length), length);
+  console.log("PASS replay through a rematch, archived refresh, keyboard seek and live return");
 }
 
 async function computerGames(board, lobby, guest) {
@@ -373,8 +582,9 @@ async function computerGames(board, lobby, guest) {
   assert.ok(watch.startsWith(room + "#watch="));
   assert.equal(await board.getByLabel("Player link", { exact: true }).count(), 0);
   await board.keyboard.press("Escape");
-  await guest.goto(watch);
+  await guest.goto(watch.replace("#watch=", "?round=0&move=-1#watch="));
   await visible(guest, "Game log");
+  assert.equal(guest.url(), room, "clean the URL without losing spectator admission");
   assert.ok(await button(guest, "E3 defender").isDisabled());
 
   await play(board, id, "E3", "D3");
@@ -397,13 +607,16 @@ async function computerGames(board, lobby, guest) {
   await visible(guest, "Move 2 of 2");
   const length = () => board.evaluate(() => history.length);
   const beforeReview = await length();
+  const replay = room + "?round=1&move=1";
+  assert.equal(board.url(), room);
   await button(board, "Previous move").press("Enter");
   await visible(board, "Move 1 of 2");
-  assert.equal(board.url(), room);
+  assert.equal(board.url(), replay);
   await button(board, "Previous move").click();
+  await board.waitForURL(room + "?round=1&move=0");
   await button(board, "Next move").click();
   await visible(board, "Move 1 of 2");
-  assert.equal(board.url(), room);
+  assert.equal(board.url(), replay);
   assert.equal(await length(), beforeReview, "review steps should leave history untouched");
   const traffic = [];
   const track = r => traffic.push(new URL(r.url()).pathname);
@@ -411,27 +624,70 @@ async function computerGames(board, lobby, guest) {
   board.on("websocket", track);
   const rules = board.getByRole("tab", {name:"Rules", exact:true});
   await rules.click();
-  await board.waitForURL(room + "?tab=rules");
+  await board.waitForURL(room + "?tab=rules&round=1&move=1");
   await rules.click();
   assert.equal(await length(), beforeReview + 1);
   await board.goBack();
   await visible(board, "Move 1 of 2");
-  assert.equal(board.url(), room);
+  assert.equal(board.url(), replay);
   await board.goForward();
   await board.locator('[role="tab"][aria-selected="true"]').filter({hasText:"Rules"}).waitFor();
+  const shared = board.url();
+  await button(board, "Go to latest").click();
+  await board.waitForURL(room + "?tab=rules");
+  assert.equal(await length(), beforeReview + 1);
+  await board.goBack();
+  await visible(board, "Move 1 of 2");
+  assert.equal(board.url(), replay);
+  await board.goForward();
+  await board.getByTitle("You · Defenders to move").waitFor();
+  assert.equal(board.url(), room + "?tab=rules");
   board.off("request", track);
   board.off("websocket", track);
   assert.deepEqual(traffic, [], "changing tabs should reuse the board and chat");
-  await guest.goto(board.url());
+  await guest.goto(shared);
   await guest.locator('[role="tab"][aria-selected="true"]').filter({hasText:"Rules"}).waitFor();
   await guest.getByRole("tab", {name:"Game log"}).click();
+  await visible(guest, "Move 1 of 2");
+  assert.equal(guest.url(), replay, "a shared replay should restore the selected move");
+  await button(guest, "Latest move").click();
   await visible(guest, "Move 2 of 2");
-  assert.equal(guest.url(), room, "shared room should follow the current game");
+  assert.equal(guest.url(), room);
+  await guest.goto(room + "?move=0");
+  await visible(guest, "Move 0 of 2");
+  await guest.reload();
+  await visible(guest, "Move 0 of 2");
+  // Simulate a history entry saved by a client that kept an invalid round.
+  await guest.evaluate(() => history.replaceState(history.state, "", "?round=0&move=0"));
+  await guest.getByRole("tab", {name:"Rules", exact:true}).click();
+  await guest.waitForURL(room + "?tab=rules&move=0");
+  await guest.goBack();
+  await visible(guest, "Move 0 of 2");
+  assert.equal(guest.url(), room + "?move=0");
+  await guest.goForward();
+  await guest.waitForURL(room + "?tab=rules&move=0");
+  await guest.getByRole("tab", {name:"Game log"}).click();
+  await visible(guest, "Move 0 of 2");
+  const beforeInvalid = await guest.evaluate(() => history.length);
+  await guest.goto(room + "?round=0&move=-1");
+  await visible(guest, "Move 2 of 2");
+  assert.equal(guest.url(), room);
+  assert.equal(await guest.evaluate(() => history.length), beforeInvalid + 1);
+  await guest.goBack();
+  await visible(guest, "Move 0 of 2");
+  assert.equal(guest.url(), room + "?move=0");
+  await guest.goto(room + "?round=99&move=1");
+  await visible(guest, "Move 2 of 2");
+  assert.equal(guest.url(), room);
   await board.goBack();
   await visible(board, "Move 1 of 2");
   const chatConnected = board.waitForEvent("websocket", ws => ws.url().includes("/api/chat/live?"));
   await board.reload();
+  await visible(board, "Move 1 of 2");
+  assert.equal(board.url(), replay);
+  await button(board, "Go to latest").click();
   await visible(board, "Move 2 of 2");
+  assert.equal(board.url(), room);
   await board.getByTitle("You · Defenders to move").waitFor();
   await chatConnected;
 
@@ -758,10 +1014,16 @@ async function run(browser) {
   for (const path of ["mine", "members", "members/live"]) await call(guest, api + path, {}, 401);
   console.log("PASS guest setup and private directory restrictions");
 
-  const newHost=await browser.newPage({baseURL});
-  const guestContext=await browser.newContext({baseURL});
-  const newGuest=await guestContext.newPage();
-  newGuest.setDefaultTimeout(7500);
+  const newHost = await browser.newPage({ baseURL });
+  const guestContext = await browser.newContext({ baseURL });
+  const newGuest = await guestContext.newPage();
+  const spectators = await browser.newContext({ baseURL, viewport: { width: 390, height: 844 } });
+  const spectator = await spectators.newPage();
+  const linked = await spectators.newPage();
+  for (const page of [newHost, newGuest, spectator, linked]) {
+    page.setDefaultTimeout(7500);
+    page.on("pageerror", e => errors.push(e.message));
+  }
   const match=await create(newHost);
   await newGuest.goto(match.join);
   const release = await holdGuestLock(guestContext);
@@ -785,8 +1047,8 @@ async function run(browser) {
   assert.equal(sessions, 1);
   assert.equal(newGuest.url(), match.room);
   await newHost.reload();
-  await play(newHost,match.id,"E3","D3");
-  await play(newGuest,match.id,"E2","C2");
+  await replayAcrossRematch(newHost, newGuest, spectator, linked, match);
+  await spectators.close();
   await newHost.close();
   await guestContext.close();
   console.log("PASS guest lock timeout, keyboard retry, one private join and moves on reload");

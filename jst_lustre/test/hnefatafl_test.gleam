@@ -6,6 +6,7 @@ import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
+import gleam/uri
 import gleeunit/should
 import lustre/element
 import routes
@@ -312,7 +313,7 @@ pub fn timeline_test() {
 }
 
 pub fn navigation_test() {
-  let room = routes.GameRoom("ABCD2345", routes.GameLog)
+  let room = routes.GameRoom("ABCD2345", routes.GameLog, routes.latest)
   room |> routes.to_uri |> routes.from_uri |> should.equal(room)
   routes.is_sub(routes.Games, room) |> should.be_true
   game.init("ABCD2345", Some("join=secret")).invited |> should.be_true
@@ -437,16 +438,242 @@ pub fn closed_game_clears_the_board_and_host_links_test() {
   closed.notice |> should.equal("This game has been closed.")
 }
 
-pub fn game_bookmarks_do_not_pin_the_replay_test() {
+pub fn game_tabs_preserve_the_replay_test() {
   let board =
-    game.init("ABCD2345", None)
+    game.init_at("ABCD2345", None, routes.Replay(Some(1), None))
     |> send(round_snapshot(start <> "," <> moved, 1, 2, "", 0))
   let prior = send(board, game.Seek(0))
   let view = render_room(prior)
-  string.contains(view, "href=\"/games/hnefatafl/ABCD2345?tab=rules\"")
-  |> should.be_true
-  string.contains(view, "round=") |> should.be_false
-  string.contains(view, "move=") |> should.be_false
+  list.each(["rules", "chat"], fn(tab) {
+    string.contains(
+      view,
+      "href=\"/games/hnefatafl/ABCD2345?tab="
+        <> tab
+        <> "&amp;round=1&amp;move=0\"",
+    )
+    |> should.be_true
+  })
+}
+
+fn restore(model: game.Model, replay: routes.Replay) -> game.Model {
+  game.restore(model, replay).0
+}
+
+fn bookmark(model: game.Model) -> String {
+  routes.GameRoom(model.id, routes.GameLog, model.replay) |> routes.to_string
+}
+
+fn open_bookmark(path: String) -> game.Model {
+  let assert Ok(url) = uri.parse(path)
+  let assert routes.GameRoom(id, _, replay) = routes.from_uri(url)
+  game.init_at(id, url.fragment, replay)
+}
+
+fn displayed(model: game.Model) -> #(Int, Int) {
+  let assert Some(room) = model.room
+  #(room.round, game.position(model, room))
+}
+
+pub fn replay_with_each_combination_of_linked_or_omitted_coordinates_test() {
+  let path = "/games/hnefatafl/ABCD2345"
+  let history = start <> "," <> moved <> "," <> start
+  let live = round_snapshot(history, 3, 3, "", 0)
+  let archive = round_snapshot(history, 1, 3, "", 0)
+  let opened = game.init("ABCD2345", None) |> send(live)
+  let examples = [
+    #("", live, #(3, 2)),
+    #("?move=0", live, #(3, 0)),
+    #("?move=1", live, #(3, 1)),
+    #("?round=1", archive, #(1, 2)),
+    #("?round=1&move=0", archive, #(1, 0)),
+    #("?round=1&move=1", archive, #(1, 1)),
+    #("?round=3", live, #(3, 2)),
+    #("?round=3&move=1", live, #(3, 1)),
+  ]
+  list.each(examples, fn(example) {
+    let #(query, snapshot, expected) = example
+    let link = open_bookmark(path <> query)
+    let cold = link |> send(snapshot)
+    let warm = opened |> restore(link.replay) |> send(snapshot)
+    list.each([cold, warm], fn(board) {
+      displayed(board) |> should.equal(expected)
+      bookmark(board) |> should.equal(path <> query)
+      restore(board, board.replay) |> should.equal(board)
+      let reset = game.clear_session(board)
+      reset.room |> should.equal(None)
+      reset.replay |> should.equal(link.replay)
+      reset |> send(snapshot) |> displayed |> should.equal(expected)
+    })
+  })
+}
+
+pub fn local_controls_produce_refreshable_positions_and_can_return_to_latest_test() {
+  let path = "/games/hnefatafl/ABCD2345"
+  let history = start <> "," <> moved <> "," <> start
+  let live = round_snapshot(history, 3, 3, "", 0)
+  let old = round_snapshot(history, 1, 3, "", 0)
+  let current = game.init("ABCD2345", None) |> send(live)
+  let paused = current |> send(game.Seek(0))
+  bookmark(paused) |> should.equal(path <> "?round=3&move=0")
+  paused.socket_round |> should.equal(None)
+  paused |> send(game.Seek(2)) |> bookmark |> should.equal(path)
+  let requested = paused |> send(game.ChooseRound(1))
+  bookmark(requested) |> should.equal(path <> "?round=1")
+  displayed(requested) |> should.equal(displayed(paused))
+  let archive = send(requested, old)
+  displayed(archive) |> should.equal(#(1, 2))
+  let position = archive |> send(game.Seek(1))
+  bookmark(position) |> should.equal(path <> "?round=1&move=1")
+  bookmark(position)
+  |> open_bookmark
+  |> send(old)
+  |> displayed
+  |> should.equal(displayed(position))
+  position
+  |> send(game.Seek(2))
+  |> bookmark
+  |> should.equal(path <> "?round=1")
+  let returned = position |> send(game.Live) |> send(live)
+  bookmark(returned) |> should.equal(path)
+  displayed(returned) |> should.equal(#(3, 2))
+  position
+  |> send(game.ChooseRound(3))
+  |> send(live)
+  |> should.equal(returned)
+}
+
+pub fn pending_move_waits_for_the_matching_round_and_ignores_stale_replies_test() {
+  let live = round_snapshot(start, 3, 3, "", 0)
+  let first = round_snapshot(start <> "," <> moved, 1, 3, "", 0)
+  let second =
+    round_snapshot(start <> "," <> moved <> "," <> start, 2, 3, "", 0)
+  let loading =
+    game.init("ABCD2345", None)
+    |> send(live)
+    |> send(game.ChooseRound(1))
+    |> restore(routes.Replay(Some(2), Some(2)))
+    |> restore(routes.Replay(Some(2), Some(1)))
+  loading.socket_round |> should.equal(Some(2))
+  displayed(loading) |> should.equal(#(3, 0))
+  loading
+  |> send(first)
+  |> send(live)
+  |> send(game.Seek(0))
+  |> should.equal(loading)
+  let loaded = loading |> send(second)
+  displayed(loaded) |> should.equal(#(2, 1))
+  loaded |> send(first) |> should.equal(loaded)
+  loaded |> send(round_snapshot(start, 2, 3, "", 0)) |> should.equal(loaded)
+  let back = loaded |> restore(routes.Replay(None, Some(0)))
+  back |> send(second) |> should.equal(back)
+  back |> send(live) |> displayed |> should.equal(#(3, 0))
+}
+
+pub fn move_controls_follow_the_displayed_round_while_the_picker_stays_available_test() {
+  let history = start <> "," <> moved <> "," <> start
+  let live = round_snapshot(history, 3, 3, "", 0)
+  let current = game.init("ABCD2345", None) |> send(live) |> send(game.Seek(1))
+  let requested = current |> send(game.ChooseRound(1))
+  let switched = requested |> send(game.ChooseRound(2))
+  let late = switched |> send(round_snapshot(history, 1, 3, "", 0))
+  let loaded = late |> send(round_snapshot(history, 2, 3, "", 0))
+  let returning = loaded |> send(game.Live)
+  list.each([requested, switched, late, returning], fn(model) {
+    let assert Some(room) = model.room
+    game.replay_ready(model, room) |> should.be_false
+    let view = render_room(model)
+    let assert Ok(#(before, controls)) = string.split_once(view, "<fieldset")
+    let assert Ok(#(attrs, _)) = string.split_once(controls, ">")
+    string.contains(attrs, "disabled") |> should.be_true
+    string.contains(
+      before,
+      "Loading game " <> int.to_string(game.selected_round(model, room)),
+    )
+    |> should.be_true
+    let assert Ok(#(_, picker)) = string.split_once(before, "<select")
+    let assert Ok(#(picker, _)) = string.split_once(picker, ">")
+    string.contains(picker, "disabled") |> should.be_false
+    send(model, game.Seek(0)) |> should.equal(model)
+  })
+  list.each([current, loaded, send(returning, live)], fn(model) {
+    let assert Some(room) = model.room
+    game.replay_ready(model, room) |> should.be_true
+    let assert Ok(#(_, controls)) =
+      string.split_once(render_room(model), "<fieldset")
+    let assert Ok(#(attrs, _)) = string.split_once(controls, ">")
+    string.contains(attrs, "disabled") |> should.be_false
+    send(model, game.Seek(0)).cursor |> should.equal(Some(0))
+  })
+}
+
+pub fn choosing_the_last_numbered_move_follows_new_moves_test() {
+  let live =
+    game.init("ABCD2345", None)
+    |> send(snapshot(start <> "," <> moved))
+    |> send(game.Seek(0))
+    |> send(game.Seek(1))
+  live.replay |> should.equal(routes.latest)
+  live
+  |> send(snapshot(start <> "," <> moved <> "," <> start))
+  |> displayed
+  |> should.equal(#(1, 2))
+}
+
+pub fn explicit_last_move_stays_pinned_through_live_play_and_rematch_test() {
+  let path = "/games/hnefatafl/ABCD2345"
+  let initial = snapshot(start <> "," <> moved)
+  let played = snapshot(start <> "," <> moved <> "," <> start)
+  let next = round_snapshot(start, 2, 2, "", 0)
+  let paused = open_bookmark(path <> "?move=1") |> send(initial)
+  paused.cursor |> should.equal(Some(1))
+  let later = paused |> send(game.Status("offline")) |> send(played)
+  displayed(later) |> should.equal(#(1, 1))
+  let pinned = later |> send(next)
+  displayed(pinned) |> should.equal(#(1, 1))
+  bookmark(pinned) |> should.equal(path <> "?round=1&move=1")
+  let live = paused |> send(game.Live) |> send(played)
+  displayed(live) |> should.equal(#(1, 2))
+  live |> send(initial) |> should.equal(live)
+  live |> send(next) |> displayed |> should.equal(#(2, 0))
+  let fixed = open_bookmark(path <> "?round=1") |> send(initial) |> send(played)
+  displayed(fixed) |> should.equal(#(1, 2))
+  let rematch =
+    round_snapshot(start <> "," <> moved <> "," <> start, 1, 2, "", 0)
+  fixed |> send(rematch) |> displayed |> should.equal(#(1, 2))
+}
+
+pub fn returning_to_latest_from_a_linked_current_round_is_immediate_test() {
+  let path = "/games/hnefatafl/ABCD2345"
+  let loaded =
+    open_bookmark(path <> "?round=1&move=0")
+    |> send(snapshot(start <> "," <> moved))
+  let live = send(loaded, game.Live)
+  // Inspect the model before a fresh live subscription has sent anything.
+  bookmark(live) |> should.equal(path)
+  live.socket_round |> should.equal(None)
+  displayed(live) |> should.equal(#(1, 1))
+  restore(loaded, routes.latest) |> should.equal(live)
+  send(loaded, game.Seek(1)) |> should.equal(live)
+  live
+  |> send(round_snapshot(start, 2, 2, "", 0))
+  |> displayed
+  |> should.equal(#(2, 0))
+}
+
+pub fn invalid_replay_targets_recover_without_bypassing_private_games_test() {
+  let path = "/games/hnefatafl/ABCD2345"
+  let old = round_snapshot(start <> "," <> moved, 1, 2, "", 0)
+  let short = open_bookmark(path <> "?round=1&move=99") |> send(old)
+  displayed(short) |> should.equal(#(1, 1))
+  bookmark(short) |> should.equal(path <> "?round=1")
+  let unknown = open_bookmark(path <> "?round=99&move=1")
+  let fallback = send(unknown, game.Status("invalid round"))
+  fallback.socket_round |> should.equal(None)
+  bookmark(fallback) |> should.equal(path)
+  let private = send(unknown, game.Status("private"))
+  private.room |> should.equal(None)
+  private.replay |> should.equal(unknown.replay)
+  string.contains(private.notice, "private") |> should.be_true
 }
 
 fn render_room(model: game.Model) -> String {
@@ -543,7 +770,10 @@ pub fn computer_turn_keeps_warnings_without_browser_receipts_test() {
   string.contains(html, "Waiting for delivery") |> should.be_false
   string.contains(html, "Delivered to opponent") |> should.be_false
   let replay =
-    send(waiting, against_computer(round_snapshot(history, 1, 2, "", 0)))
+    waiting
+    |> send(against_computer(round_snapshot(start, 2, 2, "", 0)))
+    |> send(game.ChooseRound(1))
+    |> send(against_computer(round_snapshot(history, 1, 2, "", 0)))
   let assert Some(archived) = replay.room
   archived.computer |> should.be_true
   string.contains(render_room(replay), "Computer is thinking…")
@@ -653,7 +883,7 @@ pub fn computer_settings_scope_test() {
   pending.changing |> should.equal(Some(game.Fork))
   send(pending, game.SubmitComputer(game.Fork)) |> should.equal(pending)
   let branch = send(pending, game.ComputerResult(game.Fork, ""))
-  branch.target_round |> should.equal(0)
+  branch.replay |> should.equal(routes.latest)
   branch.cursor |> should.equal(None)
 }
 
@@ -723,4 +953,30 @@ pub fn computer_report_replay_test() {
   bot.changed(bot.Settings(..draft.draft, coefficient: "2.50"), draft.draft)
   |> should.be_false
   bot.label(16, 10) |> should.equal("↳ Round 16.10")
+}
+
+pub fn fork_returns_to_live_for_either_confirmation_order_test() {
+  let reviewing =
+    computer_player()
+    |> send(against_computer(snapshot(start <> "," <> moved)))
+    |> send(game.Seek(0))
+  let pending = send(reviewing, game.SubmitComputer(game.Fork))
+  let new_board = against_computer(round_snapshot(start, 2, 2, "", 0))
+  let confirmed = game.ComputerResult(game.Fork, "")
+  list.each(
+    [
+      pending |> send(new_board) |> send(confirmed),
+      pending |> send(confirmed) |> send(new_board),
+    ],
+    fn(model) {
+      displayed(model) |> should.equal(#(2, 0))
+      model.replay |> should.equal(routes.latest)
+      model.changing |> should.equal(None)
+    },
+  )
+  // Another tab's fork leaves the reviewer's position intact.
+  let pinned = send(reviewing, new_board)
+  displayed(pinned) |> should.equal(#(1, 0))
+  pinned.replay |> should.equal(routes.Replay(Some(1), Some(0)))
+  pinned.socket_round |> should.equal(Some(1))
 }

@@ -124,7 +124,7 @@ fn game_row(
           ui.status_badge(status, color),
           ui.button_link(
             label,
-            routes.GameRoom(row.id, routes.GameLog),
+            routes.GameRoom(row.id, routes.GameLog, routes.latest),
             ui.ColorNeutral,
             False,
           ),
@@ -714,6 +714,7 @@ fn status(
   frame: game.Frame,
 ) -> Element(game.Msg) {
   let description = turn_description(model, room, frame)
+  let switching = !game.replay_ready(model, room)
   let summary = case model.notice, game.archived(room), model.cursor {
     reason, _, _ if reason != "" && { room.ready || reason == "offline" } ->
       h.span(
@@ -724,6 +725,17 @@ fn status(
         ],
         [text(description)],
       )
+    _, _, _ if switching -> {
+      let number = game.selected_round(model, room)
+      let label = case room.computer {
+        True -> {
+          let line = game.line(room, number)
+          bot.label(line.number, line.branch)
+        }
+        False -> "game " <> int.to_string(number)
+      }
+      ui.loading("Loading " <> label <> "…", ui.ColorNeutral)
+    }
     _, True, _ | _, _, Some(_) ->
       ui.quiet_action(
         case game.archived(room) {
@@ -1128,62 +1140,80 @@ fn timeline(model: game.Model, room: game.Room) -> Element(game.Msg) {
             },
           ],
         ),
-        ..case latest {
-          0 -> [
-            ui.help_text(case room.role, game.frame_at(room, 0).turn {
-              "spectator", _ -> "Defenders move first."
-              side, turn if side == turn ->
-                case game.can_play(model, room) {
-                  True ->
-                    case model.selected {
-                      "" -> "Select a piece to see its legal moves."
-                      _ -> "Choose a highlighted destination."
-                    }
-                  False -> "Defenders move first."
-                }
-              _, _ -> "Waiting for the defenders’ first move."
-            }),
-          ]
-          _ -> [
-            h.input([
-              a.class("w-full shrink-0 accent-teal-400 cursor-pointer"),
-              a.type_("range"),
-              a.min("0"),
-              a.max(int.to_string(latest)),
-              a.value(int.to_string(cursor)),
-              a.attribute("aria-label", "Review move"),
-              event.on_input(fn(v) {
-                game.Seek(int.parse(v) |> result.unwrap(cursor))
-              }),
-            ]),
-            h.div([a.class("hf-steps shrink-0")], [
-              step("Starting position", "M6 5v14M18 5l-7 7 7 7", 0, cursor == 0),
-              step("Previous move", "M15 5l-7 7 7 7", cursor - 1, cursor == 0),
-              step("Next move", "M9 5l7 7-7 7", cursor + 1, cursor == latest),
-              step(
-                "Latest move",
-                "M18 5v14M6 5l7 7-7 7",
-                latest,
-                cursor == latest,
-              ),
-            ]),
-            h.ol(
-              [
-                a.class("hf-log flex-1 min-h-[4.5rem]"),
-                a.attribute("aria-label", "Move history"),
-              ],
-              room.history
-                |> list.index_map(fn(f, i) {
-                  let delivery = case i == latest && !game.archived(room) {
-                    True -> model.delivery
-                    False -> game.NoDelivery
-                  }
-                  entry(room, f, i, cursor, delivery)
-                })
-                |> list.reverse(),
+        h.fieldset(
+          [
+            a.class("contents"),
+            a.attribute("aria-label", "Replay moves"),
+            a.disabled(
+              !game.replay_ready(model, room)
+              || model.changing == Some(game.Fork),
             ),
-          ]
-        }
+          ],
+          case latest {
+            0 -> [
+              ui.help_text(case room.role, game.frame_at(room, 0).turn {
+                "spectator", _ -> "Defenders move first."
+                side, turn if side == turn ->
+                  case game.can_play(model, room) {
+                    True ->
+                      case model.selected {
+                        "" -> "Select a piece to see its legal moves."
+                        _ -> "Choose a highlighted destination."
+                      }
+                    False -> "Defenders move first."
+                  }
+                _, _ -> "Waiting for the defenders’ first move."
+              }),
+            ]
+            _ -> [
+              h.input([
+                a.class(
+                  "w-full shrink-0 accent-teal-400 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40",
+                ),
+                a.type_("range"),
+                a.min("0"),
+                a.max(int.to_string(latest)),
+                a.value(int.to_string(cursor)),
+                a.attribute("aria-label", "Review move"),
+                event.on_input(fn(v) {
+                  game.Seek(int.parse(v) |> result.unwrap(cursor))
+                }),
+              ]),
+              h.div([a.class("hf-steps shrink-0")], [
+                step(
+                  "Starting position",
+                  "M6 5v14M18 5l-7 7 7 7",
+                  0,
+                  cursor == 0,
+                ),
+                step("Previous move", "M15 5l-7 7 7 7", cursor - 1, cursor == 0),
+                step("Next move", "M9 5l7 7-7 7", cursor + 1, cursor == latest),
+                step(
+                  "Latest move",
+                  "M18 5v14M6 5l7 7-7 7",
+                  latest,
+                  model.cursor == None
+                    && { game.archived(room) || model.replay == routes.latest },
+                ),
+              ]),
+              h.ol(
+                [
+                  a.class("hf-log flex-1 min-h-[4.5rem]"),
+                  a.attribute("aria-label", "Move history"),
+                ],
+                room.history
+                  |> list.index_map(fn(f, i) {
+                    let delivery = case i == latest && !game.archived(room) {
+                      True -> model.delivery
+                      False -> game.NoDelivery
+                    }
+                    entry(room, f, i, cursor, delivery)
+                  })
+                  |> list.reverse(),
+              ),
+            ]
+          },
+        ),
       ])
   }
 }
@@ -1246,7 +1276,7 @@ fn panel(
   unread: Int,
 ) -> Element(msg) {
   let frame = game.frame_at(room, game.position(model, room))
-  let route = fn(panel) { routes.GameRoom(model.id, panel) }
+  let route = fn(panel) { routes.GameRoom(model.id, panel, model.replay) }
   let chat_tab = case tab {
     routes.RoomChat(_) -> tab
     _ -> routes.RoomChat(None)

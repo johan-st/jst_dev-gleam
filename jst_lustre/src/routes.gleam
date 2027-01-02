@@ -1,3 +1,4 @@
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -16,6 +17,15 @@ pub type GameTab {
   RoomChat(message: Option(String))
   Rules
 }
+
+/// An omitted round follows the current game. An omitted move follows the
+/// last position in that round. Move zero is the starting position.
+pub type Replay {
+  Replay(round: Option(Int), move: Option(Int))
+}
+
+/// Default for new rooms and links from the lobby.
+pub const latest = Replay(None, None)
 
 pub type AccessTab {
   People
@@ -41,7 +51,7 @@ pub type Route {
   DjotDemo
   Games
   Hnefatafl
-  GameRoom(room: String, tab: GameTab)
+  GameRoom(room: String, tab: GameTab, replay: Replay)
 
   // CHAT
   Chat
@@ -73,6 +83,46 @@ pub type Route {
 
 fn field(query: List(#(String, String)), name: String) -> String {
   list.key_find(query, name) |> result.unwrap("")
+}
+
+fn replay_number(value: String, minimum: Int) -> Option(Int) {
+  case int.parse(value) {
+    Ok(n) if n >= minimum && n <= 9_007_199_254_740_991 -> Some(n)
+    _ -> None
+  }
+}
+
+/// Remove malformed replay fields before admission. Preserve the raw encoding
+/// of unrelated fields and the one-use invitation fragment.
+pub fn clean_replay(location: Uri) -> Uri {
+  case location.query {
+    None -> location
+    Some(raw) ->
+      case from_uri(location) {
+        GameRoom(..) -> {
+          let query =
+            raw
+            |> string.split("&")
+            |> list.filter(valid_replay_field)
+            |> string.join("&")
+          case query {
+            "" -> uri.Uri(..location, query: None)
+            _ -> uri.Uri(..location, query: Some(query))
+          }
+        }
+        _ -> location
+      }
+  }
+}
+
+fn valid_replay_field(pair: String) -> Bool {
+  let #(key, value) = string.split_once(pair, "=") |> result.unwrap(#(pair, ""))
+  case segment(key) {
+    "round" ->
+      replay_number(segment(string.replace(value, "+", " ")), 1) != None
+    "move" -> replay_number(segment(string.replace(value, "+", " ")), 0) != None
+    _ -> True
+  }
 }
 
 // JetStream sequences are decimal strings, potentially larger than a JS integer.
@@ -117,7 +167,12 @@ pub fn from_uri(uri: Uri) -> Route {
         "computer" -> Computer
         _ -> GameLog
       }
-      GameRoom(segment(room), panel)
+      let replay =
+        Replay(
+          round: replay_number(field(query, "round"), 1),
+          move: replay_number(field(query, "move"), 0),
+        )
+      GameRoom(segment(room), panel, replay)
     }
     ["chat"] -> Chat
     ["chat", id] -> ChatRoom(segment(id), message(query))
@@ -171,13 +226,21 @@ fn message_fields(seq: Option(String)) -> List(#(String, String)) {
   }
 }
 
-fn game_fields(tab: GameTab) -> List(#(String, String)) {
-  case tab {
+fn game_fields(tab: GameTab, replay: Replay) -> List(#(String, String)) {
+  let panel = case tab {
     GameLog -> []
     RoomChat(seq) -> [#("tab", "chat"), ..message_fields(seq)]
     Rules -> [#("tab", "rules")]
     Computer -> [#("tab", "computer")]
   }
+  let position = case replay.move {
+    None -> []
+    Some(move) -> [#("move", int.to_string(move))]
+  }
+  list.append(panel, case replay.round {
+    None -> position
+    Some(round) -> [#("round", int.to_string(round)), ..position]
+  })
 }
 
 fn query_string(fields: List(#(String, String))) -> String {
@@ -198,10 +261,10 @@ pub fn to_string(route: Route) -> String {
     DjotDemo -> "/djot-demo"
     Games -> "/games"
     Hnefatafl -> "/games/hnefatafl"
-    GameRoom(room, tab) ->
+    GameRoom(room, tab, replay) ->
       "/games/hnefatafl/"
       <> uri.percent_encode(room)
-      <> query_string(game_fields(tab))
+      <> query_string(game_fields(tab, replay))
     Chat -> "/chat"
     ChatRoom(id, seq) ->
       "/chat/" <> uri.percent_encode(id) <> query_string(message_fields(seq))
@@ -227,7 +290,7 @@ pub fn to_string(route: Route) -> String {
 /// Only intentional message jumps create a link. Ordinary scrolling stays local.
 pub fn message_target(route: Route) -> Option(String) {
   case route {
-    ChatRoom(_, seq) | GameRoom(_, RoomChat(seq)) -> seq
+    ChatRoom(_, seq) | GameRoom(_, RoomChat(seq), _) -> seq
     _ -> None
   }
 }
@@ -236,7 +299,7 @@ pub fn message_target(route: Route) -> Option(String) {
 pub fn with_message(route: Route, message: Option(String)) -> Route {
   case route {
     ChatRoom(id, _) -> ChatRoom(id, message)
-    GameRoom(id, RoomChat(_)) -> GameRoom(id, RoomChat(message))
+    GameRoom(id, RoomChat(_), replay) -> GameRoom(id, RoomChat(message), replay)
     _ -> route
   }
 }
