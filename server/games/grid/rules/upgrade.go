@@ -11,12 +11,15 @@ const (
 	AccumulatorCost = 200
 	// Upgrades and operating weapons always compete for their fair share.
 	// Even the largest possible order is bounded by the current supply.
-	unlimited  = int(^uint(0) >> 1)
-	investment = -2
-	service    = -3
+	unlimited = int(^uint(0) >> 1)
+	// Keep capability jobs distinct from the negative shooter target IDs.
+	fundAttack  = -MaxNodes - 10
+	fundShield  = fundAttack - 1
+	fundStorage = fundAttack - 2
+	service     = -3
 )
 
-// Work stays on the site across conversions. The first +4 output costs
+// The first +4 output costs
 // 6 energy. Each equal gain doubles that bill. Inverting the price curve
 // lets us apply every payment without accumulating rounding errors.
 func (v *Node) gain() int {
@@ -24,13 +27,17 @@ func (v *Node) gain() int {
 }
 
 func (v *Node) output() int { return 400 + v.gain() }
-func (v *Node) reach() int  { return ShooterRange + v.gain()/DotEnergy }
-func (v *Node) span() int   { return ShieldRange + v.gain()/DotEnergy }
+
+// The original sizes cost 3 attack / 2 shield / 2 storage. Each
+// additional 40 reach or 4 storage doubles the next equal bill.
+func (v *Node) reach() int {
+	return int(math.Round(40 * math.Log2(1+31*float64(v.Attack)/ShooterCost)))
+}
+func (v *Node) span() int {
+	return int(math.Round(40 * math.Log2(1+(math.Exp2(2.5)-1)*float64(v.Barrier)/(ShieldCost*Interception))))
+}
 func (v *Node) capacity() int {
-	if v.Device == Accumulator && v.Build == 0 {
-		return Storage + v.gain()
-	}
-	return 0
+	return int(math.Round(400 * math.Log2(1+(math.Sqrt2-1)*float64(v.Bank)/AccumulatorCost)))
 }
 
 func (v *Node) active() bool { return !v.Mode && v.Build == 0 }
@@ -40,16 +47,7 @@ func (s *State) setMode(n *Node, enabled bool) error {
 		return errors.New("Choose a completed node and a new mode.")
 	}
 	n.Mode = enabled
-	n.Goal, n.Boost = 0, 0
-	if enabled {
-		n.Work = 0
-		for i := range s.Dots {
-			d := &s.Dots[i]
-			if d.Path[len(d.Path)-1] == n.ID && d.Job < 0 {
-				d.Job = investment
-			}
-		}
-	}
+	n.HoldUntil, n.Goal, n.Boost = 0, 0, 0
 	return nil
 }
 
@@ -58,7 +56,7 @@ func (s *State) setLineMode(l *Line, from int, on, boost bool) error {
 		return errors.New("Choose a completed conduit and a new mode.")
 	}
 	l.Mode = on
-	l.Boost = 0
+	l.Boost, l.HoldUntil = 0, 0
 	if on {
 		if boost {
 			// Double the actual capacity, including any fractional gain.
@@ -146,32 +144,6 @@ func (s *State) lineWidth(l *Line) int {
 	return 100*l.Rating + min(99, int(math.Round(100*fraction)))
 }
 
-func (s *State) install(n *Node, kind string) error {
-	if n.ID < 2 || !n.active() || n.Device == kind {
-		return errors.New("Choose a different type on a working node.")
-	}
-	cost := ShooterCost
-	if kind == Shield {
-		cost = ShieldCost
-	}
-	if kind == Accumulator {
-		cost = AccumulatorCost
-	}
-	// Stored power pays for replacing the accumulator. Other work is
-	// specific to the old device and cannot be turned back into charge.
-	n.Build = max(0, cost-n.Charge)
-	n.Device = kind
-	n.Charge, n.Work, n.Priority, n.Heading, n.Aim, n.Debt = 0, 0, 0, 0, 0, 0
-	n.Intake, n.Blocked, n.Absorbed = [10]int{}, [10]int{}, 0
-	for i := range s.Dots {
-		d := &s.Dots[i]
-		if d.Path[len(d.Path)-1] == n.ID && d.Job < 0 {
-			d.Job = n.ID
-		}
-	}
-	return nil
-}
-
 // Remove every reference to an old site, including remote payments for
 // lost projects. An unbuilt junction has no independent way to survive.
 func (s *State) remove(id int) {
@@ -189,7 +161,7 @@ func (s *State) remove(id int) {
 	s.Nodes = slices.DeleteFunc(s.Nodes, func(n Node) bool { return gone[n.ID] })
 	s.Shots = slices.DeleteFunc(s.Shots, func(p Shot) bool { return gone[p.From] || gone[p.To] })
 	s.Dots = slices.DeleteFunc(s.Dots, func(d Dot) bool {
-		if d.Job >= 0 && gone[d.Job] || d.Job < service && gone[service-d.Job-1] {
+		if d.Job >= 0 && gone[d.Job] || d.Job < service && d.Job >= service-MaxNodes && gone[service-d.Job-1] {
 			return true
 		}
 		return slices.ContainsFunc(d.Path, func(at int) bool { return gone[at] })

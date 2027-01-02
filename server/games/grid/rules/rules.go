@@ -23,17 +23,20 @@ const (
 
 // Node is a core (IDs 0 and 1) or a junction. Removing a node never renumbers its neighbors.
 type Node struct {
-	ID, Side, X, Y, Charge        int
-	Device                        string
+	ID, Side, X, Y, Charge int
+	// The three balances are independent. Barrier is expressed in
+	// intercepted hundredths (three per hundredth of shield charge).
+	Attack, Barrier, Bank         int
+	Funding                       string
 	Build, Damage, HitAt, BlockAt int
+	HoldUntil                     int
 	// Last ten ticks of actual deliveries in hundredths. A device
 	// can spend each delivery immediately regardless of the displayed rate.
 	Intake [10]int
 	// Work belongs to one target and is spent on the current turn or shot.
 	// Aim and Priority store ID+1, so a zero value means automatic.
 	Work, Heading, Aim, Priority int
-	// Debt tracks shield work to be paid, in thirds of a hundredth.
-	Debt         int
+
 	Mode         bool
 	Invest, Goal int
 	Boost        int `json:",omitempty"` // unpaid core work for the quoted +4
@@ -41,6 +44,10 @@ type Node struct {
 	// Actual power absorbed by this shield, per cycle like line flow.
 	Absorbed int
 	Blocked  [10]int
+	// Keep the previous wire keys during a rolling update. Only checkpoints
+	// from the single-device rules carry values in them.
+	LegacyDevice string `json:"Device"`
+	LegacyDebt   int    `json:"Debt"`
 }
 
 // A completed line has one slot per rating. Work closes every slot.
@@ -51,6 +58,7 @@ type Line struct {
 	Mode            bool
 	Invest, Phase   int
 	Boost           int // remaining automatic work in hundredths of an energy
+	HoldUntil       int
 	BoostCost       int `json:",omitempty"` // quoted by Snapshot for an idle line
 	Delivered, Lost [10]int
 	// Signed power stopped at enemy barriers, in the same units as Flow.
@@ -183,12 +191,20 @@ func (s *State) Apply(side int, c Command) error {
 		s.remove(from.ID)
 		return nil
 	}
-	device := c.Action == Shooter || c.Action == Shield || c.Action == Accumulator
+	kind := c.Action == Shooter || c.Action == Shield || c.Action == Accumulator
+	switch c.Action {
+	case "release", "hold_line", "hold_core", "hold_attack", "hold_shield", "hold_storage":
+		return s.hold(from, c)
+	case "stop":
+		if from.Build <= 0 {
+			return errors.New("No work to stop.")
+		}
+		from.Build, from.Funding = 0, ""
+		return nil
+	}
 	if s.pending(c.From) {
-		// A planned device stays inert. Dispatch skips the site until the
-		// first conduit and junction are complete, even on a reconnect.
-		if device {
-			return s.install(from, c.Action)
+		if kind {
+			return s.fund(from, c.Action)
 		}
 		return errors.New("Finish the junction first.")
 	}
@@ -208,11 +224,14 @@ func (s *State) Apply(side int, c Command) error {
 		}
 		return s.setLineMode(s.line(c.From, c.To), from.ID, true, true)
 	case "upgrade", "resume":
+		if from.ID >= 2 {
+			return errors.New("Choose attack, shield or storage.")
+		}
 		return s.setMode(from, c.Action == "upgrade")
 	case "widen", "reopen":
 		return s.setLineMode(s.line(c.From, c.To), from.ID, c.Action == "widen", false)
 	case "target":
-		if from.Device != Shooter || !from.active() {
+		if from.Attack <= 0 || !from.active() {
 			return errors.New("Choose an active shooter.")
 		}
 		if c.To != -1 && !s.eligible(from, s.node(c.To)) {
@@ -233,18 +252,18 @@ func (s *State) Apply(side int, c Command) error {
 	}
 	grids := s.networks(100)
 	net := &grids[side]
-	if c.Action != "build" && !device {
+	if c.Action != "build" && !kind {
 		return errors.New("Unknown order.")
 	}
 	if !from.active() {
-		return errors.New("Finish the installation or stop upgrading first.")
+		return errors.New("Stop upgrading first.")
 	}
 	net.addCharge(s, side)
 	if !net.reachable()[from.ID] {
 		return errors.New("No power can reach the source.")
 	}
 	if c.Action != "build" {
-		return s.install(from, c.Action)
+		return s.fund(from, c.Action)
 	}
 	if c.To == -1 {
 		id := s.freeID()
@@ -271,7 +290,7 @@ func (s *State) Apply(side int, c Command) error {
 		return errors.New("Select a different, completed node.")
 	}
 	if to.Side != side {
-		return errors.New("Conduits only connect friendly nodes. Upgrade a junction to a shooter.")
+		return errors.New("Conduits only connect friendly nodes.")
 	}
 	l := s.line(from.ID, to.ID)
 	if l != nil {
@@ -292,8 +311,9 @@ func (s *State) Step() {
 		return
 	}
 	s.Tick++
+	s.expireHolds()
 	for i := range s.Nodes {
-		if s.Nodes[i].Device == Shooter {
+		if s.Nodes[i].Attack > 0 {
 			s.aim(&s.Nodes[i])
 		}
 	}

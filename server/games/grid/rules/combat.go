@@ -76,7 +76,7 @@ func (s *State) guard(gun, target *Node) *Node {
 	var first *Node
 	for i := range s.Nodes {
 		g := &s.Nodes[i]
-		if g.Side != target.Side || g.ID == target.ID || g.Device != Shield || !g.active() || !g.Powered || g.Debt >= DotEnergy*Interception || !crossesWall(g, gun, target) {
+		if g.Side != target.Side || g.ID == target.ID || g.Barrier <= 0 || !g.active() || !crossesWall(g, gun, target) {
 			continue
 		}
 		if first == nil || (g.X-first.X)*(target.X-gun.X) < 0 {
@@ -99,7 +99,7 @@ func (s *State) combat() {
 	var damage [MaxNodes]int
 	for i := range s.Nodes {
 		n := &s.Nodes[i]
-		if n.Device != Shooter || !n.active() || n.Aim == 0 {
+		if n.Attack <= 0 || !n.active() || n.Aim == 0 {
 			continue
 		}
 		target := s.node(n.Aim - 1)
@@ -116,7 +116,7 @@ func (s *State) combat() {
 				if guard == nil {
 					damage[target.ID]++
 				} else {
-					guard.Debt += BlockCost * Interception
+					guard.Barrier = max(0, guard.Barrier-BlockCost*Interception)
 					guard.BlockAt = s.Tick
 					volley.Stops[j] = guard.X
 				}
@@ -131,6 +131,7 @@ func (s *State) combat() {
 		}
 		target := s.node(id)
 		target.Damage += hits
+		target.Barrier = max(0, target.Barrier-hits*BlockCost*Interception)
 		target.HitAt = s.Tick
 		if id >= 2 && target.Damage*100 >= JunctionHP*100+target.gain()/2 {
 			s.remove(id)
