@@ -21,14 +21,20 @@ const (
 
 // Node is a core (IDs 0 and 1) or a junction. IDs survive captures.
 type Node struct {
-	ID, Side, X, Y, Level, Charge int
+	ID, Side, X, Y, Charge        int
 	Device                        string
 	Build, Damage, HitAt, BlockAt int
-	// Last second of incoming capacitor energy in hundredths. A device
+	// Last second of actual deliveries in hundredths. A device
 	// can spend each delivery immediately regardless of the displayed rate.
 	Intake [10]int
-	// Unused thirds of a hundredth, carried across interceptions.
-	ZapCredit int
+	// Work belongs to one target and is spent on the current turn or shot.
+	// Aim and Priority store ID+1, so a zero value means automatic.
+	Work, Heading, Aim, Priority int
+	// Debt tracks shield work to be paid, in thirds of a hundredth.
+	Debt         int
+	Mode         bool
+	Invest, Goal int
+	Powered      bool
 	// Actual power absorbed by this shield, per cycle like line flow.
 	Absorbed int
 	Blocked  [10]int
@@ -37,9 +43,11 @@ type Node struct {
 // A completed line has one slot per rating. Work closes every slot.
 // History counts actual deliveries and shield losses in half-second bins.
 type Line struct {
-	A, B, Rating    int
-	Flow, Used      int
-	Delivered, Lost [10]int
+	A, B, Rating        int
+	Flow, Used          int
+	Mode                bool
+	Invest, Goal, Phase int
+	Delivered, Lost     [10]int
 	// Signed power stopped at enemy barriers, in the same units as Flow.
 	Stopped, StopX   int
 	Off              bool
@@ -59,13 +67,12 @@ type State struct {
 	Tick, Winner int
 	Nodes        []Node
 	Lines        []Line
-	// Upgrade is unpaid work in hundredths. Carry holds only sub-dot
-	// generation. Cursor rotates the next claim on a shared feeder.
-	Upgrade, Carry [2]int
-	Cursor         [2][2]int
-	Dots           []Dot
-	Shots          []Shot
-	NextID         int
+	// Fraction and Carry preserve fractional generation across ticks.
+	Fraction, Carry [2]int
+	Cursor          [2][2]int
+	Dots            []Dot
+	Shots           []Shot
+	NextID          int
 }
 
 // Command contains only an intention. The worker assigns the seat and time.
@@ -78,8 +85,8 @@ type Command struct {
 // New gives the two players identical starting positions.
 func New() State {
 	return State{Winner: Playing, NextID: 2, Nodes: []Node{
-		{ID: 0, Side: 0, X: 114, Y: 360, Level: 1},
-		{ID: 1, Side: 1, X: 846, Y: 360, Level: 1},
+		{ID: 0, Side: 0, X: 114, Y: 360},
+		{ID: 1, Side: 1, X: 846, Y: 360},
 	}, Lines: []Line{}, Shots: []Shot{}, Dots: []Dot{}}
 }
 
@@ -160,16 +167,39 @@ func (s *State) Apply(side int, c Command) error {
 		s.Winner = 1 - side
 		return nil
 	}
-	if s.Upgrade[side] > 0 {
-		return errors.New("Your core is upgrading.")
-	}
 	from := s.node(c.From)
-	if from == nil || from.Side != side || s.pending(c.From) {
-		return errors.New("Choose an active friendly node.")
+	if from == nil || from.Side != side {
+		return errors.New("Choose a friendly node.")
+	}
+	if c.Action == "destroy" {
+		if from.ID < 2 {
+			return errors.New("A core cannot be dismantled.")
+		}
+		s.remove(from.ID)
+		return nil
+	}
+	if s.pending(c.From) {
+		return errors.New("Finish the junction first.")
+	}
+	switch c.Action {
+	case "upgrade", "resume":
+		return s.setMode(from, c.Action == "upgrade")
+	case "widen", "reopen":
+		return s.setLineMode(s.line(c.From, c.To), from.ID, c.Action == "widen")
+	case "target":
+		if from.Device != Shooter || !from.active() {
+			return errors.New("Choose an active shooter.")
+		}
+		if c.To != -1 && !s.eligible(from, s.node(c.To)) {
+			return errors.New("Choose an enemy inside the range circle.")
+		}
+		from.Priority = c.To + 1
+		s.aim(from)
+		return nil
 	}
 	if c.Action == "switch" {
 		l := s.line(c.From, c.To)
-		if l == nil || l.Rating == 0 || l.Cost > 0 || s.node(c.To).Side != side {
+		if l == nil || l.Rating == 0 || l.Mode || l.Cost > 0 || s.node(c.To).Side != side {
 			return errors.New("Only a completed supply line can switch.")
 		}
 		l.Off = !l.Off
@@ -178,49 +208,28 @@ func (s *State) Apply(side int, c Command) error {
 	}
 	grids := s.networks(100)
 	net := &grids[side]
-	if c.Action == "upgrade" {
-		if c.From != side || from.Level >= 5 {
-			return errors.New("Only a core below level 5 can upgrade.")
-		}
-		if net.connected(s, side) < from.Level {
-			return errors.New("Connect another junction first.")
-		}
-		s.Upgrade[side] = from.Level * 400
-		return nil
-	}
-	if c.Action != "build" && c.Action != Shooter && c.Action != Shield {
+	if c.Action != "build" && c.Action != Shooter && c.Action != Shield && c.Action != Accumulator {
 		return errors.New("Unknown order.")
+	}
+	if !from.active() {
+		return errors.New("Finish the installation or stop upgrading first.")
 	}
 	net.addCharge(s, side)
 	if !net.reachable()[from.ID] {
 		return errors.New("No power can reach the source.")
 	}
-	if c.Action == Shooter || c.Action == Shield {
-		if from.ID < 2 || from.Device != "" {
-			return errors.New("Choose an unmodified junction.")
-		}
-		// Charge already on its way pays the installation once on arrival.
-		for i := range s.Dots {
-			d := &s.Dots[i]
-			if d.Job == capacitor && d.Path[len(d.Path)-1] == from.ID {
-				d.Job = from.ID
-			}
-		}
-		from.Device = c.Action
-		from.Build = ShooterCost
-		if c.Action == Shield {
-			from.Build = ShieldCost
-		}
-		return nil
+	if c.Action != "build" {
+		return s.install(from, c.Action)
 	}
 	if c.To == -1 {
-		if len(s.Lines) >= MaxLines || s.NextID >= MaxNodes {
+		id := s.freeID()
+		if len(s.Lines) >= MaxLines || id < 0 {
 			return errors.New("The field is full.")
 		}
 		if c.X < 52 || c.Y < 52 || c.X > Width-52 || c.Y > Height-52 {
 			return errors.New("Drop inside the field.")
 		}
-		n := Node{ID: s.NextID, Side: side, X: c.X, Y: c.Y}
+		n := Node{ID: id, Side: side, X: c.X, Y: c.Y}
 		for _, other := range s.Nodes {
 			if dist2(n, other) < 108*108 {
 				return errors.New("Leave more space between nodes.")
@@ -229,7 +238,7 @@ func (s *State) Apply(side int, c Command) error {
 		cost := price(*from, n, 1) + 100
 		s.Lines = append(s.Lines, Line{A: from.ID, B: n.ID, From: from.ID, Cost: cost, Left: cost, Junction: true})
 		s.Nodes = append(s.Nodes, n)
-		s.NextID++
+		s.NextID = max(s.NextID, id+1)
 		return nil
 	}
 	to := s.node(c.To)
@@ -241,16 +250,7 @@ func (s *State) Apply(side int, c Command) error {
 	}
 	l := s.line(from.ID, to.ID)
 	if l != nil {
-		if l.Left > 0 {
-			return errors.New("Work is underway on this line.")
-		}
-		if l.Rating >= 32 {
-			return errors.New("Maximum conduit capacity reached.")
-		}
-		l.Cost = price(*from, *to, l.Rating)
-		l.Left, l.From = l.Cost, from.ID
-		s.closeLine(l)
-		return nil
+		return s.setLineMode(l, from.ID, true)
 	}
 	if len(s.Lines) >= MaxLines {
 		return errors.New("The field is full.")
@@ -267,12 +267,17 @@ func (s *State) Step() {
 		return
 	}
 	s.Tick++
+	for i := range s.Nodes {
+		if s.Nodes[i].Device == Shooter {
+			s.aim(&s.Nodes[i])
+		}
+	}
 	nets := s.networks(100 / Cycle)
 	s.transport(&nets)
 	for i := range s.Lines {
 		l := &s.Lines[i]
-		if l.Cost > 0 && l.Left == 0 {
-			l.Rating = max(1, l.Rating*2)
+		if !l.Mode && l.Cost > 0 && l.Left == 0 {
+			l.Rating = 1
 			l.Cost = 0
 			l.Junction = false
 		}
@@ -294,17 +299,8 @@ func (s *State) capture(id, side int) {
 	if n == nil {
 		return
 	}
-	*n = Node{ID: id, Side: side, X: n.X, Y: n.Y}
-	var orphan [MaxNodes]bool
-	s.Lines = slices.DeleteFunc(s.Lines, func(l Line) bool {
-		if l.A != id && l.B != id {
-			return false
-		}
-		if l.Junction && l.From == id {
-			orphan[l.B] = true
-		}
-		return true
-	})
-	s.Nodes = slices.DeleteFunc(s.Nodes, func(n Node) bool { return orphan[n.ID] })
-	s.Dots = slices.DeleteFunc(s.Dots, func(d Dot) bool { return slices.Contains(d.Path, id) })
+	x, y := n.X, n.Y
+	s.remove(id)
+	s.Nodes = append(s.Nodes, Node{ID: id, Side: side, X: x, Y: y})
+	slices.SortFunc(s.Nodes, func(a, b Node) int { return a.ID - b.ID })
 }

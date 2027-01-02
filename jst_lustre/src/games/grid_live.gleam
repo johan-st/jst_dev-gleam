@@ -43,8 +43,6 @@ pub type Frame {
     computer: Bool,
     round: Int,
     last: Int,
-    upgrade_left: List(Int),
-    connected: Int,
     requested: Bool,
   )
 }
@@ -86,7 +84,7 @@ pub fn init() -> Model {
   Model(
     Menu,
     grid.init(),
-    Frame(0, -1, False, False, 1, 0, [0, 0], 0, False),
+    Frame(0, -1, False, False, 1, 0, False),
     0,
     0,
     "",
@@ -155,6 +153,12 @@ type Site {
     damage: Int,
     feed: Int,
     absorbed: Int,
+    mode: Bool,
+    priority: Int,
+    heading: Int,
+    work: Int,
+    debt: Int,
+    powered: Bool,
   )
 }
 
@@ -163,7 +167,13 @@ fn node_decoder() {
   use side <- decode.field("Side", decode.int)
   use x <- decode.field("X", decode.int)
   use y <- decode.field("Y", decode.int)
-  use level <- decode.field("Level", decode.int)
+  use invest <- decode.field("Invest", decode.int)
+  use mode <- decode.field("Mode", decode.bool)
+  use priority <- decode.field("Priority", decode.int)
+  use heading <- decode.field("Heading", decode.int)
+  use work <- decode.field("Work", decode.int)
+  use debt <- decode.field("Debt", decode.int)
+  use powered <- decode.field("Powered", decode.bool)
   use charge <- decode.field("Charge", decode.int)
   use device <- decode.field("Device", decode.string)
   use build <- decode.field("Build", decode.int)
@@ -171,19 +181,27 @@ fn node_decoder() {
   use intake <- decode.field("Intake", decode.list(decode.int))
   use absorbed <- decode.field("Absorbed", decode.int)
   decode.success(Site(
-    grid.Node(id, seat(side), grid.Point(x, y), level),
+    grid.Node(id, seat(side), grid.Point(x, y), invest),
     charge,
     device,
     build,
     damage,
     int.sum(intake),
     absorbed,
+    mode,
+    priority,
+    heading,
+    work,
+    debt,
+    powered,
   ))
 }
 
 fn line_decoder() {
   use a <- decode.field("A", decode.int)
   use b <- decode.field("B", decode.int)
+  use invest <- decode.field("Invest", decode.int)
+  use mode <- decode.field("Mode", decode.bool)
   use rating <- decode.field("Rating", decode.int)
   use flow <- decode.field("Flow", decode.int)
   use stopped <- decode.field("Stopped", decode.int)
@@ -204,6 +222,8 @@ fn line_decoder() {
     grid.Project(from, to, cost, left, junction),
     stopped,
     used,
+    invest,
+    mode,
   ))
 }
 
@@ -217,8 +237,6 @@ fn decoder(role: Int) {
   use requested <- decode.field("Rematch", decode.list(decode.bool))
   use devices <- decode.field("Nodes", decode.list(node_decoder()))
   use wires <- decode.field("Lines", decode.list(line_decoder()))
-  use upgrade_left <- decode.field("Upgrade", decode.list(decode.int))
-  use connected <- decode.field("Connected", decode.list(decode.int))
   use available <- decode.field("Available", decode.list(decode.int))
   let nodes = list.map(devices, fn(d) { d.node })
   let ids = list.map(nodes, fn(n) { n.id })
@@ -234,6 +252,7 @@ fn decoder(role: Int) {
       case d.device {
         "shooter" -> Ok(#(d.node.id, grid.Shooter))
         "shield" -> Ok(#(d.node.id, grid.Shield))
+        "accumulator" -> Ok(#(d.node.id, grid.Accumulator))
         _ -> Error(Nil)
       }
     })
@@ -273,11 +292,47 @@ fn decoder(role: Int) {
     list.map(wires, fn(w) { #(#({ w.0 }.a, { w.0 }.b), w.2) }) |> dict.from_list
   let stopped =
     list.map(wires, fn(w) { #(#({ w.0 }.a, { w.0 }.b), w.4) }) |> dict.from_list
+  let nodes_in_mode = list.filter(devices, fn(d) { d.mode })
   let down =
-    [0, 1]
-    |> list.filter(fn(i) { value(upgrade_left, i) > 0 })
-    |> list.map(seat)
+    nodes_in_mode
+    |> list.filter(fn(d) { grid.core(d.node.id) })
+    |> list.map(fn(d) { d.node.owner })
     |> set.from_list
+  let modes =
+    list.append(
+      list.map(nodes_in_mode, fn(d) { #(d.node.id, d.node.id) }),
+      wires
+        |> list.filter(fn(w) { w.7 })
+        |> list.map(fn(w) { grid.key({ w.0 }.a, { w.0 }.b) }),
+    )
+    |> set.from_list
+  let fractions =
+    list.map(wires, fn(w) { #(grid.key({ w.0 }.a, { w.0 }.b), w.6) })
+    |> dict.from_list
+  let priority =
+    devices
+    |> list.filter(fn(d) { d.priority > 0 })
+    |> list.map(fn(d) { #(d.node.id, d.priority - 1) })
+    |> dict.from_list
+  let headings =
+    list.map(devices, fn(d) { #(d.node.id, d.heading) }) |> dict.from_list
+  let work = list.map(devices, fn(d) { #(d.node.id, d.work) }) |> dict.from_list
+  let debt = list.map(devices, fn(d) { #(d.node.id, d.debt) }) |> dict.from_list
+  let powered =
+    devices
+    |> list.filter(fn(d) { d.powered })
+    |> list.map(fn(d) { d.node.id })
+    |> set.from_list
+  let tech =
+    grid.Tech(
+      ..grid.tech(),
+      modes:,
+      fractions:,
+      priority:,
+      headings:,
+      work:,
+      powered:,
+    )
   let board =
     grid.Board(
       dict.from_list(list.zip(ids, nodes)),
@@ -289,11 +344,11 @@ fn decoder(role: Int) {
       installed,
       damage,
       feed,
-      dict.new(),
+      debt,
+      tech,
     )
   let values = dict.from_list(list.zip(ids, available))
-  let locked =
-    !ready || winner != -1 || role == 2 || value(upgrade_left, role) > 0
+  let locked = !ready || winner != -1 || role == 2
   let absorbed =
     list.map(devices, fn(d) { #(d.node.id, d.absorbed) }) |> dict.from_list
   let slots =
@@ -307,8 +362,6 @@ fn decoder(role: Int) {
       computer,
       round,
       value(last, role),
-      upgrade_left,
-      value(connected, role),
       flag(requested, role),
     )
   decode.success(#(frame, board, data))
@@ -376,13 +429,38 @@ fn act(m: Model, msg: grid.Msg) {
         0,
         0,
       )
-    grid.CheckUpgrade(True), grid.Focus(id) ->
-      request(m, "upgrade", id, 0, 0, 0)
+    grid.Pick(to), grid.Focus(from) ->
+      case grid.mark(g, from, to) {
+        Some(target) -> request(m, "target", from, target, 0, 0)
+        None -> #(Model(..m, game: grid.update(g, msg)), effect.none())
+      }
+    grid.CheckUpgrade(on), grid.Focus(id) ->
+      request(
+        Model(..m, game: grid.update(g, grid.Show(grid.Default))),
+        case on {
+          True -> "upgrade"
+          False -> "resume"
+        },
+        id,
+        0,
+        0,
+        0,
+      )
+    grid.Destroy, grid.Focus(id) if g.panel == grid.ConfirmDestroy ->
+      request(
+        Model(..m, game: grid.update(g, grid.Cancel)),
+        "destroy",
+        id,
+        0,
+        0,
+        0,
+      )
     grid.ToggleLine(a, b), _ -> request(m, "switch", a, b, 0, 0)
     grid.Install(kind), grid.Focus(id) ->
       request(
-        m,
+        Model(..m, game: grid.update(g, grid.Cancel)),
         case kind {
+          grid.Accumulator -> "accumulator"
           grid.Shooter -> "shooter"
           grid.Shield -> "shield"
         },
@@ -391,7 +469,18 @@ fn act(m: Model, msg: grid.Msg) {
         0,
         0,
       )
-    grid.Upgrade, grid.Wire(a, b) -> build(m, grid.redraw(g, a, b))
+    grid.Upgrade, grid.Wire(a, b) ->
+      request(
+        m,
+        case grid.upgrading(g.plan.board, a, b) {
+          True -> "reopen"
+          False -> "widen"
+        },
+        a,
+        b,
+        0,
+        0,
+      )
     grid.EndTurn, _ | grid.Undo, _ | grid.Restart, _ | grid.Upgrade, _ -> #(
       m,
       effect.none(),

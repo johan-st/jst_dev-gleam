@@ -1,5 +1,7 @@
 package rules
 
+import "math"
+
 // Device prices and operating costs use hundredths, like capacitor balances.
 const (
 	Shooter      = "shooter"
@@ -9,35 +11,63 @@ const (
 	ShotCost     = 100
 	BlockCost    = 125
 	ShooterRange = 200
-	HalfLane     = 48
 	Interception = 3
 	ShieldRange  = 100
 	CoreHP       = 60
 	JunctionHP   = 5
 )
 
-// The forward axis is fixed in world coordinates, independent of the screen.
-func inLane(gun, target *Node) bool {
-	dx, dy := target.X-gun.X, target.Y-gun.Y
-	if gun.Side == 1 {
-		dx = -dx
-	}
-	return dx > 0 && dx <= ShooterRange && dy >= -HalfLane && dy <= HalfLane
+func (s *State) eligible(gun, v *Node) bool {
+	return v != nil && v.Side != gun.Side && !s.pending(v.ID) && dist2(*v, *gun) <= gun.reach()*gun.reach()
 }
 
-// Ties use the oldest node.
+// Prefer the player's mark until it is lost. Ties use stable node IDs.
 func (s *State) target(gun *Node) *Node {
-	var result *Node
+	var best *Node
 	for i := range s.Nodes {
-		n := &s.Nodes[i]
-		if n.Side == gun.Side || !inLane(gun, n) || s.pending(n.ID) {
+		v := &s.Nodes[i]
+		if !s.eligible(gun, v) {
 			continue
 		}
-		if result == nil || dist2(*n, *gun) < dist2(*result, *gun) {
-			result = n
+		if gun.Priority == v.ID+1 {
+			return v
+		}
+		if best == nil || dist2(*v, *gun) < dist2(*best, *gun) || dist2(*v, *gun) == dist2(*best, *gun) && v.ID < best.ID {
+			best = v
 		}
 	}
-	return result
+	return best
+}
+
+// Bearings are relative to the opposing edge. Each paid dot turns
+// through at most 45 degrees, along the shorter arc.
+func bearing(gun, v *Node) int {
+	dir := 1 - 2*gun.Side
+	return (360 + int(math.Round(math.Atan2(float64((v.Y-gun.Y)*dir), float64((v.X-gun.X)*dir))*180/math.Pi))) % 360
+}
+func turnDelta(from, to int) int { return (to-from+540)%360 - 180 }
+
+func (s *State) aim(gun *Node) {
+	next := 0
+	if gun.active() {
+		if v := s.target(gun); v != nil {
+			next = v.ID + 1
+		}
+	}
+	if next != gun.Aim {
+		gun.Aim = next
+		gun.Work = 0
+	}
+}
+
+func (s *State) turn(gun *Node, v *Node) {
+	delta := turnDelta(gun.Heading, bearing(gun, v))
+	for delta != 0 && gun.Work >= DotEnergy {
+		step := max(-45, min(45, delta))
+		gun.Work -= DotEnergy
+		gun.Heading = (gun.Heading + step + 360) % 360
+		delta -= step
+	}
 }
 
 // The first powered wall along the shot intercepts it. A direct hit on
@@ -46,7 +76,7 @@ func (s *State) guard(gun, target *Node) *Node {
 	var first *Node
 	for i := range s.Nodes {
 		g := &s.Nodes[i]
-		if g.Side != target.Side || g.ID == target.ID || g.Device != Shield || g.Build != 0 || g.Charge < BlockCost || !crossesWall(g, gun, target) {
+		if g.Side != target.Side || g.ID == target.ID || g.Device != Shield || !g.active() || !g.Powered || g.Debt >= DotEnergy*Interception || !crossesWall(g, gun, target) {
 			continue
 		}
 		if first == nil || (g.X-first.X)*(target.X-gun.X) < 0 {
@@ -69,27 +99,30 @@ func (s *State) combat() {
 	var damage [MaxNodes]int
 	for i := range s.Nodes {
 		n := &s.Nodes[i]
-		if n.Device != Shooter || n.Build > 0 || n.Charge < ShotCost {
+		if n.Device != Shooter || !n.active() || n.Aim == 0 {
 			continue
 		}
-		target := s.target(n)
-		if target == nil {
+		target := s.node(n.Aim - 1)
+		if !s.eligible(n, target) {
 			continue
 		}
-		count := n.Charge / ShotCost
-		n.Charge -= count * ShotCost
-		volley := Shot{Side: n.Side, From: n.ID, To: target.ID, Tick: s.Tick, Count: count}
-		for j := range count {
-			guard := s.guard(n, target)
-			if guard == nil {
-				damage[target.ID]++
-			} else {
-				guard.Charge -= BlockCost
-				guard.BlockAt = s.Tick
-				volley.Stops[j] = guard.X
+		s.turn(n, target)
+		for n.Work >= ShotCost {
+			count := min(n.Work/ShotCost, 2)
+			n.Work -= count * ShotCost
+			volley := Shot{Side: n.Side, From: n.ID, To: target.ID, Tick: s.Tick, Count: count}
+			for j := range count {
+				guard := s.guard(n, target)
+				if guard == nil {
+					damage[target.ID]++
+				} else {
+					guard.Debt += BlockCost * Interception
+					guard.BlockAt = s.Tick
+					volley.Stops[j] = guard.X
+				}
 			}
+			s.Shots = append(s.Shots, volley)
 		}
-		s.Shots = append(s.Shots, volley)
 	}
 	// Both sides fire from the same board, including shooters lost this tick.
 	for id, hits := range damage {
@@ -99,7 +132,7 @@ func (s *State) combat() {
 		target := s.node(id)
 		target.Damage += hits
 		target.HitAt = s.Tick
-		if id >= 2 && target.Damage >= JunctionHP {
+		if id >= 2 && target.Damage*100 >= JunctionHP*100+target.Invest/2 {
 			s.capture(id, 1-target.Side)
 		}
 	}

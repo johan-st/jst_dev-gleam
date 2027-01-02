@@ -11,6 +11,7 @@ import gleam/float
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import gleam/set
 import gleam/string
 import lustre/attribute.{type Attribute, attribute as attr} as a
@@ -72,8 +73,8 @@ fn position(p: Point) -> Attribute(msg) {
 
 /// Round and octagonal terminals distinguish the players. A double
 /// outline marks the core. The gold arc is the fraction of a full capacitor.
-pub fn piece(side: Side, level: String, core: Bool, charge: Int) -> Element(msg) {
-  let chars = string.length(level)
+pub fn piece(side: Side, value: String, core: Bool, charge: Int) -> Element(msg) {
+  let chars = string.length(value)
   let shape = case side {
     Teal -> "M50 14a36 36 0 1 1 0 72a36 36 0 1 1 0-72Z"
     Pink -> "M37 15H63L85 37V63L63 85H37L15 63V37Z"
@@ -105,7 +106,7 @@ pub fn piece(side: Side, level: String, core: Bool, charge: Int) -> Element(msg)
       svg.path([
         attr("d", shape),
         attr("fill", "currentColor"),
-        attr("opacity", case level {
+        attr("opacity", case value {
           "0" -> ".06"
           _ -> ".23"
         }),
@@ -146,7 +147,7 @@ pub fn piece(side: Side, level: String, core: Bool, charge: Int) -> Element(msg)
           attr("lengthAdjust", "spacingAndGlyphs"),
           a.class("font-mono font-semibold fill-zinc-100"),
         ],
-        level,
+        value,
       ),
     ],
   )
@@ -170,6 +171,7 @@ pub fn device_icon(kind: grid.Device) -> Element(msg) {
         attr("d", case kind {
           grid.Shooter ->
             "M12 5a7 7 0 1 1 0 14a7 7 0 1 1 0-14M12 2v5M12 17v5M2 12h5M17 12h5M12 12h.1"
+          grid.Accumulator -> "M9 3h6M6 6h12v15H6ZM9 12h6M12 9v6M9 18h6"
           grid.Shield ->
             "M12 2 21 6v5c0 5-4 9-9 11-5-2-9-6-9-11V6ZM8 12l3 3 5-6"
         }),
@@ -182,54 +184,86 @@ fn device_name(kind: grid.Device) -> String {
   case kind {
     grid.Shooter -> "Shooter"
     grid.Shield -> "Shield"
+    grid.Accumulator -> "Accumulator"
   }
 }
 
-fn lane(n: grid.Node, selected: Bool) {
-  let dir = grid.forward(n.owner)
-  let end = n.at.x + dir * grid.shooter_range
-  let corner = Point(n.at.x, n.at.y - grid.half_lane)
-  let tip = n.at.x + dir * 73
-  svg.g([a.class("stroke-orange-300"), attr("stroke-width", "3")], [
-    svg.path([
-      attr(
-        "d",
-        path(corner, Point(end, corner.y))
-          <> "v"
-          <> num(grid.half_lane * 2)
-          <> "H"
-          <> num(n.at.x)
-          <> "Z",
-      ),
-      a.class("fill-orange-300"),
-      attr("stroke-dasharray", "10 9"),
-      attr("stroke-opacity", case selected {
-        True -> ".8"
-        False -> ".26"
-      }),
-      attr("fill-opacity", case selected {
-        True -> ".09"
-        False -> ".025"
-      }),
-    ]),
-    svg.path([
-      attr(
-        "d",
-        path(Point(tip - dir * 14, n.at.y - 15), Point(tip, n.at.y))
-          <> "l"
-          <> num(-14 * dir)
-          <> " 15",
-      ),
+fn range(b: grid.Board, n: grid.Node, selected: Bool) {
+  let heading =
+    result.unwrap(dict.get(b.tech.headings, n.id), 0)
+    + case n.owner {
+      Teal -> 0
+      Pink -> 180
+    }
+  let active =
+    !grid.upgrading(b, n.id, n.id) && grid.project(b, n.id, n.id) == Error(Nil)
+  svg.g(
+    [
+      a.class("stroke-orange-300"),
+      attr("stroke-width", "3"),
       attr("fill", "none"),
-      attr("stroke-width", "6"),
-      attr("stroke-linecap", "round"),
-    ]),
-  ])
+    ],
+    [
+      case selected {
+        True ->
+          svg.circle([
+            attr("cx", num(n.at.x)),
+            attr("cy", num(n.at.y)),
+            attr("r", num(grid.reach(n))),
+            a.class("fill-orange-300"),
+            attr("fill-opacity", ".07"),
+            attr("stroke-dasharray", "10 8"),
+            attr("stroke-opacity", ".9"),
+          ])
+        False -> element.none()
+      },
+      case
+        selected && active && dict.get(b.devices, n.id) == Ok(grid.Shooter),
+        grid.target(b, n)
+      {
+        True, Some(v) ->
+          svg.g([], [
+            svg.path([
+              attr("d", path(n.at, v.at)),
+              attr("stroke-dasharray", "5 7"),
+              attr("stroke-width", "5"),
+            ]),
+            svg.circle([
+              attr("cx", num(v.at.x)),
+              attr("cy", num(v.at.y)),
+              attr("r", "52"),
+              attr("stroke-width", "4"),
+              attr("stroke-dasharray", "25 16"),
+            ]),
+          ])
+        _, _ -> element.none()
+      },
+      case active && dict.get(b.devices, n.id) == Ok(grid.Shooter) {
+        True ->
+          svg.path([
+            attr(
+              "transform",
+              "translate("
+                <> num(n.at.x)
+                <> " "
+                <> num(n.at.y)
+                <> ") rotate("
+                <> num(heading)
+                <> ")",
+            ),
+            attr("d", "M55 -13L69 0 55 13"),
+            attr("stroke-linecap", "round"),
+            attr("stroke-width", "6"),
+          ])
+        False -> element.none()
+      },
+    ],
+  )
 }
 
 fn wall(n: grid.Node, charged: Bool) {
-  let top = int.max(0, n.at.y - grid.wall_span)
-  let bottom = int.min(grid.height, n.at.y + grid.wall_span)
+  let top = int.max(0, n.at.y - grid.span(n))
+  let bottom = int.min(grid.height, n.at.y + grid.span(n))
   let line = path(Point(n.at.x, top), Point(n.at.x, bottom))
   svg.g(
     [
@@ -279,16 +313,18 @@ fn zones(m: Model, n: grid.Node) {
   let b = m.plan.board
   let selected = m.selected == grid.Focus(n.id)
   case dict.get(b.devices, n.id), selected {
-    Ok(grid.Shooter), _ -> [lane(n, selected)]
+    Ok(grid.Shooter), _ -> [range(b, n, selected)]
     Ok(grid.Shield), _ -> [
       wall(
         n,
-        grid.stored(m, n.id) > 0 && grid.project(b, n.id, n.id) == Error(Nil),
+        grid.shielding(m, n.id)
+          && !grid.upgrading(b, n.id, n.id)
+          && grid.project(b, n.id, n.id) == Error(Nil),
       ),
     ]
     Error(_), True ->
       case grid.online(m, n.id) && !grid.core(n.id) {
-        True -> [lane(n, True), wall(n, False)]
+        True -> [range(b, n, True), wall(n, False)]
         False -> []
       }
     _, _ -> []
@@ -297,7 +333,7 @@ fn zones(m: Model, n: grid.Node) {
 
 fn hull(b: grid.Board, n: grid.Node, mini: Bool) {
   let hp = grid.health(b, n.id)
-  case mini, grid.core(n.id), hp == 5 {
+  case mini, grid.core(n.id), hp == grid.max_hp(n) {
     True, _, _ -> element.none()
     _, True, _ ->
       h.span(
@@ -322,7 +358,7 @@ fn hull(b: grid.Board, n: grid.Node, mini: Bool) {
             [
               a.class(
                 "h-1 flex-1 "
-                <> case i <= hp {
+                <> case i * grid.max_hp(n) <= hp * 5 {
                   True -> "bg-orange-300"
                   False -> "bg-zinc-600"
                 },
@@ -608,17 +644,21 @@ fn terminal(
     _, Ok(kind) -> string.lowercase(device_name(kind))
     _, _ -> "junction"
   }
-  let upgrading = grid.core(n.id) && grid.offline(model, n.owner)
-  let building = grid.pending(model.plan.board, n.id)
+  let upgrading = grid.upgrading(b, n.id, n.id)
+  let building = grid.pending(b, n.id)
   let local = grid.available(model, n.id)
+  let size = grid.storage_size(b, n.id)
+  let charge = grid.stored(model, n.id)
+  let arc = charge * grid.storage_limit / int.max(1, size)
   let value = case grid.project(b, n.id, n.id), upgrading, building {
-    _, True, _ -> "Ⅱ"
     _, _, True -> "…"
+    _, True, _ -> "↑" <> stat(b, n).1
     Ok(p), _, _ -> num(grid.progress(p)) <> "%"
     _, _, _ ->
-      case grid.core(n.id) {
-        True -> energy(grid.production(n.level))
-        False -> energy(grid.stored(model, n.id))
+      case grid.core(n.id), device {
+        True, _ -> energy(grid.production(n.invest))
+        _, Ok(grid.Accumulator) -> energy(charge)
+        _, _ -> energy(local)
       }
   }
   let title =
@@ -628,11 +668,12 @@ fn terminal(
     <> " "
     <> num(n.id + 1)
     <> case upgrading, building, grid.core(n.id) {
-      True, _, _ -> " · offline"
+      True, _, _ ->
+        " · offline · upgrading · " <> stat(b, n).0 <> " " <> stat(b, n).1
       _, True, _ -> " · building"
       _, _, True ->
         " · "
-        <> energy(grid.production(n.level))
+        <> energy(grid.production(n.invest))
         <> case model.live {
           None -> " per turn"
           Some(_) -> " per 5s"
@@ -649,16 +690,55 @@ fn terminal(
           False -> " available here"
         }
     }
-    <> case grid.core(n.id) || building {
-      True -> ""
-      False -> " · " <> energy(grid.stored(model, n.id)) <> " of 2 stored"
+    <> case size {
+      0 -> ""
+      _ -> " · " <> energy(charge) <> " of " <> energy(size) <> " stored"
     }
     <> " · "
     <> num(grid.health(b, n.id))
     <> " HP"
+    <> case device, upgrading {
+      Ok(grid.Shooter), False ->
+        " · Range "
+        <> num(grid.reach(n))
+        <> " · "
+        <> energy(grid.feed(b, n.id))
+        <> " delivered"
+        <> cycle_label(model)
+      Ok(grid.Shield), False -> " · Width " <> num(grid.span(n) * 2)
+      _, _ -> ""
+    }
   let token =
     h.span([a.class("relative block w-full")], [
-      piece(n.owner, value, grid.core(n.id), grid.stored(model, n.id)),
+      piece(n.owner, value, grid.core(n.id), arc),
+      case device, dict.get(b.tech.work, n.id) {
+        Ok(grid.Shooter), Ok(work) if work > 0 && !upgrading ->
+          h.svg(
+            [
+              a.class("pointer-events-none absolute inset-0 w-full h-full"),
+              attr("viewBox", "0 0 100 100"),
+              attr("aria-hidden", "true"),
+            ],
+            [
+              svg.circle([
+                attr("cx", "50"),
+                attr("cy", "50"),
+                attr("r", "44"),
+                attr("fill", "none"),
+                attr("pathLength", num(grid.shot_cost)),
+                attr(
+                  "stroke-dasharray",
+                  num(work) <> " " <> num(grid.shot_cost),
+                ),
+                attr("transform", "rotate(-90 50 50)"),
+                attr("stroke-width", "4"),
+                attr("stroke-linecap", "round"),
+                a.class("stroke-orange-300"),
+              ]),
+            ],
+          )
+        _, _ -> element.none()
+      },
       hull(b, n, mini),
       case device {
         Error(_) -> element.none()
@@ -670,6 +750,7 @@ fn terminal(
                 <> case kind {
                   grid.Shooter -> "text-orange-300"
                   grid.Shield -> "text-teal-300"
+                  grid.Accumulator -> "text-amber-300"
                 },
               ),
             ],
@@ -702,7 +783,7 @@ fn terminal(
           [
             a.classes([
               #("block w-full", True),
-              #("opacity-60", upgrading || building),
+              #("opacity-60", building),
               #("rounded-full ring-1 ring-orange-300", upgrading || building),
             ]),
           ],
@@ -723,7 +804,7 @@ fn slot_label(model: Model, l: grid.Link) {
         Ok(n) -> n
         Error(_) -> 0
       }
-      num(used) <> "/" <> num(grid.capacity(model, l) / grid.unit)
+      num(used) <> "/" <> energy(grid.capacity(model, l))
     }
   }
 }
@@ -733,7 +814,10 @@ fn rating(model: Model, trace: Trace, locked: Bool) -> Element(Msg) {
   let board = model.plan.board
   let cap = grid.capacity(model, l)
   let paused = grid.paused(board, l)
+  let upgrading = grid.upgrading(board, l.a, l.b)
+  let width = energy(grid.width_of(board, l))
   let #(mark, suffix) = case grid.project(board, l.a, l.b) {
+    _ if upgrading -> #("↑" <> width, " · upgrading · closed")
     Ok(p) -> {
       let progress = num(grid.progress(p)) <> "%"
       let mark = case p.left {
@@ -754,6 +838,7 @@ fn rating(model: Model, trace: Trace, locked: Bool) -> Element(Msg) {
   let flow =
     energy(int.absolute_value(grid.current(model, l))) <> "/" <> energy(cap)
   let value = case grid.project(board, l.a, l.b), paused {
+    _, _ if upgrading -> mark
     Error(_), False -> slot_label(model, l)
     _, _ -> mark
   }
@@ -764,7 +849,7 @@ fn rating(model: Model, trace: Trace, locked: Bool) -> Element(Msg) {
     <> "–"
     <> num(l.b + 1)
     <> " · capacity "
-    <> num(l.rating)
+    <> width
     <> suffix
     <> case model.live {
       None -> " · flow " <> flow
@@ -781,7 +866,7 @@ fn rating(model: Model, trace: Trace, locked: Bool) -> Element(Msg) {
     }
   let color = case
     grid.owner(board, l),
-    stopped > 0 || trace.limited || cap != l.rating * grid.unit
+    stopped > 0 || trace.limited || cap != grid.width_of(board, l)
   {
     _, True -> "text-orange-300"
     Some(side), _ -> ink(side)
@@ -984,123 +1069,141 @@ fn wheel(at: Point, label: String, options: List(Element(Msg))) -> Element(Msg) 
   )
 }
 
+fn stat(b: grid.Board, n: grid.Node) -> #(String, String) {
+  case grid.core(n.id), dict.get(b.devices, n.id) {
+    True, _ -> #("Output", energy(grid.production(n.invest)))
+    _, Ok(grid.Shooter) -> #("Range", num(grid.reach(n)))
+    _, Ok(grid.Shield) -> #("Width", num(2 * grid.span(n)))
+    _, Ok(grid.Accumulator) -> #(
+      "Storage",
+      energy(grid.storage_limit + n.invest),
+    )
+    _, _ -> #("HP", energy(grid.junction_hp * 100 + n.invest / 2))
+  }
+}
+
+fn action(label: String, tone: ui.Color, enabled: Bool, msg: Msg) {
+  ui.radial_action(label, "", element.none(), tone, enabled, msg)
+}
+
+fn node_actions(m: Model, id: Int) {
+  let b = m.plan.board
+  let n = grid.node(b, id)
+  let kind = dict.get(b.devices, id)
+  let funded = grid.online(m, id) && grid.build_power(m, id) > 0
+  let upgrading = grid.upgrading(b, id, id)
+  let connect = action("Connect", color(n.owner), funded, grid.BeginLink)
+  let destroy =
+    action("Destroy", ui.ColorRed, True, grid.Show(grid.ConfirmDestroy))
+  let upgrade =
+    ui.radial_action(
+      case upgrading {
+        True -> "Stop"
+        False -> "Upgrade"
+      },
+      case upgrading {
+        True -> "upgrade"
+        False -> stat(b, n).0
+      },
+      element.none(),
+      ui.ColorOrange,
+      grid.can_upgrade(m, id),
+      grid.CheckUpgrade(!upgrading),
+    )
+  let choices = fn() {
+    list.map([grid.Shooter, grid.Shield, grid.Accumulator], fn(device) {
+      let tone = case device {
+        grid.Shooter -> ui.ColorOrange
+        grid.Shield -> ui.ColorTeal
+        grid.Accumulator -> ui.ColorNeutral
+      }
+      ui.radial_action(
+        device_name(device),
+        energy(grid.device_cost(device)),
+        device_icon(device),
+        tone,
+        funded && kind != Ok(device),
+        grid.Install(device),
+      )
+    })
+  }
+  case n.owner == grid.active(m), grid.core(id), m.panel, kind {
+    False, _, _, _ -> element.none()
+    _, True, _, _ -> wheel(n.at, "Core actions", [upgrade, connect])
+    _, _, grid.ConfirmDestroy, _ ->
+      wheel(n.at, "Destroy node and its conduits?", [
+        action("Destroy now", ui.ColorRed, True, grid.Destroy),
+        action("Keep", color(n.owner), True, grid.Cancel),
+      ])
+    _, _, _, _ if upgrading ->
+      wheel(n.at, "Upgrade actions", [upgrade, destroy])
+    _, _, grid.Convert, _ -> wheel(n.at, "Convert device", choices())
+    _, _, grid.Actions, Error(_) ->
+      wheel(n.at, "Node actions", [upgrade, connect, destroy])
+    _, _, grid.Default, Ok(grid.Shooter) -> element.none()
+    _, _, _, Error(_) ->
+      case grid.pending(b, id) {
+        True -> element.none()
+        False -> wheel(n.at, "Junction actions", choices())
+      }
+    _, _, _, Ok(_) ->
+      case grid.project(b, id, id) {
+        Ok(_) -> element.none()
+        _ ->
+          wheel(n.at, "Device actions", [
+            upgrade,
+            action("Convert", color(n.owner), funded, grid.Show(grid.Convert)),
+            destroy,
+          ])
+      }
+  }
+}
+
 fn radial(model: Model, lines: List(Trace)) -> Element(Msg) {
   let b = model.plan.board
   let side = grid.active(model)
-  let connect =
-    ui.radial_action(
-      "Connect",
-      "",
-      element.none(),
-      color(side),
-      !grid.offline(model, side),
-      grid.BeginLink,
-    )
   case model.selected {
-    grid.Focus(id) -> {
-      let n = grid.node(b, id)
-      let funded = grid.build_power(model, id) > 0
+    grid.Focus(id) -> node_actions(model, id)
+    grid.Wire(a, z) ->
       case
-        n.owner == side && !grid.pending(b, id),
-        grid.core(id),
-        dict.has_key(b.devices, id)
+        list.find(lines, fn(t) {
+          grid.key(t.link.a, t.link.b) == grid.key(a, z)
+        })
       {
-        True, True, _ -> {
-          let dark = grid.offline(model, side)
-          let allowed = case model.live {
-            None -> dark || grid.can_upgrade(model, id)
-            Some(_) ->
-              !dark
-              && n.level < grid.max_level
-              && grid.connected(model) >= n.level
-          }
-          let next = num({ n.level + 1 } * grid.per_level)
-          let upgrade = case n.level < grid.max_level {
-            True ->
-              h.div(
-                [
-                  a.class(
-                    "w-[68px] mr-[112px] text-[11px] leading-4 text-center",
-                  ),
-                ],
-                [
-                  ui.form_checkbox(
-                    "Upgrade to " <> next,
-                    "grid-upgrade",
-                    allowed,
-                    dark,
-                    grid.CheckUpgrade,
-                  ),
-                ],
-              )
-            False ->
-              ui.radial_action(
-                "Max level",
-                "",
-                element.none(),
-                ui.ColorNeutral,
-                False,
-                grid.Cancel,
-              )
-          }
-          wheel(n.at, "Core actions", [upgrade, connect])
-        }
-        True, False, False ->
-          wheel(n.at, "Junction actions", [
-            ui.radial_action(
-              "Shooter",
-              "3",
-              device_icon(grid.Shooter),
-              ui.ColorOrange,
-              funded,
-              grid.Install(grid.Shooter),
-            ),
-            ui.radial_action(
-              "Shield",
-              "2",
-              device_icon(grid.Shield),
-              ui.ColorTeal,
-              funded,
-              grid.Install(grid.Shield),
-            ),
-            connect,
-          ])
-        _, _, _ -> element.none()
-      }
-    }
-    grid.Wire(a, b_id) ->
-      case list.find(lines, fn(t) { t.link.a == a && t.link.b == b_id }) {
         Ok(t) -> {
           let l = t.link
           case grid.owner(b, l) == Some(side) && l.rating > 0 {
             True -> {
-              let can = case model.live {
-                Some(_) -> grid.project(b, l.a, l.b) == Error(Nil)
-                None -> grid.can_switch(model, l)
-              }
-              let #(widen, bill) = case grid.redraw(model, a, b_id) {
-                Ok(q) -> #(True, num(grid.dots(q.cost)) <> " dots")
-                Error(_) -> #(False, "×2")
-              }
+              let on = grid.upgrading(b, a, z)
+              let can =
+                !on
+                && case model.live {
+                  Some(_) -> grid.project(b, l.a, l.b) == Error(Nil)
+                  None -> grid.can_switch(model, l)
+                }
               wheel(t.center, "Conduit actions", [
                 ui.radial_action(
-                  "Widen",
-                  bill,
+                  case on {
+                    True -> "Stop"
+                    False -> "Upgrade"
+                  },
+                  case on {
+                    True -> "upgrade"
+                    False -> "Capacity"
+                  },
                   element.none(),
-                  color(side),
-                  widen,
+                  ui.ColorOrange,
+                  True,
                   grid.Upgrade,
                 ),
-                ui.radial_action(
+                action(
                   case grid.paused(b, l) {
                     True -> "Switch on"
                     False -> "Switch off"
                   },
-                  "",
-                  element.none(),
                   ui.ColorNeutral,
                   can,
-                  grid.ToggleLine(a, b_id),
+                  grid.ToggleLine(a, z),
                 ),
               ])
             }
@@ -1231,11 +1334,16 @@ pub fn feature() -> ui.GameCard(Msg) {
       [],
       set.new(),
       set.new(),
-      dict.from_list([#(2, 200), #(3, 75), #(4, 140)]),
-      dict.from_list([#(3, grid.Shooter), #(4, grid.Shield)]),
+      dict.from_list([#(2, 150)]),
+      dict.from_list([
+        #(2, grid.Accumulator),
+        #(3, grid.Shooter),
+        #(4, grid.Shield),
+      ]),
       dict.new(),
       dict.new(),
       dict.new(),
+      grid.tech(),
     )
   let demo = grid.Model(..start, start: board, plan: grid.fresh(board, Teal))
   ui.GameCard(
@@ -1285,82 +1393,95 @@ fn describe(m: Model, id: Int) -> String {
   let supply = energy(grid.available(m, id))
   let health = num(grid.health(b, id)) <> " HP"
   let loss = grid.lost_input(m, id)
+  let own = n.owner == grid.active(m)
   let local = case loss {
-    0 -> supply <> " power · " <> energy(grid.stored(m, id)) <> "/2 stored"
+    0 -> supply <> " available"
     _ -> stopped_label(m, loss)
   }
-  let own = n.owner == grid.active(m)
+  let #(label, value) = stat(b, n)
   case
-    list.find(b.projects, fn(p) { p.junction && p.to == id }),
+    m.panel,
+    grid.upgrading(b, id, id),
     grid.core(id),
     dict.get(b.devices, id)
   {
-    Ok(p), _, _ -> "Junction · " <> progress_label(m, p)
-    _, True, _ ->
-      case own, grid.offline(m, n.owner), grid.connected(m) < n.level {
-        False, _, _ ->
-          name(n.owner) <> " core · " <> health <> " · " <> supply <> " power"
-        _, True, _ -> "Core offline · Devices use stored energy"
-        _, _, _ if n.level == grid.max_level ->
-          "Core at maximum output · " <> health
-        _, _, True ->
-          "Connect "
-          <> num(n.level - grid.connected(m))
-          <> " more to upgrade · "
-          <> health
-        _, _, False ->
-          "Upgrade · "
-          <> num(grid.dots(grid.production(n.level)))
-          <> " dots\nAll core power goes here"
+    grid.ConfirmDestroy, _, _, _ -> "Remove this node and all its lines?"
+    _, True, True, _ ->
+      "Core offline · "
+      <> value
+      <> cycle_label(m)
+      <> "\nStop to supply the grid"
+    _, True, _, _ ->
+      "Upgrading · " <> label <> " " <> value <> "\n" <> local <> " · Offline"
+    _, _, True, _ ->
+      name(n.owner)
+      <> " core · "
+      <> health
+      <> "\n"
+      <> local
+      <> case own {
+        True -> " · Upgrade pauses supply"
+        False -> ""
       }
-    _, _, Ok(kind) ->
+    grid.Convert, _, _, _ ->
+      "Convert · Pay the new device cost\nOffline until built"
+    _, _, _, Ok(kind) ->
       case grid.project(b, id, id) {
         Ok(p) -> device_name(kind) <> " · " <> progress_label(m, p)
         Error(_) -> {
-          let rate = grid.feed(b, id)
-          let blocked = case kind {
-            grid.Shooter -> 0
-            grid.Shield -> grid.absorbed(m, id)
-          }
-          let status = case grid.ready(b, id, kind) {
-            _ if blocked > 0 -> "active"
-            True -> "ready"
-            False if rate > 0 -> "charging"
-            False ->
-              case kind == grid.Shield && grid.stored(m, id) > 0 {
-                True -> "on reserve"
-                False -> "no supply"
+          let detail = case kind {
+            grid.Shooter -> {
+              let aim = case
+                grid.target(b, n),
+                dict.has_key(b.tech.priority, id)
+              {
+                None, _ -> "No target"
+                Some(_), True -> "Tap target for auto"
+                Some(_), _ if own -> "Tap enemy to aim"
+                _, _ -> "Auto"
               }
-          }
-          let detail = case m.live, kind {
-            _, grid.Shield if blocked > 0 ->
-              "Stopped " <> energy(blocked) <> cycle_label(m) <> " · 3 for 1"
-            _, grid.Shooter if loss > 0 && rate == 0 -> stopped_label(m, loss)
-            Some(_), grid.Shooter -> {
-              let per_second = energy(rate / 5)
-              let shots = case grid.target(b, n) {
-                None -> "No target"
-                Some(_) -> per_second <> " shots/s"
-              }
-              per_second <> " energy/s · " <> shots
+              "Range " <> value <> " · " <> aim
             }
-            Some(_), grid.Shield -> energy(rate / 5) <> " energy/s · 1 stops 3"
-            None, grid.Shield -> "Stops 3 per 1 · 1.25 per shot"
-            None, _ -> energy(rate) <> " this turn"
+            grid.Shield -> {
+              let stopped = grid.absorbed(m, id)
+              "Width "
+              <> value
+              <> " · "
+              <> case stopped, grid.shielding(m, id) {
+                0, True -> "Ready"
+                0, False -> "Offline"
+                _, _ -> "Stopped " <> energy(stopped)
+              }
+            }
+            grid.Accumulator ->
+              energy(grid.stored(m, id)) <> "/" <> value <> " stored"
           }
-          device_name(kind)
-          <> " "
-          <> status
+          case kind, m.live, grid.target(b, n) {
+            grid.Shooter, Some(_), Some(_) ->
+              energy(grid.feed(b, id) / 5) <> " ⚡/s"
+            _, _, _ -> device_name(kind)
+          }
           <> " · "
           <> health
+          <> " · "
+          <> local
           <> "\n"
           <> detail
         }
       }
-    _, _, Error(_) ->
-      case own {
-        True -> local <> "\n1 per shot · 1.25 per block"
-        False -> name(n.owner) <> " junction · " <> health <> "\n" <> local
+    _, _, _, Error(_) ->
+      case list.find(b.projects, fn(p) { p.junction && p.to == id }) {
+        Ok(p) -> "Junction · " <> progress_label(m, p)
+        Error(_) ->
+          "Junction · "
+          <> health
+          <> " · "
+          <> local
+          <> "\n"
+          <> case own {
+            True -> "Choose a device or tap Actions"
+            False -> name(n.owner)
+          }
       }
   }
 }
@@ -1372,30 +1493,26 @@ pub fn hint(m: Model) -> String {
     note, _ if note != "" -> note
     _, grid.Focus(id) -> describe(m, id)
     _, grid.Wire(a, z) ->
-      case grid.line(b, a, z), grid.project(b, a, z) {
-        Ok(l), Ok(p) if l.rating > 0 -> "Closed · " <> progress_label(m, p)
-        _, Ok(p) -> "Conduit · " <> progress_label(m, p)
-        Ok(l), _ -> {
+      case grid.line(b, a, z), grid.project(b, a, z), grid.upgrading(b, a, z) {
+        Ok(l), _, True ->
+          "Upgrading · Capacity "
+          <> energy(grid.width_of(b, l))
+          <> "\nStop to restore flow"
+        _, Ok(p), _ -> "Conduit · " <> progress_label(m, p)
+        Ok(l), _, _ -> {
           let flow = int.absolute_value(grid.current(m, l))
           let cut = grid.stopped(m, l)
           case cut, m.live, grid.paused(b, l) {
-            _, _, True -> "Switched off · " <> num(l.rating) <> " slots"
+            _, _, True ->
+              "Switched off · " <> energy(grid.width_of(b, l)) <> " slots"
             0, Some(_), _ ->
               slot_label(m, l)
               <> " dots · "
               <> energy(flow)
               <> " delivered / 5s"
-              <> case grid.redraw(m, a, z) {
-                Ok(_) -> "\nWidening pauses flow"
-                _ -> ""
-              }
+              <> "\nUpgrade pauses flow"
             0, None, _ ->
-              "Flow "
-              <> slot_label(m, l)
-              <> case grid.redraw(m, a, z) {
-                Ok(q) -> " · Widen for " <> num(grid.dots(q.cost)) <> " dots"
-                _ -> ""
-              }
+              "Flow " <> slot_label(m, l) <> " · Upgrade pauses flow"
             _, _, _ ->
               "Sent "
               <> energy(flow + cut)
@@ -1406,7 +1523,7 @@ pub fn hint(m: Model) -> String {
               <> cycle_label(m)
           }
         }
-        _, _ -> ""
+        _, _, _ -> ""
       }
     _, grid.Clash(i) ->
       case list.first(list.drop(m.plan.supply.crossings, i)) {
@@ -1415,11 +1532,11 @@ pub fn hint(m: Model) -> String {
       }
     _, grid.Aim(p) | _, grid.Pulling(_, p) ->
       case preview(m, p) {
+        Ok(q) if q.rating > 1 -> "Upgrade conduit · Pauses flow until stopped"
         Ok(q) -> {
-          let kind = case q.junction, q.rating {
-            True, _ -> "Junction"
-            _, 1 -> "Connect"
-            _, _ -> "Widen to " <> num(q.rating)
+          let kind = case q.junction {
+            True -> "Junction"
+            False -> "Connect"
           }
           let caution = case grid.crossings_ahead(m, q) {
             [] -> ""
@@ -1430,7 +1547,6 @@ pub fn hint(m: Model) -> String {
           <> num(grid.dots(q.cost))
           <> " dots · "
           <> case hazards(m, q) {
-            [] if q.rating > 1 -> "Closes line"
             [] -> estimate(m, q)
             _ -> "Enemy wall"
           }
@@ -1438,13 +1554,19 @@ pub fn hint(m: Model) -> String {
         }
         Error(reason) -> reason
       }
-    _, grid.Linking(_) -> "Tap a friendly node to connect or widen."
+    _, grid.Linking(_) -> "Tap a friendly node to connect or upgrade."
     _, grid.Idle -> {
       let active =
         list.filter(b.projects, fn(p) {
           grid.node(b, p.from).owner == grid.active(m) && p.left > 0
         })
+      let modes =
+        b.tech.modes
+        |> set.to_list
+        |> list.filter(fn(p) { grid.node(b, p.0).owner == grid.active(m) })
+        |> list.length
       case active, dict.size(b.nodes) {
+        _, _ if modes > 0 -> "Upgrading " <> num(modes) <> " · Tap ↑ to stop"
         [p], _ -> {
           let name = case grid.line(b, p.from, p.to) {
             Ok(l) if l.rating > 0 -> "Closed for widening"
@@ -1458,7 +1580,7 @@ pub fn hint(m: Model) -> String {
           num(list.length(active))
           <> " builds sharing power\n10 dots = 1 energy"
         [], 2 -> "Drag from your core or + to build a junction."
-        _, _ -> "10 dots = 1 energy · Retrace to widen"
+        _, _ -> "Numbers show power · Gold shows storage"
       }
     }
   }

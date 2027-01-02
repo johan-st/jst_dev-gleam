@@ -1161,13 +1161,13 @@ async function gridGame(browser) {
     await display("4 / 4");
     await end.click();
     await visible(page, "Turn 4");
-    await page.getByRole("button", { name: /^Teal junction 3 · 2 available here · 1 of 2 stored/ }).waitFor();
+    await page.getByRole("button", { name: /^Teal junction 3 · 1 available here · 5 HP/ }).waitFor();
     await end.click();
     await visible(page, "Turn 5");
-    assert.equal(await junction.locator('circle[pathLength="200"]').count(), 1);
+    assert.equal(await junction.locator('circle[pathLength="200"]').count(), 0);
     if (mobile) await junction.tap();
     else await junction.click();
-    const upgrade = page.getByRole("checkbox", { name: /^Upgrade to 8/ });
+    const upgrade = button(page, "Upgrade Output");
     assert.equal(await upgrade.count(), 0);
     await button(page, "Shooter 3").click();
     await page.getByRole("button", { name: /^Teal shooter 3/ }).waitFor();
@@ -1179,34 +1179,54 @@ async function gridGame(browser) {
     await visible(page, "Conduits only connect your nodes.");
     if (mobile) await home.tap();
     else await home.click();
-    await upgrade.check();
+    await upgrade.click();
     await page.getByRole("button", { name: /^Teal core 1 · offline/ }).waitFor();
     await visible(page, "Core offline");
     assert.ok(await tray.isDisabled());
     await button(page, "Close selection").click();
-    await upgrade.waitFor({ state: "detached" });
     await home.press("Enter");
-    await upgrade.waitFor();
-    assert.ok(await upgrade.isChecked());
+    await button(page, "Stop upgrade").waitFor();
     await end.click();
     await visible(page, "Turn 6");
-    await page.getByRole("button", { name: /^Teal junction 3 · 1 available here · 1 of 2 stored/ }).waitFor();
+    await page.getByRole("button", { name: /^Teal junction 3 · 0 available here/ }).waitFor();
     await end.click();
-    await display("8 / 8");
-    const target = await page.getByRole("button", { name: /^Teal junction 3 · 2 available here · 1 of 2 stored/ }).boundingBox();
+    await home.press("Enter");
+    await button(page, "Stop upgrade").click();
+    await button(page, "Close selection").click();
+    await display("6.92 / 6.92");
+    const target = await junction.boundingBox();
     await pull(home, { x: target.x + target.width / 2, y: target.y + target.height / 2 });
-    await page.getByRole("button", { name: /Conduit 1–3 · capacity 1 · building 100%/ }).waitFor();
+    await page.getByRole("button", { name: /Conduit 1–3 · capacity 1 · upgrading · closed/ }).waitFor();
     await end.click();
-    await page.getByRole("button", { name: /Conduit 1–3 · capacity 2/ }).waitFor();
+    const upgraded = page.getByRole("button", { name: /Conduit 1–3 · capacity [56]\.\d+ · upgrading/ });
+    await upgraded.waitFor();
     await end.click();
-    await display("8 / 8");
+    await upgraded.click();
+    await button(page, "Stop upgrade").click();
+    await button(page, "Close selection").click();
     await pull(junction, at(620, 150));
-    await page.getByRole("button", { name: /Conduit 1–3 .*flow 2\/2/ }).waitFor();
-    // The widening turn added no charge. Two fresh units and one stored remain.
-    await visible(page, "3 assigned this turn.");
-    assert.equal(await junction.locator('circle[pathLength="200"]').count(), 0);
+    await visible(page, "assigned this turn.");
     await button(page, "Undo").click();
-    await page.getByRole("button", { name: /^Teal junction 3 · 3 available here · 1 of 2 stored/ }).waitFor();
+    await junction.click();
+    await button(page, "Accumulator 2").click();
+    await end.click();
+    await end.click();
+    await end.click();
+    await end.click();
+    const bank = page.getByRole("button", { name: /^Teal accumulator 3 .*2 of 2 stored/ });
+    await bank.waitFor();
+    assert.equal(await bank.locator('circle[pathLength="200"]').count(), 1);
+    await bank.click();
+    await button(page, "Convert").click();
+    await button(page, "Shield 2").click();
+    await end.click();
+    await end.click();
+    await page.getByRole("button", { name: /^Teal shield 3/ }).click();
+    await button(page, "Destroy").click();
+    await button(page, "Destroy now").click();
+    await page.getByRole("button", { name: /^Conduit/ }).waitFor({ state: "detached" });
+    await button(page, "Undo").click();
+    await page.getByRole("button", { name: /^Teal shield 3/ }).waitFor();
 
     await button(page, "Match menu").click();
     await button(page, "Restart game").click();
@@ -1214,7 +1234,7 @@ async function gridGame(browser) {
     await visible(page, "Turn 1");
     await page.close();
   }
-  console.log("PASS Grid capacitors, shared builds, unrestricted range, crossings, blackout, core upgrade, shooter install, flow, retrace, touch, mouse, keyboard, history, sign-in and restart");
+  console.log("PASS Grid accumulators, conversion, destruction, shared builds, unrestricted range, crossings, blackout, core upgrade, shooter install, flow, retrace, touch, mouse, keyboard, history, sign-in and restart");
 }
 
 async function gridLive(browser) {
@@ -1245,10 +1265,10 @@ async function gridLive(browser) {
     await session.detach();
     await teal.waitFor();
     const completed = page.getByRole("button", { name: /^Teal junction [0-9]+ · [0-9]/ }).first();
-    await page.getByRole("button", { name: /^Conduit 1–.*dots 1\/1/ }).getByText("1/1", { exact: true }).waitFor();
+    await page.getByRole("button", { name: /^Conduit 1–.*dots 0\/1/ }).getByText("0/1", { exact: true }).waitFor();
     await completed.tap();
     await button(page, "Shield 2").waitFor();
-    await visible(page, "1 per shot · 1.25 per block");
+    await visible(page, "Choose a device");
     for (const [width, height] of [[844, 390], [568, 320], [320, 568], [390, 844]]) {
       await page.setViewportSize({ width, height });
       const landscape = width > height;
@@ -1263,7 +1283,7 @@ async function gridLive(browser) {
       assert.ok(Math.abs(n.y + n.height / 2 - bounds.y - bounds.height * y) < 3);
       const left = await button(page, "Shooter 3").boundingBox();
       const right = await button(page, "Shield 2").boundingBox();
-      const bottom = await button(page, "Connect").boundingBox();
+      const bottom = await button(page, "Accumulator 2").boundingBox();
       assert.ok(left.x < right.x && left.y < bottom.y);
       assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight && scrollY === 0));
     }
@@ -1271,14 +1291,17 @@ async function gridLive(browser) {
     const guard = page.getByRole("button", { name: /^Teal shield/ });
     await guard.waitFor();
     await core.tap();
-    await page.getByRole("checkbox", { name: /^Upgrade to 8/ }).tap();
+    await button(page, "Upgrade Output").tap();
     await visible(page, "Core offline");
-    await visible(page, "dots left");
-    await visible(page, "Devices run on stored energy");
+    await visible(page, "Stop to supply the grid");
+    await button(page, "Stop upgrade").waitFor();
     await page.reload();
     await visible(page, "You play Teal");
     await guard.waitFor();
     await pink.waitFor();
+    await core.tap();
+    await button(page, "Stop upgrade").tap();
+    await button(page, "Upgrade Output").waitFor();
     await button(page, "Match menu").tap();
     await button(page, "Resign match").tap();
     await button(page, "Resign").tap();

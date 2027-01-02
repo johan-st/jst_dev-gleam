@@ -5,7 +5,7 @@ package rules
 type network struct {
 	core      int
 	source    [MaxNodes]int
-	busy      [MaxNodes][MaxNodes]uint8
+	busy      [MaxNodes][MaxNodes]int
 	edges     [MaxNodes][]int
 	cap, flow [MaxNodes][MaxNodes]int
 }
@@ -33,12 +33,16 @@ func (s *State) networks(unit int) [2]network {
 	var own [2][]Line
 	for side := range 2 {
 		nets[side].core = side
-		if s.Upgrade[side] == 0 {
-			nets[side].source[side] = s.node(side).Level * 4 * unit
+		core := s.node(side)
+		if !core.Mode {
+			nets[side].source[side] = core.output()
+			if unit == energyPerTick {
+				nets[side].source[side] = (core.output() + s.Fraction[side]) / Cycle
+			}
 		}
 	}
 	for _, l := range s.Lines {
-		if l.Rating == 0 || l.Off || l.Cost > 0 {
+		if l.Rating == 0 || l.Mode || l.Off || l.Cost > 0 {
 			continue
 		}
 		a, b := s.node(l.A), s.node(l.B)
@@ -46,10 +50,10 @@ func (s *State) networks(unit int) [2]network {
 			net := &nets[a.Side]
 			net.link(l.A, l.B, l.Rating*unit, true)
 			// A site being fitted can take delivery, but cannot relay it.
-			if a.Build > 0 {
+			if !a.active() {
 				net.cap[l.A][l.B] = 0
 			}
-			if b.Build > 0 {
+			if !b.active() {
 				net.cap[l.B][l.A] = 0
 			}
 			own[a.Side] = append(own[a.Side], l)
@@ -79,11 +83,10 @@ func (n *network) intercept(l Line, unit int) bool {
 	return n.send(a, b, unit) == unit
 }
 
-// Plain junctions can feed reachable loads, including during a blackout.
-// Installed devices keep a private capacitor, never a source for another job.
+// Only accumulators contribute stored power.
 func (n *network) addCharge(s *State, side int) {
 	for _, v := range s.Nodes {
-		if v.Side == side && v.ID >= 2 && (v.Device == "" || v.Build > 0) {
+		if v.Side == side && v.active() && v.Device == Accumulator {
 			n.source[v.ID] = v.Charge
 		}
 	}
@@ -203,7 +206,9 @@ func (s *State) Snapshot() Snapshot {
 		travel := s.travel(l.A, l.B)
 		for _, p := range [][2]int{{l.A, l.B}, {l.B, l.A}} {
 			a, b := p[0], p[1]
-			n.cap[a][b] = n.cap[a][b] * Cycle / (10 * travel)
+			if l.Rating > 0 {
+				n.cap[a][b] = n.cap[a][b] * s.lineWidth(&l) * Cycle / (l.Rating * 100 * 10 * travel)
+			}
 		}
 	}
 	for side := range 2 {
@@ -214,7 +219,7 @@ func (s *State) Snapshot() Snapshot {
 	}
 	for _, v := range s.Nodes {
 		own := nets[v.Side]
-		out.Available = append(out.Available, own.draw(v.ID, 10000))
+		out.Available = append(out.Available, own.draw(v.ID, unlimited))
 	}
 	return out
 }

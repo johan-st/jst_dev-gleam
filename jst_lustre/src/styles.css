@@ -116,6 +116,22 @@ select[data-ui="select"]:disabled { @apply cursor-not-allowed text-zinc-400; }
 .grid-score { height: clamp(48px, 7dvh, 68px); }
 .grid-console { height: clamp(56px, 8dvh, 72px); padding-left: 0; }
 .grid-dock { width: 56px; flex-shrink: 0; }
+@media (orientation: portrait) and (max-width: 520px) {
+  .grid-console.grid-local {
+    display: grid;
+    grid-template-columns: 56px minmax(0, 1fr) auto;
+    grid-template-rows: auto 52px;
+    row-gap: 0;
+    height: auto;
+    min-height: 84px;
+  }
+  .grid-local > div:nth-child(2) {
+    grid-area: 1 / 1 / 2 / -1;
+    text-align: center;
+    padding: 3px 4px;
+  }
+  .grid-local > div:last-child { grid-column: 3; }
+}
 .grid-frame {
   position: relative;
   container-type: size;

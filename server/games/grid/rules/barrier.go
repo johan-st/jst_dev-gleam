@@ -15,7 +15,7 @@ func crossesWall(g, a, b *Node) bool {
 	// Test the intersection height without rounding it to a map pixel.
 	dx := b.X - a.X
 	height := (a.Y-g.Y)*dx + (g.X-a.X)*(b.Y-a.Y)
-	span := ShieldRange * max(dx, -dx)
+	span := g.span() * max(dx, -dx)
 	return -span <= height && height <= span
 }
 
@@ -34,7 +34,7 @@ func (s *State) touches(g *Node, d *Dot) bool {
 	return s.Tick-d.Start == max(1, (toWall+dx-1)/dx)
 }
 
-// Share the opening charge over hostile lines that cross the wall now.
+// A powered wall can stop three dots before it must pay one to reset.
 // A wider line gets a single share, regardless of how many dots arrive.
 func (s *State) interdict(bin int) {
 	type crossing struct {
@@ -43,8 +43,8 @@ func (s *State) interdict(bin int) {
 	}
 	for i := range s.Nodes {
 		g := &s.Nodes[i]
-		budget := g.Charge*Interception + g.ZapCredit
-		if g.Device != Shield || g.Build != 0 || budget == 0 {
+		budget := DotEnergy*Interception - g.Debt
+		if g.Device != Shield || !g.active() || !g.Powered || budget <= 0 {
 			continue
 		}
 		var lines []crossing
@@ -94,7 +94,6 @@ func (s *State) interdict(bin int) {
 		}
 		g.Absorbed += budget - left
 		g.Blocked[bin] += budget - left
-		g.Charge = left / Interception
-		g.ZapCredit = left % Interception
+		g.Debt += budget - left
 	}
 }

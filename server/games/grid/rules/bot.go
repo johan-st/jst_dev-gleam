@@ -3,10 +3,29 @@ package rules
 // Bot uses the same orders and visible resources as a human. It protects
 // its core, then builds independent firing positions to overpower a shield.
 func (s *State) Bot(side, seed int) (Command, bool) {
-	if s.Winner != Playing || s.Tick < 15 || (s.Tick-15)%(83+seed%35) != 0 || s.Upgrade[side] > 0 {
+	if s.Winner != Playing || s.Tick < 15 {
 		return Command{}, false
 	}
 	home, enemy := s.node(side), s.node(1-side)
+	if home.Mode {
+		if home.output() >= home.Goal {
+			return Command{Action: "resume", From: side}, true
+		}
+		return Command{}, false
+	}
+	for i := range s.Lines {
+		l := &s.Lines[i]
+		if !l.Mode || s.node(l.A).Side != side {
+			continue
+		}
+		if l.Rating >= max(2, l.Goal) {
+			return Command{Action: "reopen", From: l.A, To: l.B}, true
+		}
+		return Command{}, false
+	}
+	if (s.Tick-15)%(83+seed%35) != 0 {
+		return Command{}, false
+	}
 	dir := 1 - 2*side
 	nets := s.networks(100)
 	guard := false
@@ -45,7 +64,7 @@ func (s *State) Bot(side, seed int) (Command, bool) {
 			if path.Rating < 4 {
 				reinforce = n
 			}
-		} else if !inLane(n, enemy) {
+		} else if !s.eligible(n, enemy) {
 			base = n
 		} else {
 			front = n
@@ -61,7 +80,7 @@ func (s *State) Bot(side, seed int) (Command, bool) {
 	if pending {
 		return Command{}, false
 	}
-	if home.Level == 1 && guard {
+	if home.output() < 800 && guard {
 		return order("upgrade", side)
 	}
 	// Match the first firing line with enough supply for the home shield.
@@ -71,7 +90,7 @@ func (s *State) Bot(side, seed int) (Command, bool) {
 	if reinforce != nil {
 		return Command{Action: "build", From: side, To: reinforce.ID}, true
 	}
-	if home.Level == 2 && guns >= 2 && s.Snapshot().Connected[side] >= 2 {
+	if home.output() < 1200 && guns >= 2 && s.Snapshot().Connected[side] >= 2 {
 		return order("upgrade", side)
 	}
 	// Spread the firing line around the opponent, without merging occupied points.
@@ -86,9 +105,9 @@ func (s *State) Bot(side, seed int) (Command, bool) {
 				y = home.Y + []int{-130, 130, 122}[(i+seed)%3]
 			}
 		} else {
-			x = enemy.X - dir*[]int{197, 110, 155}[i/7]
+			x = enemy.X - dir*[]int{188, 110, 155}[i/7]
 			y = enemy.Y + offsets[(i+seed)%len(offsets)]
-			if !inLane(&Node{Side: side, X: x, Y: y}, enemy) {
+			if dist2(Node{X: x, Y: y}, *enemy) > ShooterRange*ShooterRange {
 				continue
 			}
 		}

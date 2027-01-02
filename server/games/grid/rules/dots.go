@@ -3,8 +3,9 @@ package rules
 import "slices"
 
 // Dot is one paid tenth of energy. A wall may consume part of it in flight.
-// Path starts at the current hop. Job identifies a capacitor (-1), a device
-// (the destination itself) or the opposite endpoint of a construction site.
+// Path starts at the current hop. A positive job names an installation
+// or opposite endpoint. Negative jobs identify charging, upgrades, shield
+// resets or the particular target of a shooter.
 type Dot struct {
 	Path                    []int
 	Start, End, Amount, Job int
@@ -21,11 +22,21 @@ func (s *State) travel(a, b int) int {
 
 func (s *State) launch(d *Dot) {
 	d.Start = s.Tick
-	d.End = s.Tick + s.travel(d.Path[0], d.Path[1])
+	a, b := d.Path[0], d.Path[1]
+	ticks := s.travel(a, b)
+	l := s.line(a, b)
+	if l.Invest != 0 {
+		cost := price(*s.node(l.A), *s.node(l.B), 1)
+		width := l.Rating*cost + l.Invest
+		// Carry sub-tick time between departures to avoid a speed threshold.
+		total := ticks*cost*l.Rating + l.Phase
+		ticks, l.Phase = total/width, total%width
+	}
+	d.End = s.Tick + ticks
 }
 
 // Widening closes both directions immediately. Dots already inside help
-// fund the new lanes. Flipping a switch sends them back to the source end.
+// fund the new capacity. A switch can return a dot only to an accumulator.
 func (s *State) closeLine(l *Line) {
 	l.Flow, l.Stopped, l.StopX = 0, 0, 0
 	l.Lost, l.Delivered = [10]int{}, [10]int{}
@@ -34,11 +45,11 @@ func (s *State) closeLine(l *Line) {
 		if !(l.A == a && l.B == b || l.B == a && l.A == b) {
 			return false
 		}
-		if l.Left > 0 {
-			l.Left = max(0, l.Left-d.Amount)
+		if l.Mode {
+			s.investLine(l, d.Amount)
 		} else if a >= 2 {
 			n := s.node(a)
-			n.Charge = min(Storage, n.Charge+d.Amount)
+			n.Charge = min(n.capacity(), n.Charge+d.Amount)
 		}
 		return true
 	})
@@ -46,28 +57,42 @@ func (s *State) closeLine(l *Line) {
 
 func (s *State) receive(id, job, amount int) {
 	n := s.node(id)
-	if job != capacitor && job != id {
-		if l := s.line(id, job); l != nil && l.Left > 0 {
-			paid := min(l.Left, amount)
-			l.Left -= paid
-			amount -= paid
+	switch {
+	case job >= 0 && job != id:
+		if l := s.line(id, job); l != nil {
+			if l.Rating > 0 {
+				s.investLine(l, amount)
+			} else {
+				l.Left = max(0, l.Left-amount)
+			}
 		}
-	} else if n.Build > 0 {
-		paid := min(n.Build, amount)
-		n.Build -= paid
-		amount -= paid
+		return
+	case job == investment:
+		n.Invest += amount
+	case job == id && n.Build > 0:
+		n.Build = max(0, n.Build-amount)
+		return
+	case !n.active():
+		return
+	case n.Device == Accumulator && job == capacitor:
+		n.Charge = min(n.capacity(), n.Charge+amount)
+	case n.Device == Shooter && n.Aim > 0 && job == service-n.Aim:
+		n.Work += amount
+	case n.Device == Shield && job == service:
+		n.Debt = max(0, n.Debt-amount*Interception)
+	default:
+		return
 	}
-	if amount > 0 && id >= 2 {
-		amount = min(amount, Storage-n.Charge)
-		n.Charge += amount
-		n.Intake[s.Tick%len(n.Intake)] += amount
-	}
+	n.Intake[s.Tick%len(n.Intake)] += amount
 }
 
 func (s *State) transport(nets *[2]network) {
 	bin := s.Tick / 5 % 10
 	for i := range s.Nodes {
 		n := &s.Nodes[i]
+		if n.Device != Accumulator {
+			n.Charge = 0
+		}
 		n.Intake[s.Tick%len(n.Intake)] = 0
 		if s.Tick%5 == 0 {
 			n.Absorbed -= n.Blocked[bin]
@@ -82,33 +107,40 @@ func (s *State) transport(nets *[2]network) {
 			l.Delivered[bin], l.Lost[bin] = 0, 0
 		}
 	}
-	// Only the opening balance can intercept current this tick.
+	// An unpowered shield cannot block. A successful interception
+	// creates a reset cost which is paid by subsequent real deliveries.
+	for side := range 2 {
+		net := &nets[side]
+		net.addCharge(s, side)
+		path := net.reachable()
+		for i := range s.Nodes {
+			n := &s.Nodes[i]
+			if n.Side == side {
+				n.Powered = path[n.ID] && n.active()
+			}
+		}
+	}
 	s.interdict(bin)
 	s.move(nets, bin)
 	for side := range 2 {
 		n := &nets[side]
-		if s.Upgrade[side] > 0 {
-			// The core spends each newly generated dot locally. Nothing
-			// leaves the core until the whole upgrade has been paid.
-			core := s.node(side)
-			power := s.Carry[side] + 4*core.Level*energyPerTick
+		core := s.node(side)
+		generation := core.output() + s.Fraction[side]
+		s.Fraction[side] = generation % Cycle
+		if core.Mode {
+			power := s.Carry[side] + generation/Cycle
 			s.Carry[side] = power % DotEnergy
-			s.Upgrade[side] = max(0, s.Upgrade[side]-power/DotEnergy*DotEnergy)
-			s.dispatch(side, n, false)
-			if s.Upgrade[side] == 0 {
-				core.Level++
-			}
-			continue
+			core.Invest += power - s.Carry[side]
 		}
 		power := s.Carry[side] + n.source[side]
 		s.Carry[side] = power % DotEnergy
 		n.source[side] = power - s.Carry[side]
-		s.dispatch(side, n, true)
+		s.dispatch(side, n)
 	}
 }
 
 func (n *network) free(a, b int) bool {
-	return int(n.busy[a][b])*energyPerTick < n.cap[a][b]-max(0, n.flow[a][b])
+	return n.busy[a][b]*energyPerTick < n.cap[a][b]-max(0, n.flow[a][b])
 }
 
 func (n *network) occupy(a, b int) {
@@ -171,14 +203,15 @@ func (s *State) move(nets *[2]network, bin int) {
 // bill or filling the same capacitor several times before the first arrival.
 type demand struct{ at, job, need int }
 
-func (s *State) dispatch(side int, n *network, online bool) {
+func (s *State) dispatch(side int, n *network) {
 	var active, idle []demand
-	if online {
-		for _, l := range s.Lines {
-			if l.Left > 0 && s.node(l.From).Side == side {
-				other := l.A + l.B - l.From
-				active = append(active, demand{l.From, other, l.Left})
+	for _, l := range s.Lines {
+		if (l.Mode || l.Left > 0) && s.node(l.From).Side == side {
+			need := l.Left
+			if l.Mode {
+				need = unlimited
 			}
+			active = append(active, demand{l.From, l.A + l.B - l.From, need})
 		}
 	}
 	for i := range s.Nodes {
@@ -186,17 +219,17 @@ func (s *State) dispatch(side int, n *network, online bool) {
 		if v.Side != side || v.ID < 2 || s.pending(v.ID) {
 			continue
 		}
-		if v.Build > 0 {
-			if online {
-				active = append(active, demand{v.ID, v.ID, v.Build})
-			}
-		} else if v.Charge < Storage {
-			j := demand{v.ID, capacitor, Storage - v.Charge}
-			if v.Device == Shield || v.Device == Shooter && s.target(v) != nil {
-				active = append(active, j)
-			} else if online {
-				idle = append(idle, j)
-			}
+		switch {
+		case v.Mode:
+			active = append(active, demand{v.ID, investment, unlimited})
+		case v.Build > 0:
+			active = append(active, demand{v.ID, v.ID, v.Build})
+		case v.Device == Shield && v.Debt >= DotEnergy*Interception:
+			active = append(active, demand{v.ID, service, v.Debt / Interception / DotEnergy * DotEnergy})
+		case v.Device == Shooter && v.Aim > 0:
+			active = append(active, demand{v.ID, service - v.Aim, unlimited})
+		case v.Device == Accumulator && v.Charge < v.capacity():
+			idle = append(idle, demand{v.ID, capacitor, v.capacity() - v.Charge})
 		}
 	}
 	for group, jobs := range [][]demand{active, idle} {
@@ -277,7 +310,7 @@ func (s *State) route(n *network, at int, stored bool) []int {
 			}
 		} else if stored && best < 0 {
 			v := s.node(b)
-			if (v.Device == "" || v.Build > 0) && v.Charge >= DotEnergy && (at == b || n.free(b, next[b])) {
+			if v.Device == Accumulator && v.active() && v.Charge >= DotEnergy && (at == b || n.free(b, next[b])) {
 				best = b
 			}
 		}

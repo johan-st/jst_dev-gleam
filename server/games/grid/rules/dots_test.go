@@ -16,6 +16,7 @@ func feeder(x, rating int) State {
 
 func TestDotArrivesOnlyAfterFlight(t *testing.T) {
 	s := feeder(314, 1)
+	s.Nodes[2].Device = Accumulator
 	advance(&s, 2)
 	if len(s.Dots) != 1 || s.Dots[0].Amount != 10 || s.Dots[0].End != 7 || s.Snapshot().Lines[0].Used != 1 {
 		t.Fatal("one occupied slot", s)
@@ -29,6 +30,7 @@ func TestDotArrivesOnlyAfterFlight(t *testing.T) {
 		t.Fatal("ten received dots must equal one energy", s)
 	}
 	far := feeder(714, 1)
+	far.Nodes[2].Device = Accumulator
 	advance(&far, 52)
 	if far.Nodes[2].Charge != 50 || len(far.Dots) != 1 {
 		t.Fatal("a long trip did not hold the slot", far)
@@ -38,6 +40,7 @@ func TestDotArrivesOnlyAfterFlight(t *testing.T) {
 func TestWidenClosesBothDirectionsAndCostsDots(t *testing.T) {
 	for _, reverse := range []bool{false, true} {
 		s := feeder(314, 1)
+		s.Nodes[2].Device = Accumulator
 		advance(&s, 2)
 		a, b := 0, 2
 		if reverse {
@@ -45,13 +48,13 @@ func TestWidenClosesBothDirectionsAndCostsDots(t *testing.T) {
 		}
 		apply(t, &s, 0, Command{Action: "build", From: a, To: b})
 		l := &s.Lines[0]
-		if len(s.Dots) != 0 || l.Cost != 200 || l.Left != 190 || s.Snapshot().Available[2] != 0 {
+		if len(s.Dots) != 0 || !l.Mode || l.Invest != 10 || s.lineWidth(l) != 105 || s.Snapshot().Available[2] != 0 {
 			t.Fatal("in-flight energy must pay the closed line", s)
 		}
 		if s.Apply(0, Command{Action: "switch", From: b, To: a}) == nil {
 			t.Fatal("reopened before payment")
 		}
-		for l.Cost > 0 && s.Tick < 30 {
+		for l.Rating < 2 && s.Tick < 30 {
 			s.Step()
 			if len(s.Dots) > 0 || s.Nodes[2].Charge != 0 || l.Flow != 0 {
 				t.Fatal("power leaked during work", s)
@@ -60,6 +63,7 @@ func TestWidenClosesBothDirectionsAndCostsDots(t *testing.T) {
 		if l.Rating != 2 || s.Tick != 25 {
 			t.Fatal("wrong widening bill", s)
 		}
+		apply(t, &s, 0, Command{Action: "reopen", From: a, To: b})
 		advance(&s, 3)
 		if len(s.Dots) != 2 || s.Snapshot().Lines[0].Used != 2 {
 			t.Fatal("slots did not double", s)
@@ -118,27 +122,25 @@ func TestDeviceInstallationClosesTransit(t *testing.T) {
 func TestCoreConsumesGeneratedDots(t *testing.T) {
 	s := feeder(314, 1)
 	apply(t, &s, 0, Command{Action: "upgrade", From: 0})
-	if s.Upgrade[0] != 40*DotEnergy {
-		t.Fatal(s.Upgrade)
-	}
-	advance(&s, 25)
-	if s.Upgrade[0] != 20*DotEnergy || s.Nodes[0].Level != 1 || len(s.Dots) != 0 {
-		t.Fatal(s)
-	}
-	// Completion depends on the energy bill, independent of elapsed ticks.
-	s.Upgrade[0] += DotEnergy
-	advance(&s, 25)
-	if s.Nodes[0].Level != 1 || s.Upgrade[0] != DotEnergy {
-		t.Fatal(s)
-	}
 	advance(&s, 2)
-	if s.Nodes[0].Level != 2 || s.Upgrade[0] != 0 {
-		t.Fatal(s)
+	if s.Nodes[0].Invest != 10 || s.Nodes[0].output() <= 400 {
+		t.Fatal("first paid dot must increase output", s)
+	}
+	advance(&s, 300)
+	if !s.Nodes[0].Mode || s.Nodes[0].output() <= 2000 || len(s.Dots) != 0 {
+		t.Fatal("core mode must not stop at an old threshold", s)
+	}
+	apply(t, &s, 0, Command{Action: "resume"})
+	power := s.Nodes[0].output()
+	advance(&s, Cycle)
+	if s.Nodes[0].output() != power || s.Snapshot().Available[0] != power {
+		t.Fatal("stopped upgrading", s)
 	}
 }
 
 func TestCapturedPathCannotDeliver(t *testing.T) {
 	s := feeder(314, 2)
+	s.Nodes[2].Device = Accumulator
 	advance(&s, 4)
 	s.capture(2, 1)
 	advance(&s, 10)

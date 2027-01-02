@@ -258,3 +258,8 @@ function paint(c, now) {
   }
   c.raf = c.frame.Winner === -1 ? requestAnimationFrame((time) => paint(c, time)) : 0;
 }
+
+// The map's camera can rotate independently of world-space targeting.
+export function bearing(x, y) {
+  return (Math.round(Math.atan2(y, x) * 180 / Math.PI) + 360) % 360;
+}

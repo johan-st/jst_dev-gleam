@@ -9,154 +9,96 @@ import (
 // beyond the shooter's lane. The test can independently set either supply.
 func across(rating int) State {
 	s := New()
-	s.Nodes[0].Level = 2
+	s.Nodes[0].Invest = 600
 	s.Nodes = append(s.Nodes,
 		Node{ID: 2, X: 660, Y: 360, Device: Shooter},
-		Node{ID: 3, Side: 1, X: 480, Y: 440, Device: Shield, Charge: 100})
+		Node{ID: 3, Side: 1, X: 480, Y: 440, Device: Shield})
 	s.Lines = []Line{{A: 0, B: 2, Rating: rating}}
 	s.NextID = 4
 	return s
 }
 
-func transmit(s *State, count int) {
-	// A level-one core launches at most one dot per tick. Pause its
-	// output after the requested volume and allow those dots to arrive.
-	s.Nodes[0].Level = 1
-	sent := 0
-	for sent < count && s.Tick < 2000 {
-		s.Step()
-		if n := len(s.Dots); n > 0 && s.Dots[n-1].Start == s.Tick {
-			sent++
-		}
-	}
-	s.Upgrade[0] = 400
-	advance(s, 10)
-}
-
 func TestBarrierExchange(t *testing.T) {
-	for _, tc := range []struct{ rating, supply, pass int }{{1, 1, 0}, {2, 1, 0}, {4, 1, 1}, {8, 1, 5}, {8, 2, 2}} {
-		s := across(tc.rating)
-		s.Nodes[3].Charge = 100 * tc.supply
-		// Send exactly ten dots per unit and let the last crossing clear.
-		transmit(&s, tc.rating*10)
-		g := s.Nodes[3]
-		if s.Nodes[1].Damage != tc.pass || s.Nodes[2].Charge != 0 ||
-			g.Charge*Interception+g.ZapCredit != (tc.supply*3-(tc.rating-tc.pass))*100 {
-			t.Fatalf("rating %d supply %d expected %d delivered: %+v", tc.rating, tc.supply, tc.pass, s)
-		}
+	s := across(1)
+	s.Lines = append(s.Lines, Line{A: 1, B: 3, Rating: 2})
+	advance(&s, 98)
+	if s.Nodes[1].Damage != 0 || s.Nodes[3].Charge != 0 || s.Nodes[3].Absorbed == 0 || s.Nodes[3].Debt >= 30 || s.Lines[0].Flow >= s.Nodes[3].Absorbed {
+		t.Fatal("powered wall must consume hostile dots and reset", s)
+	}
+	apply(t, &s, 1, Command{Action: "switch", From: 1, To: 3})
+	advance(&s, 120)
+	if s.Nodes[1].Damage == 0 {
+		t.Fatal("cutting shield feed must reopen path", s)
 	}
 }
 
 func TestBarrierFairSplitAndReplay(t *testing.T) {
 	s := across(2)
-	s.Nodes = append(s.Nodes, Node{ID: 4, X: 660, Y: 300})
-	s.NextID = 5
-	s.Lines = append(s.Lines, Line{A: 4, B: 0, Rating: 2})
-	s.Nodes[2].Device = ""
-	s.Nodes[3].Y = 410
-	// Ten pairs of dots cross together. Each pair faces a shared budget of 15.
-	for range 10 {
-		s.Nodes[3].Charge = 5
-		s.Dots = []Dot{{Path: []int{0, 2}, Amount: 10, Start: s.Tick - 6, End: s.Tick + 4, Job: capacitor},
-			{Path: []int{0, 4}, Amount: 10, Start: s.Tick - 6, End: s.Tick + 4, Job: capacitor}}
-		replay := s.Clone()
-		s.Step()
-		replay.Step()
-		if !reflect.DeepEqual(s, replay) {
-			t.Fatal("interception replay mismatch")
-		}
-	}
-	if s.Dots[0].Amount+s.Dots[1].Amount != 5 ||
-		s.Nodes[3].Absorbed != 150 || s.Lines[0].StopX != 480 || s.Lines[0].Stopped != 75 || s.Lines[1].Stopped != -75 {
-		t.Fatal("two lines must share one shield and respect reverse current", s)
+	s.Nodes = append(s.Nodes, Node{ID: 4, X: 660, Y: 250})
+	s.Lines = append(s.Lines, Line{A: 4, B: 0, Rating: 2}, Line{A: 1, B: 3, Rating: 1})
+	s.Nodes[3].Y = 380
+	s.Nodes[3].Debt = 15
+	s.Dots = []Dot{{Path: []int{0, 2}, Amount: 10, Start: -6, End: 4, Job: capacitor}, {Path: []int{0, 4}, Amount: 10, Start: -6, End: 4, Job: capacitor}}
+	replay := s.Clone()
+	s.Step()
+	replay.Step()
+	if !reflect.DeepEqual(s, replay) || s.Nodes[3].Absorbed != 15 || s.Lines[0].Stopped != 7 || s.Lines[1].Stopped != -8 {
+		t.Fatal("share hostile traffic including reverse feeds", s)
 	}
 }
 
 func TestShieldOnlyPaysForHostileCurrent(t *testing.T) {
-	s := across(4)
-	s.Nodes[2].Device = ""
-	s.Nodes[2].Charge = Storage
-	advance(&s, Cycle)
-	if s.Nodes[3].Charge != 100 {
-		t.Fatal("idle line drained a shield")
+	s := across(1)
+	g := &s.Nodes[3]
+	d := Dot{Path: []int{0, 2}, Start: 0, End: 10, Amount: 10}
+	s.Tick = 7
+	if !s.touches(g, &d) {
+		t.Fatal("expected crossing")
 	}
-	s.Lines[0].Off = true
-	s.Nodes[2].Charge = 0
-	s.Step()
-	if s.Nodes[3].Charge != 100 || s.Lines[0].Stopped != 0 {
-		t.Fatal("disconnected line drained shield")
+	g.Side = 0
+	if s.touches(g, &d) {
+		t.Fatal("friendly current")
 	}
-	s.Lines[0].Off = false
-	s.Nodes[3].Side = 0
-	advance(&s, 12)
-	if s.Nodes[3].Charge != 100 || s.Nodes[2].Charge == 0 {
-		t.Fatal("friendly current intercepted", s)
+	g.Side, g.Y = 1, 461
+	if s.touches(g, &d) {
+		t.Fatal("route around tip intercepted")
 	}
-	s.Nodes[3].Side = 1
-	s.Nodes[3].Y = 461
-	advance(&s, 10)
-	if s.Nodes[3].Charge != 100 || s.Nodes[2].Charge == 0 {
-		t.Fatal("flanking route blocked", s)
+	g.Invest = 10
+	if !s.touches(g, &d) {
+		t.Fatal("first investment dot must widen field")
 	}
-	s.Nodes[3].Y = 440
-	s.Nodes[3].Build = 20
-	s.Step()
-	if s.Lines[0].Stopped != 0 {
-		t.Fatal("unfinished guard blocked a line")
+	g.Powered = true
+	g.Mode = true
+	s.Dots = []Dot{d}
+	s.interdict(0)
+	if g.Debt != 0 || s.Dots[0].Amount != 10 {
+		t.Fatal("upgrading wall blocked")
 	}
 }
 
-func TestBarrierLeavesStoredPowerAndPriorWork(t *testing.T) {
+func TestBarrierLeavesPriorWork(t *testing.T) {
 	s := across(2)
-	s.Nodes[2].Charge = 100
-	advance(&s, 10)
-	if s.Nodes[1].Damage != 1 || s.Lines[0].Flow != 0 || s.Lines[0].Stopped != 20 {
-		t.Fatal("behind the barrier a charged shooter must still fire", s)
-	}
-	s = across(2)
 	s.Nodes[2].Device = ""
-	s.Nodes = append(s.Nodes, Node{ID: 4, X: 360, Y: 360})
-	s.Lines = []Line{{A: 0, B: 4, Rating: 2}, {A: 4, B: 2, Rating: 2}}
-	s.NextID = 5
+	s.Lines = append(s.Lines, Line{A: 1, B: 3, Rating: 2})
 	apply(t, &s, 0, Command{Action: Shooter, From: 2})
-	apply(t, &s, 0, Command{Action: "build", From: 2, To: -1, X: 640, Y: 560})
-	s.Nodes[2].Build = 1
-	s.Lines[2].Left = 1
-	advance(&s, 20)
-	if s.Nodes[2].Build != 1 || s.Lines[2].Left != 1 || s.Nodes[2].Charge != 0 {
-		t.Fatal("blocked energy completed a job", s)
+	s.Nodes[2].Build = 10
+	advance(&s, 30)
+	if s.Nodes[2].Build != 10 {
+		t.Fatal("blocked power completed work", s)
 	}
 }
 
-func TestSerialBarriersCannotSpendTwice(t *testing.T) {
-	s := across(1)
-	s.Nodes = append(s.Nodes, Node{ID: 4, Side: 1, X: 300, Y: 280, Device: Shield, Charge: 100})
-	transmit(&s, 10)
-	if s.Nodes[2].Charge != 0 || s.Nodes[3].Charge != 100 || s.Nodes[4].Charge != 66 || s.Nodes[4].ZapCredit != 2 {
-		t.Fatal("only the first wall should spend charge", s)
-	}
-}
-
-func TestVolleyCanSplitAtWall(t *testing.T) {
-	s := across(1)
-	s.Nodes[2].Charge = Storage
-	s.Nodes[3].X, s.Nodes[3].Charge = 740, BlockCost
-	s.combat()
-	if len(s.Shots) != 1 || s.Shots[0].Stops != [2]int{740, 0} || s.Nodes[1].Damage != 1 || s.Nodes[3].Charge != 0 {
-		t.Fatal("one blocked shot and one hit expected", s)
-	}
-}
-
-func TestLaneAndWallGeometry(t *testing.T) {
+func TestCircleAndWallGeometry(t *testing.T) {
 	for side := range 2 {
 		dir := 1 - 2*side
 		gun := Node{Side: side, X: 480, Y: 360}
 		for _, tc := range []struct {
 			x, y int
 			hit  bool
-		}{{200, 48, true}, {120, -48, true}, {1, 49, false}, {201, 0, false}, {-1, 0, false}, {0, 0, false}} {
-			v := Node{X: 480 + dir*tc.x, Y: 360 + tc.y}
-			if inLane(&gun, &v) != tc.hit {
+		}{{200, 0, true}, {120, -160, true}, {-150, 80, true}, {201, 0, false}, {0, -200, true}, {200, 1, false}} {
+			v := Node{ID: 3, Side: 1 - side, X: 480 + dir*tc.x, Y: 360 + tc.y}
+			s := New()
+			if s.eligible(&gun, &v) != tc.hit {
 				t.Fatal(side, tc)
 			}
 		}
@@ -178,7 +120,7 @@ func TestLaneAndWallGeometry(t *testing.T) {
 	s := across(1)
 	gun, guard := &s.Nodes[2], &s.Nodes[3]
 	guard.X, guard.Y = 744, 440
-	guard.Charge = 125
+	guard.Powered = true
 	if s.guard(gun, &s.Nodes[1]) != guard {
 		t.Fatal("crossing shot was not intercepted")
 	}

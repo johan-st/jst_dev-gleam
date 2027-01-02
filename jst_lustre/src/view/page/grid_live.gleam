@@ -58,7 +58,7 @@ fn setup(m: Model) {
     ])
     _, _ -> #(
       "Defend your core",
-      "Tap a junction to build a shooter or shield. Bring the enemy core to zero health to win.",
+      "Tap a junction to build a shooter, shield or accumulator. Destroy the enemy core to win.",
       [
         button("Play computer", ui.ColorTeal, live.Start("solo")),
         button("Invite a friend", ui.ColorPink, live.Start("host")),
@@ -108,13 +108,13 @@ fn instructions(m: Model) {
         [a.class("mt-3 space-y-3 text-sm text-zinc-300 leading-relaxed")],
         list.map(
           [
-            "Drag to build. Each junction costs 10 dots plus 1 per 10 units of conduit. Retrace a line to double its slots. The line closes during work.",
-            "Your core makes 40 dots every 5 seconds. 10 dots = 1 energy. Lines show dots / slots. Crossings consume 1 energy and 1 slot each.",
-            "Construction, active shooters and shields share power. Extra energy fills junctions. Their numbers and gold rings show charge out of 2.",
-            "Shooters cost 3. Each shot costs 1 and hits the nearest enemy in the orange lane ahead.",
-            "Shields cost 2. A wall spends 1 to stop 3 enemy power across all crossing lines or 1.25 per shot. Aim at the generator to bypass its wall.",
-            "Each core upgrade consumes one cycle of output, starting at 40 dots. Each level needs another connected junction. Stored charge keeps devices working.",
-            "Five hits capture a junction and cut its lines. Cores have 60 HP. Simultaneous core losses are a draw.",
+            "Pull a node from your core or any powered site. A junction costs 10 dots plus 1 per 10 units of conduit. 10 dots make 1 energy.",
+            "Your core starts at 4 energy every 5 seconds. Numbers show available power. An accumulator costs 2, stores spare energy and shows its charge in gold.",
+            "Tap a node or conduit to upgrade. Each dot grows the selected stat until you tap Stop. The site goes offline and shares power with other work. Upgrading a core takes all its production.",
+            "Lines show moving dots and capacity. Fractions speed up travel. Retrace to upgrade. Crossings cancel 1 energy and 1 slot on each line.",
+            "A shooter costs 3. It turns to the nearest enemy in any direction. Tap it, then an enemy to lock on. Tap the target again for auto. Each 45° costs a dot. The orange arc tracks work toward a 1-energy shot.",
+            "A shield costs 2. Its wall stops 3 hostile dots per dot or a shot for 1.25 energy. Shoot the emitter directly to bypass its wall.",
+            "Convert for the new device price. Destroy removes a friendly node and its lines. Five hits capture a basic junction. Cores are unarmed and have 60 HP.",
           ],
           fn(t) { h.p([], [text(t)]) },
         ),
@@ -132,8 +132,8 @@ fn team_status(m: Model, id: Int) {
     False -> team(id)
   }
   let power = case grid.offline(m.game, core.owner) {
-    True -> "Ⅱ"
-    False -> num(core.level * 4)
+    True -> "↑" <> energy(grid.production(core.invest))
+    False -> energy(grid.production(core.invest))
   }
   let tone = case id {
     0 -> "text-teal-300"
@@ -224,40 +224,60 @@ fn action_for(m: Model) {
       }
     grid.Linking(_) | grid.Aim(_) ->
       ui.quiet_action("Cancel", "Cancel placement", Action(grid.Cancel))
-    grid.Focus(id) ->
-      case dict.has_key(b.devices, id) && grid.online(g, id) {
-        True -> ui.quiet_action("Connect", "Connect", Action(grid.BeginLink))
-        False -> element.none()
+    grid.Focus(id) -> {
+      let own =
+        grid.node(b, id).owner == grid.active(g)
+        && !grid.core(id)
+        && { m.phase == live.Local || m.role != 2 }
+      case own, g.panel, grid.online(g, id), dict.get(b.devices, id) {
+        False, _, _, _ | _, grid.ConfirmDestroy, _, _ -> element.none()
+        _, _, False, _ ->
+          case grid.upgrading(b, id, id) {
+            True -> element.none()
+            False ->
+              ui.quiet_action(
+                "Destroy",
+                "Destroy",
+                Action(grid.Show(grid.ConfirmDestroy)),
+              )
+          }
+        _, grid.Default, _, Error(_) | _, grid.Default, _, Ok(grid.Shooter) ->
+          ui.quiet_action(
+            "Actions",
+            "Node actions",
+            Action(grid.Show(grid.Actions)),
+          )
+        _, grid.Convert, _, _ ->
+          ui.quiet_action("Back", "Back", Action(grid.Show(grid.Actions)))
+        _, _, _, Ok(_) ->
+          ui.quiet_action("Connect", "Connect", Action(grid.BeginLink))
+        _, _, _, _ -> element.none()
       }
+    }
     _ -> element.none()
   }
 }
 
 fn console_text(m: Model) {
   let g = m.game
-  let bill = live.value(m.frame.upgrade_left, m.role)
   case m.phase, g.selected {
     live.Live, _ if !m.online -> "Reconnecting…"
     live.Live, _ if m.role == 2 -> "Spectating · Core power per 5s"
-    live.Live, _ if bill > 0 ->
-      "Core offline · "
-      <> num(grid.dots(bill))
-      <> " dots left\nDevices run on stored energy"
     _, _ if m.notice != "" -> m.notice
     _, _ if g.feedback != "" -> g.feedback
     live.Local, grid.Idle -> {
       let left = power.unspent(g.plan.net)
       let total = grid.output(g, grid.active(g))
       let reserves =
-        dict.fold(g.start.charge, 0, fn(sum, id, v) {
-          case grid.node(g.start, id).owner == grid.active(g) {
+        dict.fold(g.plan.board.charge, 0, fn(sum, id, v) {
+          case grid.node(g.plan.board, id).owner == grid.active(g) {
             True -> sum + v - grid.stored(g, id)
             False -> sum
           }
         })
       case total, reserves {
-        0, _ -> "0 this turn"
         _, v if v > 0 -> "Stored · " <> energy(v) <> " used"
+        0, _ -> "Core offline · Tap ↑ to stop"
         _, _ -> energy(left) <> " / " <> energy(total)
       }
     }
@@ -267,33 +287,41 @@ fn console_text(m: Model) {
 
 fn console_bar(m: Model) {
   let g = m.game
-  h.div([a.class("grid-console")], [
-    element.map(board.tray(g), Action),
-    h.div(
-      [
-        a.class(
-          "flex-1 min-w-0 text-xs leading-[14px] sm:text-sm whitespace-pre-line text-zinc-200",
-        ),
-      ],
-      [text(console_text(m))],
-    ),
-    action_for(m),
-    case m.phase {
-      live.Local ->
-        h.div([a.class("flex items-center gap-1.5")], [
-          ui.quiet_action("Undo", "Undo", Action(grid.Undo)),
-          button(
-            "End turn",
-            case grid.active(g) {
-              grid.Teal -> ui.ColorTeal
-              grid.Pink -> ui.ColorPink
-            },
-            Action(grid.EndTurn),
+  h.div(
+    [
+      a.classes([
+        #("grid-console", True),
+        #("grid-local", m.phase == live.Local),
+      ]),
+    ],
+    [
+      element.map(board.tray(g), Action),
+      h.div(
+        [
+          a.class(
+            "flex-1 min-w-0 text-xs leading-[14px] sm:text-sm whitespace-pre-line text-zinc-200",
           ),
-        ])
-      _ -> element.none()
-    },
-  ])
+        ],
+        [text(console_text(m))],
+      ),
+      action_for(m),
+      case m.phase {
+        live.Local ->
+          h.div([a.class("flex items-center gap-1.5")], [
+            ui.quiet_action("Undo", "Undo", Action(grid.Undo)),
+            button(
+              "End turn",
+              case grid.active(g) {
+                grid.Teal -> ui.ColorTeal
+                grid.Pink -> ui.ColorPink
+              },
+              Action(grid.EndTurn),
+            ),
+          ])
+        _ -> element.none()
+      },
+    ],
+  )
 }
 
 fn sheet(title: String, contents: List(Element(Msg)), close: Element(Msg)) {
@@ -307,8 +335,8 @@ fn sheet(title: String, contents: List(Element(Msg)), close: Element(Msg)) {
 
 fn help(m: Model) {
   let legend = case m.phase {
-    live.Local -> "Lines show flow / capacity per turn."
-    _ -> "Lines show moving dots / slots. Long trips tie up slots."
+    live.Local -> "Lines show flow and capacity per turn."
+    _ -> "Lines show moving dots and capacity. Fractions speed up travel."
   }
   sheet(
     "How to play",
@@ -316,16 +344,19 @@ fn help(m: Model) {
       ui.help_text(
         "Drag to build. 10 dots = 1 energy. "
         <> legend
-        <> " Retrace to double slots. The line closes during work.",
+        <> " Only accumulators store power. They cost 2 and show a gold ring.",
       ),
       ui.help_text(
-        "Shooters cost 3 and fire forward for 1 per shot. Shields cost 2. Their walls spend 1 to stop 3 enemy power or 1.25 to block a shot. Hit the generator directly.",
+        "Upgrades take a share of power until stopped. Every dot improves the site while it’s offline. A core uses all its output. Retrace to upgrade a line.",
       ),
       ui.help_text(
-        "Upgrades use power. A core spends its full output for one cycle. Devices can use stored charge.",
+        "Shooter · 3. Turns cost 1 dot per 45°. The orange arc tracks the next 1-energy shot. Tap a shooter, then an enemy to lock on. Tap again for auto.",
       ),
       ui.help_text(
-        "5 hits take a junction. 60 destroy a core. Crossings cost 1 power and 1 lane each.",
+        "Shield · 2. Stop 3 dots per dot or block a shot for 1.25 energy. Hit the emitter directly. Five hits take a basic junction. Cores have 60 HP.",
+      ),
+      ui.help_text(
+        "Tap a node or its Actions button to upgrade, convert or destroy. Conversions cost the new device price.",
       ),
     ],
     ui.close_button("Close rules", Action(grid.ToggleRules)),
