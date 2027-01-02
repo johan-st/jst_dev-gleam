@@ -28,8 +28,11 @@ export function fieldPoint(event, width, height) {
 // hold deadline and chosen field), even while a snapshot moves other pins.
 export function beginPress(e) {
     const button = e.currentTarget
-    const frame = button.closest(".grid-frame")
-    if (!frame || !e.isPrimary || e.button !== 0) return [0, -1, 0, 0, 0, 0, false]
+    // Touch feedback can use the whole safe area, including the space
+    // above the map on short phones. Mouse menus stay inside the field.
+    const touch = e.pointerType === "touch"
+    const frame = button.closest(touch ? ".grid-arena" : ".grid-frame")
+    if (!frame || !e.isPrimary || e.button !== 0) return [0, -1, 0, 0, false, 0, 0, 0, 0]
     button.setPointerCapture(e.pointerId)
     const clean = new AbortController()
     const options = {signal: clean.signal}
@@ -47,11 +50,9 @@ export function beginPress(e) {
     document.addEventListener("visibilitychange", stop, options)
     const rect = frame.getBoundingClientRect()
     const x = e.clientX - rect.left, y = e.clientY - rect.top
-    const left = Math.min(rect.width - 118, Math.max(118, x))
-    const down = y < rect.height / 2
-    const top = down ? Math.min(y + 48, rect.height - 116) : Math.max(y - 48, 116)
     return [Math.round(e.timeStamp * 1000), e.pointerId, Math.round(e.clientX),
-        Math.round(e.clientY), Math.round(left), Math.round(top), down]
+        Math.round(e.clientY), touch, Math.round(x), Math.round(y),
+        Math.round(rect.width), Math.round(rect.height)]
 }
 
 export function pointerSample(e, width, height) {
@@ -60,7 +61,9 @@ export function pointerSample(e, width, height) {
     if (e.type === "pointermove" && where !== "ignore") {
         for (const zone of document.querySelectorAll("#grid-arena [data-upgrade]")) {
             const r = zone.getBoundingClientRect()
-            if (e.clientX >= r.left - 3 && e.clientX <= r.right + 3 &&
+            // Include the gap between choices so sliding across it keeps the hold.
+            const padding = (Number(zone.dataset.spacing) - r.width) / 2
+            if (e.clientX >= r.left - padding && e.clientX < r.right + padding &&
                 e.clientY >= r.top - 3 && e.clientY <= r.bottom + 3) {
                 field = zone.dataset.upgrade
                 break

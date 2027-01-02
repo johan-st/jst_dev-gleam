@@ -645,10 +645,15 @@ fn gesture(m: Model, msg: grid.Msg) -> #(Model, Effect(Msg)) {
       }
     }
     grid.Motion(id, x, y, at, _), Some(p) if id == p.id && !p.held -> {
+      // Allow the contact patch to settle before treating a hold as a pull.
+      let slop = case p.touch {
+        True -> 14
+        False -> 9
+      }
       let moved =
         p.dragging
-        || int.absolute_value(x - p.x) > 9
-        || int.absolute_value(y - p.y) > 9
+        || int.absolute_value(x - p.x) > slop
+        || int.absolute_value(y - p.y) > slop
       case moved && grid.online(m.game, p.site) {
         True -> {
           let m = with_press(m, Some(grid.Press(..p, dragging: True)))

@@ -35,6 +35,10 @@ shield width and storage. It can grow all three independently.
 - **Hold** a completed junction until three fields appear. Slide onto
   **Attack**, **Shield** or **Storage** and keep holding to spend incoming
   dots. Slide between fields to change the order. Lift or move out to stop.
+  On touchscreens a short progress bar shows when the hold will start.
+  The choices stay in place as you slide. A separate readout shows the
+  active upgrade and its current value clear of your thumb. Holding the
+  core shows its rising output and when power will resume.
   Dots already in flight finish their original job.
 - **Tap** a button below the map for a fixed order. Attack costs 3 energy,
   Shield and Store cost 2 each. During construction you can queue one
