@@ -93,6 +93,29 @@ pub fn loading_state(
   ])
 }
 
+/// Show the short revision and deployment version, with the full hash on hover.
+pub fn release_details(build: String, version: String) -> Element(msg) {
+  html.div(
+    [
+      attr.class(
+        "flex flex-wrap justify-between gap-x-4 gap-y-1 font-mono text-xs text-zinc-400",
+      ),
+    ],
+    [
+      html.span([], [
+        html.text("Build "),
+        html.code([attr.title(build), attr.class("text-zinc-300")], [
+          html.text(string.slice(build, 0, 7)),
+        ]),
+      ]),
+      html.span([], [
+        html.text("Deployment "),
+        html.code([attr.class("text-zinc-300")], [html.text(version)]),
+      ]),
+    ],
+  )
+}
+
 // PAGE HEADERS ---------------------------------------------------------------
 
 const title_style = "bg-gradient-to-tr from-pink-800 via-pink-700 to-pink-500 bg-clip-text text-transparent text-3xl sm:text-4xl md:text-5xl font-light leading-tight [overflow-wrap:anywhere]"

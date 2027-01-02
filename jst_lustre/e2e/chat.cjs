@@ -25,6 +25,23 @@ const send = async (p, text) => {
 };
 const fits = async p => assert.ok(await p.evaluate(() =>
   document.documentElement.scrollWidth <= innerWidth), "horizontal overflow at " + p.url());
+async function checkSiteLayout(page) {
+  const footer = page.getByRole("contentinfo");
+  await footer.scrollIntoViewIfNeeded();
+  const { build, version } = await page.evaluate(() => document.documentElement.dataset);
+  assert.equal(await footer.getByTitle(build).textContent(), build.slice(0,7));
+  await footer.getByText("Deployment " + version, {exact:true}).waitFor();
+  const menu = button(page,"Site menu");
+  assert.ok(await menu.evaluate(el => scrollY > 0 && el.closest("nav").getBoundingClientRect().top === 0));
+  await menu.press("Enter");
+  await page.locator("nav").getByRole("link",{name:"Debug",exact:true}).waitFor();
+  await menu.press("Enter");
+  const time = page.getByLabel("Time (ms)", {exact:true});
+  assert.ok(await time.evaluate(el => {
+    el.scrollIntoView({block:"start",behavior:"instant"});
+    return el.getBoundingClientRect().top >= document.querySelector("nav").getBoundingClientRect().bottom;
+  }), "sticky navigation covers the scroll target");
+}
 async function measure(page, name) {
   const size = await page.evaluate(() => {
     const log = document.querySelector('[role="log"]').getBoundingClientRect();
@@ -79,6 +96,7 @@ async function run(browser) {
     p.on("pageerror", e => console.error(e));
     await p.goto("/ui-components");
     await visible(p,"Tabs and compact chat");
+    await checkSiteLayout(p);
     const budget = p.getByLabel("Time (ms)", {exact:true});
     await budget.press("ArrowUp");
     assert.equal(await budget.inputValue(), "401");

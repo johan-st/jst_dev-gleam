@@ -65,6 +65,9 @@ import view/page/url_index
 import view/page/url_list
 import view/profile_fields
 
+@external(javascript, "./app.ffi.mjs", "release_info")
+fn release_info() -> #(String, String)
+
 @external(javascript, "./app.ffi.mjs", "clipboard_copy")
 fn clipboard_copy(text: String) -> Nil
 
@@ -197,6 +200,8 @@ fn initial_samples() -> Samples {
 type Model {
   Model(
     base_uri: Uri,
+    build: String,
+    deploy_version: String,
     access: access.Model,
     route: Route,
     dashboard_initial: Option(String),
@@ -2300,10 +2305,10 @@ fn view_site(page: page.Page, model: Model) -> Element(Msg) {
       mouse.navigation("mousedown", Navigate),
       mouse.navigation("click", Navigate),
       attr.class(
-        "bg-zinc-900 text-zinc-100 selection:bg-pink-700 selection:text-zinc-100 "
+        "flex flex-col bg-zinc-900 text-zinc-100 selection:bg-pink-700 selection:text-zinc-100 "
         <> case conversation {
-          True -> "h-dvh flex flex-col overflow-hidden"
-          False -> "min-h-screen"
+          True -> "h-dvh overflow-hidden"
+          False -> "min-h-dvh"
         },
       ),
     ],
@@ -2314,11 +2319,26 @@ fn view_site(page: page.Page, model: Model) -> Element(Msg) {
           attr.class(case conversation {
             True ->
               "mx-auto w-full max-w-screen-md flex-1 min-h-0 flex flex-col px-2 sm:px-6 md:px-10 pt-1 pb-[max(0.375rem,env(safe-area-inset-bottom))]"
-            False -> "mx-auto px-4 sm:px-6 md:px-10 " <> layout
+            False -> "mx-auto w-full flex-1 px-4 sm:px-6 md:px-10 " <> layout
           }),
         ],
         content,
       ),
+      // The full-height conversation keeps its composer at the viewport edge.
+      case conversation {
+        True -> element.none()
+        False ->
+          html.footer([attr.class("shrink-0 border-t border-zinc-800")], [
+            html.div(
+              [
+                attr.class(
+                  "mx-auto max-w-screen-md px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6 md:px-10",
+                ),
+              ],
+              [ui.release_details(model.build, model.deploy_version)],
+            ),
+          ])
+      },
       view_modals(model),
     ],
   )
@@ -2788,7 +2808,7 @@ fn view_header(model: Model, conversation: Bool) -> Element(Msg) {
   html.nav(
     [
       attr.class(
-        "border-b bg-zinc-800 border-pink-700 font-mono relative shrink-0 "
+        "sticky top-0 z-30 shrink-0 border-b bg-zinc-800 border-pink-700 font-mono "
         <> case conversation {
           True -> "py-1 md:pt-2 md:pb-0"
           False -> "py-2"
@@ -2905,7 +2925,7 @@ fn view_header(model: Model, conversation: Bool) -> Element(Msg) {
                   html.div(
                     [
                       attr.class(
-                        "absolute right-0 mt-2 w-48 shadow-lg bg-zinc-800 border border-l-2 border-zinc-700  z-50",
+                        "absolute right-0 mt-2 w-48 max-h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain shadow-lg bg-zinc-800 border border-l-2 border-zinc-700 z-50",
                       ),
                     ],
                     [
@@ -5345,6 +5365,10 @@ fn view_ui_components(
           html.span([attr.class("text-zinc-300")], [html.text("Right content")]),
         ),
         html.h3([attr.class("text-lg font-medium text-zinc-100 mb-4 mt-8")], [
+          html.text("Example release details"),
+        ]),
+        ui.release_details("0123456789abcdef", "v123"),
+        html.h3([attr.class("text-lg font-medium text-zinc-100 mb-4 mt-8")], [
           html.text("Content Container"),
         ]),
         ui.content_container([
@@ -5458,6 +5482,7 @@ pub fn main() {
 }
 
 fn init(_) -> #(Model, Effect(Msg)) {
+  let #(build, deploy_version) = release_info()
   let initial = result.unwrap(modem.initial_uri(), routes.to_uri(routes.Index))
   let uri = routes.clean_replay(initial)
   let cleanup = case uri == initial {
@@ -5474,6 +5499,8 @@ fn init(_) -> #(Model, Effect(Msg)) {
 
   let base_model =
     Model(
+      build:,
+      deploy_version:,
       access:,
       route:,
       dashboard_initial: None,

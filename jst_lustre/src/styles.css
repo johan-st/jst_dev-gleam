@@ -203,6 +203,8 @@ select[data-ui="select"]:disabled { @apply cursor-not-allowed text-zinc-400; }
     background-color: rgb(24 24 27);
     color: rgb(161 161 170);
     scroll-behavior: smooth;
+    /* Keep anchor targets and keyboard focus below the sticky navigation. */
+    scroll-padding-top: 4rem;
   }
   
   /* Rely on Tailwind's ring utilities for focus styles */
