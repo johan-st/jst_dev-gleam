@@ -137,6 +137,8 @@ From `server`, run `go test ./games/... ./convo/... ./web`. Integration tests us
 
 For browser verification with Chrome installed, run the following from the repository root in PowerShell. The test starts an isolated server, creates two accounts through the invitation API and checks private links, play, chat, cross-tab logout, account switching and live revocation. No production credentials or network mocks are used.
 
+The replay test plays two ten-move games through the board. It checks all 81 squares, the move selector, the URL and browser history while players and spectators review earlier positions. It also checks a shared link, a rematch, refresh and return to live play.
+
 ```powershell
 Set-Location jst_lustre
 gleam run -m lustre/dev build --minify --tailwind-entry=./src/styles.css --outdir=./priv/static
