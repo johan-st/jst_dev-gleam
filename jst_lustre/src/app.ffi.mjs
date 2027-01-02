@@ -1,6 +1,12 @@
 import { Ok, Error } from "./gleam.mjs";
 import { report, watchErrors } from "./diagnostics.ffi.mjs";
 
+// The standalone Lustre development server has no release metadata.
+export function release_info() {
+    const { build, version } = document.documentElement.dataset
+    return [build || "local", version || "development"]
+}
+
 export function close_site_socket(socket) {
     socket.close()
 }

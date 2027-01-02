@@ -83,7 +83,8 @@ func routes(
 	if dev {
 		frontend = handleProxy(l.WithBreadcrumb("proxy_frontend"), "http://127.0.0.1:1234")
 	} else {
-		frontend = handleStaticFsFile(l, embeddedFS, "index.html")
+		frontend = handleShell(embeddedFS)
+		mux.Handle("GET /static/{$}", frontend)
 		mux.Handle("GET /static/", handleStaticFs(l, embeddedFS))
 	}
 	mux.Handle("GET /favicon.ico", handleStaticFsFile(l, embeddedFS, "favicon.ico"))

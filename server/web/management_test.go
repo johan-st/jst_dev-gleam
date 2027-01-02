@@ -536,6 +536,13 @@ func TestSPADocumentsAreIndependentOfSession(t *testing.T) {
 		strings.Contains(shell, "access-data") || strings.Contains(shell, "johan-st") {
 		t.Fatal("expected the public Lustre shell with no embedded private data")
 	}
+	if !regexp.MustCompile(`data-build="([0-9a-f]{40}|[0-9a-f]{64}|unknown)"`).MatchString(shell) ||
+		!strings.Contains(shell, `data-version="`+jst_log.Version()+`"`) {
+		t.Fatal("the SPA must include the public build revision and deployment version")
+	}
+	if request("GET", "/static/", nil, "", http.StatusOK).Body.String() != shell {
+		t.Fatal("static directory exposed the unrendered shell")
+	}
 	for _, cookie := range []*http.Cookie{nil, {Name: cookieAuth, Value: "invalid"}, admin} {
 		for _, url := range []string{
 			"/admin/users", "/admin/users?tab=people", "/admin/users?tab=roles",

@@ -1,0 +1,2 @@
+# Keep the exact revision in release archives built without a .git directory.
+server/web/shell.go export-subst
